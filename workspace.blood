@@ -1,1 +1,1 @@
-Workspace { members: ["pkg/regex", "pkg/verify", "pkg/lua", "pkg/bsqlite", "tallyho", "app"] }
+Workspace { members: ["pkg/regex", "pkg/verify", "pkg/lua", "pkg/bsqlite", "pkg/html", "pkg/schedule", "pkg/tls", "pkg/tls/io", "pkg/http", "tallyho", "app"] }

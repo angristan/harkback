@@ -1,0 +1,171 @@
+namespace replay
+
+@derive(std.Json)
+priv struct Turn { question: str, answer: str }
+@derive(std.Json)
+priv struct Source { id: str, title: str, turns: Vec<Turn> }
+@derive(std.Json)
+priv struct Probe { text: str, source: str, answer: str, kind: str }
+@derive(std.Json)
+priv struct Corpus { sources: Vec<Source>, queries: Vec<Probe> }
+
+@derive(std.Json)
+priv struct Passage { text: str }
+@derive(std.Json)
+priv struct Alternative { passage: Passage }
+@derive(std.Json)
+priv struct Hit {
+    source: str
+    passage: Passage
+    second_match: Option<Alternative> = .None
+    before: Vec<Passage> = []
+    after: Vec<Passage> = []
+}
+@derive(std.Json)
+priv struct Page { hits: Vec<Hit> }
+
+priv fn seed(root: str, sources: Vec<Source>) needs { std.sys.Fs }
+    fails { bsqlite.Error, std.sys.IoError, std.Malformed } {
+    std.sys.Fs.create_dir("$root/vault")?
+    let db = bsqlite.Database.open_rw("$root/source.db")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("""
+        BEGIN;
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT);
+        CREATE TABLE session_message(
+          id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT, time_updated INT, data TEXT);
+        CREATE TABLE session_part(
+          message_id TEXT, session_id TEXT, ordinal INT, type TEXT, time_updated INT, data TEXT);
+    """)?
+    for source in sources {
+        let id = source.id
+        if id.contains("/") || id.is_empty() || id.starts_with(".") { fail std.Malformed { at: 0 } }
+        let _ = db.exec_params("INSERT INTO session_v2 VALUES (?,NULL)", [bsqlite.OwnedVal.text(id)])?
+        let note = "# ${source.title}\n"
+        for i in 0..source.turns.len() {
+            let turn = source.turns[i]
+            note.push("\n${turn.question}\n${turn.answer}\n")
+            let question = std.json.encode(turn.question)
+            let answer = std.json.encode(turn.answer)
+            let _ = db.exec_params("""
+                INSERT INTO session_message VALUES
+                (?1,?2,'user',?3,1,?4), (?5,?2,'assistant',?3+1,1,?6)
+            """, [
+                bsqlite.OwnedVal.text("$id-q$i"), bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.Int(2 * i.to_i64()),
+                bsqlite.OwnedVal.text("{\"text\":$question}"), bsqlite.OwnedVal.text("$id-a$i"),
+                bsqlite.OwnedVal.text("{\"content\":[{\"type\":\"text\",\"text\":$answer}]}"),
+            ])?
+        }
+        std.sys.Fs.write("$root/vault/$id.md", std.bytes.of_str(note))?
+    }
+    let _ = db.exec("COMMIT")?
+}
+
+priv fn cli(binary: str, args: Vec<str>) -> str needs { std.sys.Process }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(binary)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    std.sys.Process.run(cmd)?.stdout
+}
+
+priv struct Target { binary: str, port: str, cache: str, suffix: str }
+
+priv fn measure(target: Target, mode: str, probes: Vec<Probe>)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, NotFound } {
+    let correct: u64 = 0
+    let primary: u64 = 0
+    let recovered: u64 = 0
+    let total: u64 = 0
+    let absent: u64 = 0
+    let returned: u64 = 0
+    let durations: Vec<u64> = []
+    for i in 0..probes.len() {
+        let q = probes[i]
+        let args: Vec<str> = ["search", target.cache.clone(), q.text.clone()]
+        if mode != "lexical" {
+            args.push("--$mode")
+            args.push(target.port.clone())
+        }
+        let start = std.sys.Clock.now()
+        let raw = cli(target.binary, args)?
+        durations.push((std.sys.Clock.now() - start) / 1000)
+        let page = std.json.decode<Page>(raw)?
+        if q.kind == "absent" {
+            absent += 1
+            if !page.hits.is_empty() { returned += 1 }
+            continue
+        }
+        total += 1
+        if page.hits.is_empty() || page.hits[0].source != "${q.source}${target.suffix}" {
+            std.sys.Stdio.write_out("  $mode ${q.kind} #$i: missed source\n")?
+            continue
+        }
+        correct += 1
+        let hit = page.hits[0]
+        if hit.passage.text.contains(q.answer) {
+            primary += 1
+        } else {
+            args.set(0, "explore")?
+            let expanded = std.json.decode<Page>(cli(target.binary, args)?)?
+            if expanded.hits.is_empty() || expanded.hits[0].source != hit.source { continue }
+            let top = expanded.hits[0]
+            let second = top.second_match is .Some(alt) && alt.passage.text.contains(q.answer)
+            let neighbor = top.before.any { p => p.text.contains(q.answer) } ||
+                           top.after.any { p => p.text.contains(q.answer) }
+            if second || neighbor { recovered += 1 }
+            std.sys.Stdio.write_out("  $mode ${q.kind} #$i: missed primary, second=$second neighbor=$neighbor\n")?
+        }
+    }
+    durations.sort()
+    let median = (durations[(durations.len() - 1) / 2] + durations[durations.len() / 2]) / 2
+    std.sys.Stdio.write_out("$mode: source=$correct/$total primary=$primary explore_extra=$recovered absent_hits=$returned/$absent p50_us=$median\n")?
+}
+
+priv fn replay(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error, std.sys.Nonzero, NotFound } {
+    let corpus = std.json.decode<Corpus>(std.sys.Fs.read_text("bench/recall.json")?)?
+    if corpus.queries.is_empty() { fail std.Malformed { at: 0 } }
+    let dir = std.r#test.TempDir.with_prefix("harkback-replay")?
+    defer { std.r#test.TempDir.close_quiet(move dir) }
+    let root = std.r#test.TempDir.path(dir)
+    seed(root, corpus.sources)?
+    for adapter in ["opencode", "obsidian"] {
+        let cache = "$root/$adapter"
+        let notes = adapter == "obsidian"
+        let source = if notes { "$root/vault" } else { "$root/source.db" }
+        std.sys.Stdio.write_out("$adapter\n")?
+        for command in ["sync", "rescan"] {
+            let report = cli(args[0], [command.clone(), cache.clone(), "adapters/$adapter.lua",
+                                       source.clone(), "--embed", args[1].clone()])?
+            std.sys.Stdio.write_out("$command $report")?
+        }
+        let target = Target { binary: args[0].clone(), port: args[1].clone(), cache: move cache,
+                              suffix: if notes { ".md" } else { "" } }
+        for mode in ["lexical", "semantic", "hybrid"] {
+            measure(target, mode, corpus.queries)?
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: replay HARKBACK PORT")
+            return 1
+        }
+        replay(args) catch {
+            std.sys.Nonzero { output } => {
+                std.sys.Stdio.eprintln(output.stderr)
+                return 1
+            },
+            _ => {
+                std.sys.Stdio.eprintln("replay: fixture, database or I/O error")
+                return 1
+            },
+        }
+        0
+    }
+}

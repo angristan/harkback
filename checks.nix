@@ -6,6 +6,7 @@ let
 in
 pkgs.runCommand "harkback-prototype-tests" {
   nativeBuildInputs = [ blood ];
+  unitTests = import ./default.nix { inherit tallyhoSrc; unitTests = true; };
   BLOOD_CALLS = "off";
   BLOOD_DIRECT_LD = "0";
   BLOOD_OFFLINE = "1";
@@ -15,7 +16,7 @@ pkgs.runCommand "harkback-prototype-tests" {
   mkdir -p "$HOME" src/{pkg,tests,fixtures}
   cd src
   cp -r ${blood.source}/pkg/{bsqlite,verify} pkg/
-  cp ${./tests}/*.blood tests/
+  cp ${./tests}/{package,*_tests}.blood tests/
   cp -r ${./adapters} adapters
   ln -s ${harkback}/bin/harkback harkback
   echo 'Workspace { members: ["pkg/verify", "pkg/bsqlite", "tests"] }' > workspace.blood

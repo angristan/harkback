@@ -13,6 +13,7 @@ priv struct State {
     adapter: str
     database: str
     directory: bool = false
+    encoder: str = ""
     generation: u64 = 0
     manifest: str = ""
     sources: Vec<Mark> = []
@@ -47,14 +48,14 @@ priv fn saved(root: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
     move state
 }
 
-priv fn load(root: str, database: str, directory: bool) -> State needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn load(root: str, database: str, directory: bool, encoder: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
     let path = "$root/state.json"
     if !(std.sys.Fs.exists(path) catch { _ => fail tallyho.Error.Io }) {
         if std.sys.Fs.exists("$root/index/CURRENT") catch { _ => fail tallyho.Error.Io } { fail .Corrupt }
-        return State { adapter: "", database: database.clone(), directory }
+        return State { adapter: "", database: database.clone(), directory, encoder: encoder.clone() }
     }
     let state = saved(root)?
-    if state.database != database || state.directory != directory { fail .Invalid }
+    if state.database != database || state.directory != directory || state.encoder != encoder { fail .Invalid }
     move state
 }
 
@@ -110,8 +111,8 @@ priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut ne
     move batch
 }
 
-priv fn sync(root: str, adapter: str, source_path: str, full: bool)
-    -> Report needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
+    -> Report needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let path = std.sys.Fs.resolve(source_path) catch { _ => fail tallyho.Error.Io }
     let info = std.sys.Fs.stat(path) catch { _ => fail tallyho.Error.Io }
     let directory = info.kind is .Dir
@@ -132,8 +133,9 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool)
     let fd = std.sys.Fs.open("$root/sync.lock", .ReadWriteCreateNoFollow) catch { _ => fail tallyho.Error.Io }
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => fail tallyho.Error.Io }
-    let old = load(root, path, directory)?
-    let next = State { adapter: digest(script), database: path.clone(), directory }
+    let encoder = if port == 0 { "" } else { SPACE }
+    let old = load(root, path, directory, encoder)?
+    let next = State { adapter: digest(script), database: path.clone(), directory, encoder }
     let report = Report {}
     let index = "$root/index"
     if full {
@@ -154,7 +156,14 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool)
         }
         return move report
     }
+    if port != 0 {
+        batch.model = SPACE
+        batch.dimensions = WIDTH
+        batch.storage = .I8
+    }
     let .Some(plan) = tallyho.plan_passages(index, batch)? else { fail .Uncertain }
+    // Finish inference before invalidating the last searchable state.
+    let vectors = documents(port, tallyho.passage_plan(plan))?
     // Record all possible new IDs before publication. A retry reconciles both
     // inventories, even if the source changed again before the restart.
     let pending = Set.new<str>()
@@ -164,7 +173,7 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool)
     }
     old.adapter = ""
     save(state, old)?
-    let .Some(receipt) = tallyho.publish_passages(move plan, [])? else { fail .Uncertain }
+    let .Some(receipt) = tallyho.publish_passages(move plan, vectors)? else { fail .Uncertain }
     next.manifest = manifest(root)?
     next.generation = receipt.generation
     save(state, next)?
@@ -172,35 +181,51 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool)
     move report
 }
 
-priv fn search(root: str, query: str) -> tallyho.PassagePage needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn search(root: str, query: str, port: u64, semantic: bool, explore: bool = false) -> tallyho.PassagePage
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let state = saved(root)?
     if state.adapter.is_empty() { fail .Uncertain }
-    let q = tallyho.PassageQuery { scope: "local", context: 0, k: 3, lexical: tallyho.parse(query)? }
+    if port != 0 && (query.trim().is_empty() || query.len() > 4096) { fail tallyho.Error.Invalid }
+    if port != 0 && state.encoder != SPACE { fail tallyho.Error.Invalid }
+    let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore }
+    if !semantic { q.lexical = tallyho.parse(query)? }
     if state.generation == 0 && state.sources.is_empty() {
         return tallyho.PassagePage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
     let index = tallyho.open_index("$root/index")?
     defer tallyho.close(move index)
     if tallyho.stats(index).generation != state.generation { fail .Uncertain }
+    if port != 0 { q.embedding = .Some(query_embedding(port, query)?) }
     tallyho.search_passages(index, q)?
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { tallyho.Error } {
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { tallyho.Error, EncoderError } {
     let result = ""
-    if args.len() == 4 && (args[0] == "sync" || args[0] == "rescan") {
-        result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan")?)
-    } else if args.len() == 3 && args[0] == "search" {
-        result = std.json.encode(search(args[1], args[2])?)
+    if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
+       (args[0] == "sync" || args[0] == "rescan") {
+        let port = if args.len() == 6 { port_number(args[5])? } else { 0 }
+        result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan", port)?)
+    } else if (args.len() == 3 || (args.len() == 5 && (args[3] == "--semantic" || args[3] == "--hybrid"))) &&
+              (args[0] == "search" || args[0] == "explore") {
+        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
+        result = std.json.encode(search(args[1], args[2], port, port != 0 && args[3] == "--semantic", args[0] == "explore")?)
     } else {
-        std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE | search ROOT QUERY")
-        fail .Invalid
+        std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed PORT]")
+        std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic PORT | --hybrid PORT]")
+        fail tallyho.Error.Invalid
     }
-    std.sys.Stdio.write_out("$result\n") catch { _ => fail .Io }
+    std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
         run(std.os.args()) catch {
+            EncoderError {} => {
+                std.sys.Stdio.eprintln("harkback: local embedding service unavailable or invalid response")
+                return 1
+            },
             e => {
                 let reason = match e {
                     .Invalid => "invalid arguments, adapter output, source or query",

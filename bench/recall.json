@@ -1,0 +1,242 @@
+{
+  "sources": [
+    {
+      "id": "garden-cinema",
+      "title": "Garden cinema",
+      "turns": [
+        {
+          "question": "Where could we move the outdoor film if it rains?",
+          "answer": "Try the school gym as a backup for the screening."
+        },
+        {
+          "question": "The gym echoes too much. Which venue did we book instead?",
+          "answer": "We booked the library auditorium for wet weather."
+        },
+        {
+          "question": "How do we keep the screen steady in a breeze?",
+          "answer": "Hang a sandbag from each tripod."
+        }
+      ]
+    },
+    {
+      "id": "star-party",
+      "title": "Garden stargazing night",
+      "turns": [
+        {
+          "question": "How can guests read sky charts without losing their night vision?",
+          "answer": "Fit the torches with dim red filters."
+        },
+        {
+          "question": "Which telescope did we reserve for the lawn?",
+          "answer": "The club set aside the short refractor tagged AX714."
+        }
+      ]
+    },
+    {
+      "id": "pottery-studio",
+      "title": "Pottery studio kiln",
+      "turns": [
+        {
+          "question": "Where should we put the mugs before firing?",
+          "answer": "Leave them on the drying rack beside the sink for now."
+        },
+        {
+          "question": "The rack gets splashed. Where did we settle on storing the unfired mugs?",
+          "answer": "Use the top shelf in the clay room from now on."
+        },
+        {
+          "question": "How can I tell whose cup is whose after glazing?",
+          "answer": "Each potter stamps their initials into the base while the clay is soft."
+        }
+      ]
+    },
+    {
+      "id": "bread-workshop",
+      "title": "Bread workshop oven",
+      "turns": [
+        {
+          "question": "Why did the bottoms of the loaves burn?",
+          "answer": "The baking stone sat too close to the lower heating element."
+        },
+        {
+          "question": "Which part did we order to check the oven temperature?",
+          "answer": "We ordered the hanging thermometer listed as AX741."
+        }
+      ]
+    },
+    {
+      "id": "bike-hire",
+      "title": "Bike hire returns",
+      "turns": [
+        {
+          "question": "Where should riders leave the keys after the desk closes?",
+          "answer": "For the trial, use the mail slot in the workshop door."
+        },
+        {
+          "question": "The slot jams. What is the new rule for late bike returns?",
+          "answer": "Drop the keys in the blue lockbox by the pump."
+        },
+        {
+          "question": "How do we spot a puncture before renting a bike out again?",
+          "answer": "Check for a pressure drop between two gauge readings an hour apart."
+        }
+      ]
+    },
+    {
+      "id": "kayak-hire",
+      "title": "Kayak hire at the lake",
+      "turns": [
+        {
+          "question": "Where can paddlers leave valuables while out on the water?",
+          "answer": "Use the coin lockers under the boathouse stairs."
+        },
+        {
+          "question": "Which rental boat has room for two adults?",
+          "answer": "The yellow tandem carries fleet number LK382."
+        }
+      ]
+    },
+    {
+      "id": "costumes",
+      "title": "Location de costumes de théâtre",
+      "turns": [
+        {
+          "question": "Où rendre les costumes le soir quand la boutique est fermée ?",
+          "answer": "On pourrait laisser les housses à la loge du gardien."
+        },
+        {
+          "question": "Le gardien finit trop tôt. Quel lieu de retour a été retenu pour le soir ?",
+          "answer": "Déposez les costumes dans le coffre du hall des artistes."
+        },
+        {
+          "question": "Comment raccourcir les pantalons loués sans les couper ?",
+          "answer": "Faites un ourlet provisoire à grands points."
+        }
+      ]
+    },
+    {
+      "id": "violons",
+      "title": "Prêt de violons",
+      "turns": [
+        {
+          "question": "Comment jouer moins fort dans un appartement ?",
+          "answer": "Placez une sourdine en caoutchouc sur le chevalet du violon."
+        },
+        {
+          "question": "Quel modèle peut emprunter un enfant qui débute ?",
+          "answer": "Le violon un quart porte la référence LK328."
+        }
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "text": "What keeps the projection screen upright on windy evenings",
+      "source": "garden-cinema",
+      "answer": "a sandbag from each tripod",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Which rain venue did we finally book for the outdoor film",
+      "source": "garden-cinema",
+      "answer": "the library auditorium",
+      "kind": "decision"
+    },
+    {
+      "text": "Which lighting helps astronomers stay adapted to darkness",
+      "source": "star-party",
+      "answer": "dim red filters",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "AX714",
+      "source": "star-party",
+      "answer": "short refractor tagged AX714",
+      "kind": "identifier"
+    },
+    {
+      "text": "How are the makers of finished ceramics identified",
+      "source": "pottery-studio",
+      "answer": "stamps their initials into the base",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Where did we finally decide to keep the mugs before firing",
+      "source": "pottery-studio",
+      "answer": "the top shelf in the clay room",
+      "kind": "decision"
+    },
+    {
+      "text": "What caused the black crust underneath the bread",
+      "source": "bread-workshop",
+      "answer": "too close to the lower heating element",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "AX741",
+      "source": "bread-workshop",
+      "answer": "hanging thermometer listed as AX741",
+      "kind": "identifier"
+    },
+    {
+      "text": "How do we detect a slow leak in a bicycle tyre",
+      "source": "bike-hire",
+      "answer": "two gauge readings an hour apart",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Where should riders now return bike keys after closing time",
+      "source": "bike-hire",
+      "answer": "the blue lockbox by the pump",
+      "kind": "decision"
+    },
+    {
+      "text": "Where can I safely stash my wallet before going kayaking",
+      "source": "kayak-hire",
+      "answer": "coin lockers under the boathouse stairs",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "LK382",
+      "source": "kayak-hire",
+      "answer": "yellow tandem carries fleet number LK382",
+      "kind": "identifier"
+    },
+    {
+      "text": "Comment ajuster la longueur du pantalon de scène de façon réversible",
+      "source": "costumes",
+      "answer": "un ourlet provisoire à grands points",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Où rendre les costumes le soir selon la décision finale",
+      "source": "costumes",
+      "answer": "le coffre du hall des artistes",
+      "kind": "decision"
+    },
+    {
+      "text": "Comment répéter du violon sans déranger les voisins",
+      "source": "violons",
+      "answer": "une sourdine en caoutchouc",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "LK328",
+      "source": "violons",
+      "answer": "Le violon un quart porte la référence LK328",
+      "kind": "identifier"
+    },
+    {
+      "text": "How much is the deposit for a tandem kayak",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "What temperature did we use for the final glaze firing",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    }
+  ]
+}

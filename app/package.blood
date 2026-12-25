@@ -1,8 +1,10 @@
 Package {
     name: "harkback"
     entry: "harkback.main"
+    test_caps: [.Env, .Fs]
     deps: [
         Dep { name: "lua" }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "tallyho", caps: [.Fs, .Scheduler] }
     ]

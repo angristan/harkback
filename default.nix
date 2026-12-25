@@ -1,4 +1,4 @@
-{ tallyhoSrc ? ../tallyho }:
+{ tallyhoSrc ? ../tallyho, unitTests ? false }:
 let
   pkgs = import ./pkgs.nix;
   blood = import ./blood.nix { inherit pkgs; };
@@ -10,23 +10,30 @@ let
   };
 in
 assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-pkgs.runCommand "harkback-prototype" {
+pkgs.runCommand (if unitTests then "harkback-unit-tests" else "harkback-prototype") {
   nativeBuildInputs = [ blood ];
   BLOOD_CALLS = "off";
   BLOOD_DIRECT_LD = "0";
   BLOOD_OFFLINE = "1";
   BLOOD_TOOLCHAIN = "local";
-} ''
+} (''
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
-  mkdir -p "$HOME" "$out/bin" src/pkg
+  mkdir -p "$HOME" src/pkg
   cd src
-  cp -r ${blood.source}/pkg/{bsqlite,lua,regex,verify} pkg/
+  cp -r ${blood.source}/pkg/{bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
   cp -r ${tallyho} tallyho
   cp -r ${./app} app
   cp ${./workspace.blood} workspace.blood
   blood --version
+'' + (if unitTests then ''
+  chmod u+w app
+  cp ${./tests/embedding.blood} app/embedding_tests.blood
+  blood test --engine native --timeout 60 harkback
+  touch "$out"
+'' else ''
+  mkdir -p "$out/bin"
   blood check harkback
   blood lint harkback
   blood build --release --opt 3 harkback.main -o "$out/bin/harkback"
   install -Dm644 ${tallyhoSrc + "/THIRD_PARTY_NOTICES.md"} "$out/share/doc/harkback/THIRD_PARTY_NOTICES.md"
-''
+''))

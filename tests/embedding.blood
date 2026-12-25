@@ -1,0 +1,133 @@
+namespace harkback
+
+priv const FILE_ADAPTER: str = """
+    function discover(rows) return {complete=true, items=rows} end
+    function read(file)
+        return {complete=true, items={{id='body',role='note',text=file.text}}}
+    end
+    return {input='files'}
+"""
+
+priv fn unit_row(index: u64, axis: u64) -> Row {
+    let v: Vec<f64> = []
+    for i in 0..768 { v.push(if i == axis { 1.0 } else { 0.0 }) }
+    Row { index, embedding: move v }
+}
+
+priv fn reply(move rows: Vec<Row>) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response { model: PROVIDER, data: move rows }))
+}
+
+test "prefix projection renormalizes and rejects invalid stored coordinates" {
+    let row = unit_row(0, 0)
+    row.embedding.set(0, 0.6)?
+    row.embedding.set(700, 0.8)?
+    let v = project(row.embedding)?
+    assert v.len() == 512 && v[0] == 1.0
+    assert (try project(unit_row(0, 512).embedding)).ok().is_none()
+    assert (try project([1.0])).ok().is_none()
+    row.embedding.set(700, 9.0)?
+    assert (try project(row.embedding)).ok().is_none()
+}
+
+test "reject the wrong model, missing rows, reordered indices and bad responses" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200,
+            std.json.encode(Response { model: "another", data: [unit_row(0, 0)] }))
+        assert (try query_embedding(1234, "test")).ok().is_none()
+        reply([unit_row(0, 0)])
+        assert (try encode(1234, ["a", "b"])).ok().is_none()
+        reply([unit_row(1, 0), unit_row(0, 1)])
+        assert (try encode(1234, ["a", "b"])).ok().is_none()
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/v1/embeddings", 503, "unavailable")
+        assert (try query_embedding(1234, "test")).ok().is_none()
+    }
+}
+
+test "only new passages are sent, with distinct document and query prompts" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.create_dir("$root/vault")?
+        let adapter = FILE_ADAPTER
+        std.sys.Fs.write("$root/file.lua", std.bytes.of_str(adapter))?
+        std.sys.Fs.write("$root/vault/a.md", std.bytes.of_str("bicycle"))?
+        reply([unit_row(0, 0)])
+        let first = sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?
+        assert first.index.encoded == 1
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
+        let doc = Request { model: PROVIDER, input: ["title: none | text: bicycle"] }
+        assert sent[0].body == http.ClientBody.Json { data: std.json.encode(doc) }
+        assert sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?.extracted == 0
+        assert sync("$root/cache", "$root/file.lua", "$root/vault", true, 1234)?.index.reused == 1
+        assert http.ClientStubCtrl.request_count() == 1
+        assert search("$root/cache", "cycling", 0, false)?.hits.is_empty()
+        let hits = search("$root/cache", "cycling", 1234, true)?.hits
+        assert hits.len() == 1 && hits[0].source == "a.md" && hits[0].vector.is_some()
+        let query = Request { model: PROVIDER, input: ["task: search result | query: cycling"] }
+        assert http.ClientStubCtrl.requests()[1].body == http.ClientBody.Json { data: std.json.encode(query) }
+        let hybrid = search("$root/cache", "bicycle", 1234, false)?
+        assert hybrid.hits[0].lexical.is_some() && hybrid.hits[0].vector.is_some()
+
+        let previous = std.sys.Fs.read_text("$root/cache/state.json")?
+        http.ClientStubCtrl.clear_routes()
+        std.sys.Fs.write("$root/vault/a.md", std.bytes.of_str("kayak"))?
+        assert (try sync("$root/cache", "$root/file.lua", "$root/vault", false, 0)).ok().is_none()
+        assert (try sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)).ok().is_none()
+        assert std.sys.Fs.read_text("$root/cache/state.json")? == previous
+        assert search("$root/cache", "bicycle", 0, false)?.hits.len() == 1
+        std.sys.Fs.remove("$root/vault/a.md")?
+        assert sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?.removed == 1
+        assert search("$root/cache", "bicycle", 0, false)?.hits.is_empty()
+    }
+}
+
+test "a rejected second batch keeps all previous rows and a retry reconciles pending IDs" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-batches")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let vault = "$root/vault"
+        let cache = "$root/cache"
+        let adapter = "$root/file.lua"
+        std.sys.Fs.create_dir(vault)?
+        std.sys.Fs.write(adapter, std.bytes.of_str(FILE_ADAPTER))?
+        std.sys.Fs.write("$vault/base.md", std.bytes.of_str("original"))?
+        reply([unit_row(0, 0)])
+        let _ = sync(cache, adapter, vault, false, 1234)?
+        let previous = std.sys.Fs.read_text("$cache/state.json")?
+        for i in 0..9 {
+            std.sys.Fs.write("$vault/$i.md", std.bytes.of_str("added $i"))?
+        }
+        let rows: Vec<Row> = []
+        for i in 0..8 { rows.push(unit_row(i, i)) }
+        // The stub supplies eight rows for both batches. Only the first fits.
+        reply(move rows)
+        http.ClientStubCtrl.clear_requests()
+        assert (try sync(cache, adapter, vault, false, 1234)).ok().is_none()
+        assert http.ClientStubCtrl.request_count() == 2
+        assert std.sys.Fs.read_text("$cache/state.json")? == previous
+        assert search(cache, "original", 0, false)?.hits.len() == 1
+        assert search(cache, "added", 0, false)?.hits.is_empty()
+        std.sys.Fs.remove("$vault/8.md")?
+        assert sync(cache, adapter, vault, false, 1234)?.index.encoded == 8
+
+        // Recreate a crash between index publication and the state update.
+        let interrupted = std.json.decode<State>(previous)?
+        interrupted.adapter = ""
+        for i in 0..8 { interrupted.pending.push("$i.md") }
+        save("$cache/state.json", interrupted)?
+        std.sys.Fs.remove("$vault/0.md")?
+        http.ClientStubCtrl.clear_routes()
+        assert (try sync(cache, adapter, vault, false, 0)).ok().is_none()
+        let retry = sync(cache, adapter, vault, false, 1234)?
+        assert retry.removed == 1 && retry.index.encoded == 0 && retry.index.reused == 8
+        reply([unit_row(0, 0)])
+        let page = search(cache, "query", 1234, true)?
+        assert page.hits[0].source == "base.md"
+    }
+}

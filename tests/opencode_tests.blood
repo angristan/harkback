@@ -287,3 +287,24 @@ test "rescan reads edits with unchanged revision metadata" {
         assert !hits(f, "changed")?.is_empty()
     }
 }
+
+test "explore includes the correction following a proposal without expanding ordinary search" {
+    provide { std.sys.Host } {
+        let f = opencode("explore")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('m5','a','user',4,1,'{"text":"Change of venue?"}'),
+              ('m6','a','assistant',5,1,'{"content":[{"type":"text","text":"Lyon instead."}]}')
+        """)?
+        let _ = sync(f)?
+        let brief = hits(f, "Montmartre")?
+        assert brief[0].after.is_empty()
+        let page = std.json.decode<Page>(invoke(["explore", f.cache.clone(), "Montmartre"], 0)?)?
+        assert page.hits[0].source == "a"
+        assert page.hits[0].after.len() == 1
+        assert page.hits[0].after[0].text.contains("Lyon instead.")
+        assert page.hits[0].after[0].parts[1].message_id == "m6"
+    }
+}

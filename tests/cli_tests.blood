@@ -11,7 +11,7 @@ priv struct Part { message_id: str, role: str, start: u64, end: u64 }
 @derive(std.Json)
 priv struct Passage { text: str, parts: Vec<Part> }
 @derive(std.Json)
-priv struct Hit { source: str, passage: Passage }
+priv struct Hit { source: str, passage: Passage, after: Vec<Passage> = [] }
 @derive(std.Json)
 priv struct Page { hits: Vec<Hit> }
 
@@ -97,6 +97,7 @@ priv struct State {
     adapter: str
     database: str
     directory: bool
+    encoder: str = ""
     generation: u64
     manifest: str
     sources: std.json.Value
@@ -108,4 +109,21 @@ priv fn interrupted(previous: str, id: str) -> str fails { std.json.Bad } {
     state.adapter = ""
     state.pending = [id.clone()]
     std.json.encode(state)
+}
+
+test "embedding flags require an explicit loopback port and a matching cache" {
+    provide { std.sys.Host } {
+        let f = vault("lexical-only")?
+        write("${f.source}/notes.md", "weather")?
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        for port in ["0", "99999", "remote:443", "443/path"] {
+            reject(["sync", f.cache.clone(), f.adapter.clone(), f.source.clone(), "--embed", port.clone()])?
+        }
+        reject(["rescan", f.cache.clone(), f.adapter.clone(), f.source.clone(), "--embed", "9932"])?
+        reject(["search", f.cache.clone(), "climate", "--semantic", "9932"])?
+        reject(["search", f.cache.clone(), "climate", "--hybrid", "9932"])?
+        assert read(f.state)? == previous
+        assert hits(f, "weather")?.len() == 1
+    }
 }

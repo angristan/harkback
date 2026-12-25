@@ -1,0 +1,5 @@
+Package {
+    name: "replay"
+    entry: "replay.main"
+    deps: [Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }]
+}

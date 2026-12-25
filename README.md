@@ -24,14 +24,21 @@ while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
 
 ```text
-harkback sync   ROOT ADAPTER.lua SOURCE
-harkback rescan ROOT ADAPTER.lua SOURCE
-harkback search ROOT QUERY
+harkback sync    ROOT ADAPTER.lua SOURCE [--embed PORT]
+harkback rescan  ROOT ADAPTER.lua SOURCE [--embed PORT]
+harkback search  ROOT QUERY [--semantic PORT | --hybrid PORT]
+harkback explore ROOT QUERY [--semantic PORT | --hybrid PORT]
 ```
 
+Use `search` for the best passage in each matching source. To see the
+surrounding discussion, repeat the query with `explore`. Each hit includes
+up to one passage on either side (`before` and `after`) and, when available,
+a `second_match` from the same source. The second match can also be a
+neighbor. Use the passage ordinal to recognize overlap within a hit.
+
 Use one private cache directory per source and trust boundary. Sync binds
-it to the resolved database or vault path. Search returns up to three notes
-or conversations as JSON. Each hit identifies the source, message IDs, roles
+it to the resolved database or vault path. Both commands return up to three
+notes or conversations as JSON. Each hit identifies the source, message IDs, roles
 and half-open UTF-8 byte ranges in the adapter's reconstructed messages.
 For a multipart reply, those ranges include newlines inserted between visible
 parts. Cite source and message IDs; a passage ordinal can change after an edit.
@@ -88,6 +95,49 @@ they cannot provide an atomic filesystem snapshot or protect against
 deliberate path swaps. Traversal is limited to 64 levels and 100,000 entries.
 The Lua VM or Tallyho batch size can impose lower limits.
 
+### Local semantic and hybrid search
+
+Default sync and search are lexical and need no service. To add vectors, use
+a **fresh cache** and the port of a trusted local EmbeddingGemma 2 service.
+The commands below assume a service on port 9932 and synthetic notes.
+
+```sh
+"$out/bin/harkback" sync ./vector-cache adapters/obsidian.lua ./synthetic-vault --embed 9932
+"$out/bin/harkback" search ./vector-cache "bicycle rental" --semantic 9932
+"$out/bin/harkback" explore ./vector-cache "bicycle rental" --hybrid 9932
+"$out/bin/harkback" search ./vector-cache AX714
+```
+
+Pass `--embed PORT` on every sync and rescan of that cache. The cache
+records the embedding model and preprocessing version. It refuses to mix
+lexical-only and vector updates. Keep older builds away from vector caches:
+they ignore the model field and can drop vectors on update.
+
+Tallyho plans which passages need new vectors, so even a forced rescan can
+reuse unchanged text. Look for
+`index.encoded` and `index.reused` in the sync report.
+
+`--semantic` runs exact cosine search. `--hybrid` combines cosine and lexical
+rankings with equal-weight reciprocal rank fusion. Check the cited text:
+a proposed option can outrank the final decision. Both modes can return
+unrelated results when the corpus has no answer. Omit the flag for keyword
+search on either cache.
+
+Harkback sends passage text or queries to `127.0.0.1:PORT/v1/embeddings`
+only when explicitly requested. It makes a single-hop HTTP POST with
+`model: "embeddinggemma-2-litert-ptl-v1"` and an `input` array of up to
+eight strings. It prefixes documents with `title: none | text: ` and queries
+with `task: search result | query: `. Queries in these modes are limited
+to 4,096 UTF-8 bytes. The response must echo the model and supply an ordered
+`data` array of objects with zero-based `index` and normalized 768-element
+`embedding`. Harkback normalizes the first 512 coordinates and uses I8
+storage for indexed vectors. A failed encoding aborts the update before
+publication; the previous cache remains available for lexical search.
+
+The service runs separately. Harkback cannot authenticate the process on
+that port. Only use a listener you control. The regular tests use a stub.
+See [the synthetic replay](bench/README.md) to measure a live provider.
+
 ### Incremental sync
 
 Sync scans revision metadata and reads content only for new or changed
@@ -108,5 +158,4 @@ requires a fresh cache directory.
   old index generations can retain text.
 * Inventory and changed sources must fit in memory and one Tallyho batch.
   The Lua VM has its default per-call limits. SQL runs outside that budget.
-* This prototype implements lexical search. No live indexing, embeddings,
-  Obsidian writes, automatic recall or harness integration.
+* No live indexing, Obsidian writes, automatic recall or harness integration.
