@@ -53,12 +53,12 @@ priv fn create_db(path: str, sql: str) needs { std.sys.Fs } fails { bsqlite.Erro
 
 priv fn invoke(args: Vec<str>, expected: u8) -> str
     needs { std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError } {
-    let cmd = std.sys.command("./memory")
+    let cmd = std.sys.command("./harkback")
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.timeout(mut cmd, 15_000_000_000)
     let out = std.sys.Process.run_status(cmd)?
     if out.status != .Code(expected) {
-        std.sys.Stdio.eprintln("memory $args: ${out.stderr}")
+        std.sys.Stdio.eprintln("harkback $args: ${out.stderr}")
     }
     assert out.status == .Code(expected)
     move out.stdout

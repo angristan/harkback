@@ -1,6 +1,6 @@
 Package {
-    name: "memory"
-    entry: "memory.main"
+    name: "harkback"
+    entry: "harkback.main"
     deps: [
         Dep { name: "lua" }
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }

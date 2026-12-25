@@ -10,7 +10,7 @@ let
   };
 in
 assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-pkgs.runCommand "memory-prototype" {
+pkgs.runCommand "harkback-prototype" {
   nativeBuildInputs = [ blood ];
   BLOOD_CALLS = "off";
   BLOOD_DIRECT_LD = "0";
@@ -25,8 +25,8 @@ pkgs.runCommand "memory-prototype" {
   cp -r ${./app} app
   cp ${./workspace.blood} workspace.blood
   blood --version
-  blood check memory
-  blood lint memory
-  blood build --release --opt 3 memory.main -o "$out/bin/memory"
-  install -Dm644 ${tallyhoSrc + "/THIRD_PARTY_NOTICES.md"} "$out/share/doc/memory/THIRD_PARTY_NOTICES.md"
+  blood check harkback
+  blood lint harkback
+  blood build --release --opt 3 harkback.main -o "$out/bin/harkback"
+  install -Dm644 ${tallyhoSrc + "/THIRD_PARTY_NOTICES.md"} "$out/share/doc/harkback/THIRD_PARTY_NOTICES.md"
 ''

@@ -1,4 +1,4 @@
-namespace memory
+namespace harkback
 
 // The adapter supplies the queries and reconstructs source records. Only
 // Blood opens the source, binds IDs and manages the read transaction.

@@ -102,7 +102,7 @@ test "replacing the Lua adapter changes search without rebuilding" {
         let f = opencode("runtime")?
         let db = seed(f)?
         defer bsqlite.Database.close(move db)
-        let before = std.crypto.sha256(std.sys.Fs.read("./memory")?.view_of())
+        let before = std.crypto.sha256(std.sys.Fs.read("./harkback")?.view_of())
         let _ = sync(f)?
         let script = """
             assert(api_version == 1)
@@ -121,7 +121,7 @@ test "replacing the Lua adapter changes search without rebuilding" {
         assert sync(f)?.extracted == 1
         assert !hits(f, "orchid")?.is_empty()
         assert hits(f, "waterlily")?.is_empty()
-        assert std.crypto.sha256(std.sys.Fs.read("./memory")?.view_of()) == before
+        assert std.crypto.sha256(std.sys.Fs.read("./harkback")?.view_of()) == before
     }
 }
 

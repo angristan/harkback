@@ -2,9 +2,9 @@
 let
   pkgs = import ./pkgs.nix;
   blood = import ./blood.nix { inherit pkgs; };
-  memory = import ./default.nix { inherit tallyhoSrc; };
+  harkback = import ./default.nix { inherit tallyhoSrc; };
 in
-pkgs.runCommand "memory-prototype-tests" {
+pkgs.runCommand "harkback-prototype-tests" {
   nativeBuildInputs = [ blood ];
   BLOOD_CALLS = "off";
   BLOOD_DIRECT_LD = "0";
@@ -17,7 +17,7 @@ pkgs.runCommand "memory-prototype-tests" {
   cp -r ${blood.source}/pkg/{bsqlite,verify} pkg/
   cp ${./tests}/*.blood tests/
   cp -r ${./adapters} adapters
-  ln -s ${memory}/bin/memory memory
+  ln -s ${harkback}/bin/harkback harkback
   echo 'Workspace { members: ["pkg/verify", "pkg/bsqlite", "tests"] }' > workspace.blood
   blood test --engine native --timeout 60 integration
   blood check integration

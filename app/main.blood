@@ -1,4 +1,4 @@
-namespace memory
+namespace harkback
 
 priv fn digest(text: [u8]) -> str {
     let bytes = std.hash.blake3(text)
@@ -192,7 +192,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { tallyho.
     } else if args.len() == 3 && args[0] == "search" {
         result = std.json.encode(search(args[1], args[2])?)
     } else {
-        std.sys.Stdio.eprintln("usage: memory (sync|rescan) ROOT ADAPTER.lua SOURCE | search ROOT QUERY")
+        std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE | search ROOT QUERY")
         fail .Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail .Io }
@@ -211,7 +211,7 @@ pub fn main() -> u8 {
                     .Unsupported => "unsupported index",
                     .Uncertain => "publication uncertain; retry sync",
                 }
-                std.sys.Stdio.eprintln("memory: $reason")
+                std.sys.Stdio.eprintln("harkback: $reason")
                 return 1
             }
         }

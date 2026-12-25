@@ -1,4 +1,4 @@
-namespace memory
+namespace harkback
 
 // The host enumerates files. Lua can select a subset but cannot supply new
 // paths or change how the host checks for modifications.

@@ -1,6 +1,7 @@
-# Memory prototype
+# Harkback
 
-This CLI indexes synthetic OpenCode v2 sessions and Obsidian notes with Tallyho.
+Harkback is a local search CLI for OpenCode conversations and Obsidian notes.
+This prototype uses Tallyho to index synthetic data from both sources.
 Blood embeds the Lua interpreter and SQLite reader. The executable loads the
 requested adapter from disk at sync time. Search reads the local cache.
 
@@ -23,9 +24,9 @@ while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
 
 ```text
-memory sync   ROOT ADAPTER.lua SOURCE
-memory rescan ROOT ADAPTER.lua SOURCE
-memory search ROOT QUERY
+harkback sync   ROOT ADAPTER.lua SOURCE
+harkback rescan ROOT ADAPTER.lua SOURCE
+harkback search ROOT QUERY
 ```
 
 Use one private cache directory per source and trust boundary. Sync binds
@@ -60,8 +61,8 @@ result, or missing completion flag stops the scan before publication.
 a separate cache outside the vault:
 
 ```sh
-"$out/bin/memory" sync ./notes-cache adapters/obsidian.lua ./synthetic-vault
-"$out/bin/memory" search ./notes-cache tramway
+"$out/bin/harkback" sync ./notes-cache adapters/obsidian.lua ./synthetic-vault
+"$out/bin/harkback" search ./notes-cache tramway
 ```
 
 The source ID is the full relative path, so `Paris/Plan.md` and `Lyon/Plan.md`
