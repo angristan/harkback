@@ -1,0 +1,289 @@
+namespace integration
+
+priv fn opencode(name: str) -> Fixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    fixture(name, "opencode", "source.db")?
+}
+
+// The caller keeps this connection open while the CLI reads the WAL.
+priv fn seed(f: Fixture) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(f.source)?
+    errdefer bsqlite.Database.close(move db)
+    let question = r"O\u00f9 est le caf\u00e9 ?"
+    let _ = db.exec("""
+        PRAGMA journal_mode=WAL;
+        PRAGMA wal_autocheckpoint=0;
+        BEGIN;
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT);
+        CREATE TABLE session_message(
+          id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT,
+          time_updated INT NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE session_part(
+          message_id TEXT, session_id TEXT, ordinal INT, type TEXT,
+          time_updated INT NOT NULL, data TEXT NOT NULL,
+          PRIMARY KEY(message_id, ordinal));
+        INSERT INTO session_v2 VALUES ('a',NULL), ('b',NULL), ('sub','a');
+        INSERT INTO session_message VALUES
+          ('m1','a','user',1,1,'{"text":"$question"}'),
+          ('m2','a','assistant',2,1,'{"content":[]}'),
+          ('hidden','a','synthetic',3,1,'{"text":"syntheticpayload"}'),
+          ('child','sub','user',1,1,'{"text":"childpayload"}'),
+          ('m3','b','user',1,1,'{"text":"Railway?"}'),
+          ('m4','b','assistant',2,1,'{"content":[{"type":"reasoning","text":"privatepayload"},{"type":"text","text":"Tramway."}]}');
+        INSERT INTO session_part VALUES
+          ('m2','a',3,'text',1,'{"text":"Montmartre."}'),
+          ('m2','a',1,'text',1,'{"text":"Paris,"}'),
+          ('m2','a',0,'reasoning',1,'{"text":"privatepayload"}'),
+          ('m2','a',2,'tool',1,'{"text":"toolpayload"}');
+        COMMIT;
+    """)?
+    move db
+}
+
+test "OpenCode citations and visibility" {
+    provide { std.sys.Host } {
+        let f = opencode("citations")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        assert sync(f)?.extracted == 2
+        let found = hits(f, "Montmartre")?
+        assert found.len() == 1
+        assert found[0].source == "a"
+        let passage = found[0].passage
+        assert passage.text == "Où est le café ?\nParis,\nMontmartre."
+        assert passage.parts.len() == 2
+        assert passage.parts[0].message_id == "m1" && passage.parts[0].role == "user"
+        assert passage.parts[1].message_id == "m2" && passage.parts[1].role == "assistant"
+        assert passage.parts[0].end == "Où est le café ?".len()
+        assert hits(f, "tramway")?[0].source == "b"
+        for word in ["privatepayload", "toolpayload", "syntheticpayload", "childpayload"] {
+            assert hits(f, word)?.is_empty()
+        }
+    }
+}
+
+test "WAL changes become visible only after commit" {
+    provide { std.sys.Host } {
+        let f = opencode("wal")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        assert std.sys.Fs.stat("${f.source}-wal")?.len > 32
+        let first = sync(f)?
+        let _ = db.exec("""
+            BEGIN;
+            UPDATE session_part SET data='{"text":"Lyon"}', time_updated=2
+            WHERE message_id='m2' AND ordinal=3;
+        """)?
+        let idle = sync(f)?
+        assert idle.extracted == 0
+        assert idle.index.generation == first.index.generation
+        assert hits(f, "lyon")?.is_empty()
+        assert !hits(f, "montmartre")?.is_empty()
+        let _ = db.exec("COMMIT")?
+        let changed = sync(f)?
+        assert changed.extracted == 1 && changed.index.upserts == 1
+        assert !hits(f, "lyon")?.is_empty()
+        assert hits(f, "montmartre")?.is_empty()
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES ('m5','a','user',4,1,'{"text":"Météorite"}')
+        """)?
+        let added = sync(f)?
+        assert added.index.unchanged == 1 && added.index.upserts == 1
+        let _ = db.exec("DELETE FROM session_part WHERE ordinal=1; DELETE FROM session_v2 WHERE id='b'")?
+        let deleted = sync(f)?
+        assert deleted.extracted == 1 && deleted.removed == 1
+        assert hits(f, "paris")?.is_empty()
+        assert hits(f, "tramway")?.is_empty()
+        assert !hits(f, "lyon")?.is_empty()
+    }
+}
+
+test "replacing the Lua adapter changes search without rebuilding" {
+    provide { std.sys.Host } {
+        let f = opencode("runtime")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let before = std.crypto.sha256(std.sys.Fs.read("./memory")?.view_of())
+        let _ = sync(f)?
+        let script = """
+            assert(api_version == 1)
+            function discover(rows) return {complete=true, items=rows} end
+            function read(rows)
+                return {complete=true, items={{id='msg', role='user', text='Waterlily'}}}
+            end
+            return {inventory_sql="SELECT 'new' AS id, 'one' AS revision",
+                    messages_sql="SELECT ?1 AS id"}
+        """
+        write(f.adapter, script)?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "montmartre")?.is_empty()
+        assert !hits(f, "waterlily")?.is_empty()
+        write(f.adapter, std.text.replace(script, "Waterlily", "Orchid"))?
+        assert sync(f)?.extracted == 1
+        assert !hits(f, "orchid")?.is_empty()
+        assert hits(f, "waterlily")?.is_empty()
+        assert std.crypto.sha256(std.sys.Fs.read("./memory")?.view_of()) == before
+    }
+}
+
+test "failed sync keeps the previous generation and leaves the source intact" {
+    provide { std.sys.Host } {
+        let f = opencode("failed")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let adapter = read(f.adapter)?
+        for bad in [
+            "not lua!",
+            std.text.replace(adapter, "local sources = {}", "error('broken')"),
+            std.text.replace(adapter, "complete = true", "complete = false"),
+            std.text.replace(adapter, "items = sources", "items = {[2] = sources[1]}"),
+            std.text.replace(adapter, "local messages = {}", "error('bad row')"),
+            std.text.replace(adapter, "local messages = {}", "while true do end"),
+            std.text.replace(adapter, "items = sources", "items = {sources[1], sources[1]}"),
+            std.text.replace(adapter, "inventory_sql = [[", "inventory_sql = [[DELETE FROM session_v2; "),
+            std.text.replace(adapter, "inventory_sql = [[", "inventory_sql = [[ATTACH ':memory:' AS other; "),
+        ] {
+            write(f.adapter, bad)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+            assert !hits(f, "montmartre")?.is_empty()
+        }
+        let count = db.query("SELECT COUNT(*) FROM session_v2")?
+        assert count.rows[0].vals[0] is .Int(n) && n == 3
+        write(f.adapter, adapter)?
+        let _ = db.exec("UPDATE session_message SET data='bad', time_updated=3 WHERE id='m1'")?
+        reject_sync(f)?
+        assert read(f.state)? == previous
+        assert !hits(f, "tramway")?.is_empty()
+    }
+}
+
+test "incomplete OpenCode inventory cannot delete indexed sessions" {
+    provide { std.sys.Host } {
+        let f = opencode("incomplete-db")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let _ = db.exec("DELETE FROM session_v2 WHERE id='b'")?
+        write(f.adapter, std.text.replace(read(f.adapter)?, "complete = true", "complete = false"))?
+        reject_sync(f)?
+        assert read(f.state)? == previous
+        assert !hits(f, "tramway")?.is_empty()
+    }
+}
+
+test "a retry reconciles additions interrupted after publication" {
+    provide { std.sys.Host } {
+        let f = opencode("recovery")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let _ = db.exec("""
+            INSERT INTO session_v2 VALUES ('c',NULL);
+            INSERT INTO session_message VALUES ('m5','c','user',1,1,'{"text":"Meridian"}');
+        """)?
+        let _ = sync(f)?
+        assert !hits(f, "meridian")?.is_empty()
+        write(f.state, interrupted(previous, "c")?)?
+        let _ = db.exec("DELETE FROM session_v2 WHERE id='c'")?
+        let report = sync(f)?
+        assert report.extracted == 2 && report.removed == 1
+        assert hits(f, "meridian")?.is_empty()
+        assert !hits(f, "tramway")?.is_empty()
+        assert sync(f)?.extracted == 0
+    }
+}
+
+test "a cache refuses another database" {
+    provide { std.sys.Host } {
+        let f = opencode("other-db")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        f.source = "${f.root}/other.db"
+        reject_sync(f)?
+        assert !std.sys.Fs.exists(f.source)?
+        create_db(f.source, "CREATE TABLE unrelated(id TEXT)")?
+        reject_sync(f)?
+        assert !hits(f, "tramway")?.is_empty()
+    }
+}
+
+test "stored assistant parts precede inline text and malformed replies abort" {
+    provide { std.sys.Host } {
+        let f = opencode("mixed")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            UPDATE session_message
+            SET data='{"content":[{"type":"tool"},{"type":"text","text":"Bistro"}]}'
+            WHERE id='m2'
+        """)?
+        let _ = sync(f)?
+        let found = hits(f, "bistro")?
+        assert found.len() == 1
+        assert found[0].passage.text.ends_with("Paris,\nMontmartre.\nBistro")
+        let _ = db.exec("UPDATE session_message SET data='{}', time_updated=3 WHERE id='m2'")?
+        reject_sync(f)?
+        assert !hits(f, "bistro")?.is_empty()
+    }
+}
+
+test "an initially empty database is searchable" {
+    provide { std.sys.Host } {
+        let f = opencode("empty")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("DELETE FROM session_v2")?
+        assert sync(f)?.discovered == 0
+        assert hits(f, "tramway")?.is_empty()
+    }
+}
+
+test "deleting all sessions leaves an empty index after rescan" {
+    provide { std.sys.Host } {
+        let f = opencode("deleted")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let _ = db.exec("DELETE FROM session_v2")?
+        assert sync(f)?.removed == 2
+        let _ = rescan(f)?
+        assert hits(f, "tramway")?.is_empty()
+    }
+}
+
+test "a mismatched state restore blocks sync, rescan and search" {
+    provide { std.sys.Host } {
+        let f = opencode("restore")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES ('m5','a','user',4,1,'{"text":"Meridian"}')
+        """)?
+        let _ = sync(f)?
+        write(f.state, previous)?
+        reject_sync(f)?
+        reject(["rescan", f.cache.clone(), f.adapter.clone(), f.source.clone()])?
+        reject(["search", f.cache.clone(), "meridian"])?
+    }
+}
+
+test "rescan reads edits with unchanged revision metadata" {
+    provide { std.sys.Host } {
+        let f = opencode("rescan")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let _ = db.exec("""
+            UPDATE session_message SET data='{"text":"Changed"}' WHERE id='m1'
+        """)?
+        assert rescan(f)?.extracted == 2
+        assert !hits(f, "changed")?.is_empty()
+    }
+}

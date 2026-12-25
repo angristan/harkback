@@ -1,0 +1,250 @@
+namespace integration
+
+// Include the vault itself, hidden entries and links, without following links.
+priv fn vault_snapshot(root: str) -> Vec<(str, i64)> needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let stamps: Vec<(str, i64)> = [(root.clone(), std.sys.Fs.lstat(root)?.changed.ns)]
+    let walk = std.fs_ops.walk_dir_report(root)?
+    assert walk.skipped.is_empty()
+    for entry in walk.entries {
+        stamps.push((entry.path.clone(), std.sys.Fs.lstat(entry.path)?.changed.ns))
+    }
+    move stamps
+}
+
+test "vault visibility and citations" {
+    provide { std.sys.Host } {
+        let f = vault("vault-visibility")?
+        let name = "Dossiers/Été/Café Montmartre.v2.Md"
+        let title = "Café Montmartre.v2"
+        let body = "---\r\ntag: forêt\r\n---\r\n# Étape 🚲\r\n[[Tramway]] **ici**  \r\n"
+        let note = "${f.source}/$name"
+        std.sys.Fs.make_dir_all("${f.source}/Dossiers/Été")?
+        std.sys.Fs.create_dir("${f.source}/Dossiers/.private")?
+        write(note, body)?
+        write("${f.source}/Blankpage.md", "")?
+        for hidden in [".hidden.md", "Dossiers/.private/note.md", "note.md.bak", "raw.txt"] {
+            write("${f.source}/$hidden", "excludedpayload")?
+        }
+        let outside = std.sys.Fs.resolve("${f.root}/outside")?
+        std.sys.Fs.create_dir(outside)?
+        write("$outside/secret.md", "excludedpayload")?
+        std.sys.Fs.symlink("$outside/secret.md", "${f.source}/alias.md")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$outside/secret.md"),
+            std.path.OsPath.from_str("${f.source}/hardlink.md"))?
+        std.sys.Fs.symlink(outside, "${f.source}/linked")?
+
+        let before = vault_snapshot(f.source)?
+        assert sync(f)?.discovered == 2
+        assert hits(f, "excludedpayload")?.is_empty()
+        let found = hits(f, "tramway")?
+        assert found.len() == 1
+        let hit = found[0]
+        assert hit.source == name
+        assert hits(f, "montmartre")?[0].source == name
+        assert hit.passage.text == "$title\n$body"
+        let expected: Vec<Part> = [
+            Part { message_id: "title", role: "title", start: 0, end: title.len() },
+            Part { message_id: "body", role: "note", start: 0, end: body.len() },
+        ]
+        assert hit.passage.parts == expected
+        let blank = hits(f, "blankpage")?
+        assert blank.len() == 1
+        assert blank[0].passage.text == "Blankpage"
+        assert read(note)? == body
+        assert vault_snapshot(f.source)? == before
+    }
+}
+
+test "vault long note offsets count bytes" {
+    provide { std.sys.Host } {
+        let f = vault("vault-offsets")?
+        let body = std.text.repeat("Été 🚲\r\n", 500)
+        body.push("Dernière halte : terminus\r\n")
+        write("${f.source}/route.md", body)?
+        let _ = sync(f)?
+        let found = hits(f, "terminus")?
+        assert found.len() == 1
+        let passage = found[0].passage
+        assert passage.parts.len() == 1
+        let part = passage.parts[0]
+        assert part.message_id == "body"
+        assert part.role == "note"
+        assert part.start > 0
+        assert part.end == body.len()
+        assert passage.text == body[part.start..part.end]
+    }
+}
+
+test "vault incremental sync, rescan, rename and deletion" {
+    provide { std.sys.Host } {
+        let f = vault("vault-incremental")?
+        let path = "${f.source}/oldname.md"
+        write(path, "orchid")?
+        write("${f.source}/stable.md", "untouched")?
+        let first = sync(f)?
+        let idle = sync(f)?
+        assert idle.extracted == 0
+        assert idle.index.generation == first.index.generation
+
+        // Preserve the inode, length and mtime so only ctime reveals the edit.
+        let prior = std.sys.Fs.stat(path)?
+        let fd = std.sys.Fs.open(path, .Truncate)?
+        let written = try { std.sys.Fs.write_all(fd, "violet")? }
+        std.sys.Fs.close(move fd)?
+        assert written is .Ok
+        std.sys.Fs.set_times(path, .Omit, .At { value: prior.modified })?
+        let after = std.sys.Fs.stat(path)?
+        assert prior.inode == after.inode && prior.len == after.len && prior.modified == after.modified
+        assert sync(f)?.extracted == 1
+        assert hits(f, "orchid")?.is_empty()
+        assert hits(f, "violet")?[0].source == "oldname.md"
+        assert rescan(f)?.extracted == 2
+
+        let moved = "${f.source}/newname.md"
+        std.sys.Fs.rename(path, moved)?
+        let report = sync(f)?
+        assert report.removed == 1
+        assert report.extracted == 1
+        assert hits(f, "oldname")?.is_empty()
+        let found = hits(f, "violet")?
+        assert found.len() == 1
+        assert found[0].source == "newname.md"
+        std.sys.Fs.remove(moved)?
+        assert sync(f)?.removed == 1
+        assert hits(f, "violet")?.is_empty()
+        assert !hits(f, "untouched")?.is_empty()
+    }
+}
+
+test "vault invalid UTF-8 preserves the index" {
+    provide { std.sys.Host } {
+        let f = vault("vault-utf8")?
+        let old = "${f.source}/before.md"
+        write(old, "primrose")?
+        let _ = sync(f)?
+        std.sys.Fs.remove(old)?
+        write("${f.source}/after.md", "daffodil")?
+        std.sys.Fs.write("${f.source}/broken.md", [98, 97, 100, 32, 255])?
+        reject_sync(f)?
+        assert !hits(f, "primrose")?.is_empty()
+        assert hits(f, "daffodil")?.is_empty()
+    }
+}
+
+test "vault rejects incomplete or invented inventories" {
+    provide { std.sys.Host } {
+        let f = vault("vault-inventory")?
+        write("${f.source}/note.md", "meadow")?
+        write("${f.root}/outside.md", "outsidepayload")?
+        // Keep the real read function. Only the first inventory is valid.
+        let adapter = read(f.adapter)?
+        let inventories = [
+            "{complete=true, items={{id='note.md'}}}",
+            "{complete=false, items={}}",
+            "{complete=true, items={{id='invented.md'}}}",
+            "{complete=true, items={{id='note.md'}, {id='note.md'}}}",
+            "{complete=true, items={{id='../outside.md'}}}",
+        ]
+        for i in 0..inventories.len() {
+            let config = "local config = (function()\n$adapter\nend)()\n"
+            config.push("function discover(rows) return ${inventories[i]} end\nreturn config\n")
+            write(f.adapter, config)?
+            if i == 0 {
+                let _ = sync(f)?
+            } else {
+                reject_sync(f)?
+            }
+            assert !hits(f, "meadow")?.is_empty()
+            assert hits(f, "outsidepayload")?.is_empty()
+        }
+    }
+}
+
+test "vault rejects internal cache paths before writing" {
+    provide { std.sys.Host } {
+        let f = vault("vault-cache")?
+        std.sys.Fs.create_dir("${f.source}/notes")?
+        write("${f.source}/notes/a.md", "meadow")?
+        let alias = "${f.root}/alias"
+        std.sys.Fs.symlink(std.sys.Fs.resolve(f.source)?, alias)?
+        let before = vault_snapshot(f.source)?
+        let caches = [
+            f.source.clone(), "${f.source}/cache", "${f.source}/notes",
+            "$alias/cache", "$alias/notes", "$alias/../vault/cache",
+        ]
+        for cache in caches {
+            reject(["sync", cache.clone(), f.adapter.clone(), f.source.clone()])?
+            assert vault_snapshot(f.source)? == before
+        }
+    }
+}
+
+test "vault source validation precedes cache creation" {
+    provide { std.sys.Host } {
+        let f = vault("vault-validation")?
+        let note = "${f.source}/a.md"
+        write(note, "meadow")?
+        let before = vault_snapshot(f.source)?
+        reject(["sync", f.source.clone(), f.adapter.clone(), note])?
+        assert vault_snapshot(f.source)? == before
+        let missing = "${f.root}/missing"
+        reject(["sync", missing.clone(), original("opencode"), f.source.clone()])?
+        assert !std.sys.Fs.exists(missing)?
+    }
+}
+
+test "vault directory flag survives interrupted sync" {
+    provide { std.sys.Host } {
+        let f = vault("vault-interrupted")?
+        write("${f.source}/old.md", "meadow")?
+        let _ = sync(f)?
+        let pending = interrupted(read(f.state)?, "old.md")?
+        write(f.state, pending)?
+        std.sys.Fs.rename(f.source, "${f.root}/original")?
+        create_db(f.source, "CREATE TABLE example(id TEXT)")?
+        let script = "function discover(rows) return {complete=true, items={}} end\n"
+        script.push("return {inventory_sql=\"SELECT id FROM example\"}\n")
+        write(f.adapter, script)?
+        reject_sync(f)?
+        assert read(f.state)? == pending
+    }
+}
+
+test "vault duplicate names and runtime filter" {
+    provide { std.sys.Host } {
+        let f = vault("vault-filter")?
+        std.sys.Fs.create_dir("${f.source}/A")?
+        std.sys.Fs.create_dir("${f.source}/B")?
+        write("${f.source}/A/plan.md", "tramway")?
+        write("${f.source}/B/plan.md", "railway")?
+        let _ = sync(f)?
+        let plans = hits(f, "plan")?
+        assert plans.len() == 2
+        assert plans.any { hit => hit.source == "A/plan.md" }
+        assert plans.any { hit => hit.source == "B/plan.md" }
+        let adapter = read(f.adapter)?
+        write(f.adapter, adapter.replace("if row.id:sub(-3)",
+            "if row.id:sub(1, 2) == \"A/\" and row.id:sub(-3)"))?
+        let report = sync(f)?
+        assert report.extracted == 1
+        assert report.removed == 1
+        assert hits(f, "plan")?[0].source == "A/plan.md"
+        assert hits(f, "railway")?.is_empty()
+    }
+}
+
+test "vault cache rejects a different vault" {
+    provide { std.sys.Host } {
+        let f = vault("vault-mismatch")?
+        write("${f.source}/note.md", "meadow")?
+        let _ = sync(f)?
+        let other = "${f.root}/other"
+        std.sys.Fs.create_dir(other)?
+        write("$other/note.md", "mountain")?
+        for command in ["sync", "rescan"] {
+            reject([command.clone(), f.cache.clone(), f.adapter.clone(), other.clone()])?
+            assert !hits(f, "meadow")?.is_empty()
+            assert hits(f, "mountain")?.is_empty()
+        }
+    }
+}

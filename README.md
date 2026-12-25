@@ -17,9 +17,10 @@ out=$(nix-build --no-out-link --arg tallyhoSrc "$HOME/src/tallyho")
 nix-build checks.nix --no-out-link --arg tallyhoSrc "$HOME/src/tallyho"
 ```
 
-The tests create disposable SQLite databases in WAL mode and synthetic vaults.
-They install and replace Lua after compilation and check that the binary's
-SHA-256 stays the same.
+`checks.nix` runs native Blood tests against the release CLI. The tests use
+`bsqlite` to create disposable OpenCode databases and keep a writer open
+while the CLI reads the WAL. They also create synthetic Markdown vaults
+and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
 
 ```text
 memory sync   ROOT ADAPTER.lua SOURCE
