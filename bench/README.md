@@ -176,11 +176,38 @@ Use a private `probes.json` outside the repository:
 Label the source and verify the answer in the original before running
 retrieval. Each query has one expected source. Keep every `text` safe
 for local process arguments and the loopback encoder. Output contains
-aggregate counts and timings. For a library with both `opencode` and
-`obsidian` labels, the runner also reports those groups separately.
+aggregate counts and timings. If the probes include both `opencode`
+and `obsidian`, the runner also reports those groups separately.
 A miss can mean another source carried an equally good answer or the
 answer used different wording. These scores measure evidence coverage;
 they cannot tell whether a reader would resolve a contradiction correctly.
+
+### Mixed libraries
+
+To test a [mixed library](../README.md#hybrid-conversations-and-keyword-only-notes),
+run the fixture or supply a library and the same probe format as above.
+The fixture puts the first member of each pair in OpenCode and the
+second in Obsidian. It indexes six conversations with vectors and six
+notes by keyword, then searches them together with 2:1 library weights.
+
+```sh
+"$bench/bin/replay" "$out/bin/harkback" 9932 mixed
+"$bench/bin/replay" "$out/bin/harkback" 9932 mixed library.json probes.json
+```
+
+`configured` runs `find --hybrid` using the library's weights. The three
+explicit ratios override them. Keyword-only collections keep their
+keyword rankings for all four runs. The runner scores `second_match`
+on keyword-only hits and `other_passage` on hybrid hits. It also runs
+the two keyword controls across the whole library. It skips pure semantic
+search, which requires vectors for every collection.
+
+On mini (25 December 2026), the configured mixed search found the
+answer in the first result for 27 of 36 questions and in the first five
+for 30. Keyword search with a second passage scored 29 and 33. All three
+hybrid ratios had the same combined coverage. The primary passage alone
+gave 25 and 27 for 2:1, compared with 27 and 30 for each other ratio.
+These short conversations give little reason to change the defaults.
 
 ### Synthetic results on mini, 25 December 2026
 

@@ -219,7 +219,8 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
             result = std.json.encode(search(args[1], args[2], port, semantic, args[0] == "explore", weights)?)
         } else {
             let lib = library(args[1])?
-            result = std.json.encode(find_all(lib, args[2], port, semantic, args[0] == "explore-all", weights)?)
+            let ratio = if args.len() == 7 { weights } else { parse_weights(lib.weights)? }
+            result = std.json.encode(find_all(lib, args[2], port, semantic, args[0] == "explore-all", ratio)?)
         }
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--semantic")) && args[0] == "recall" {
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }

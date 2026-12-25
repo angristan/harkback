@@ -86,6 +86,39 @@ h="$out/bin/harkback"
   Restart after an index change. Revision checks rely on the same metadata
   as incremental sync; run a full scan for edits that preserve it.
 
+### Hybrid conversations and keyword-only notes
+
+For a mixed library, start with the example above and use fresh cache
+paths. Add `"weights": "2:1"` beside `"sources"` and `"lexical_only": true`
+inside the `notes` entry. With the [local encoder](#local-semantic-and-hybrid-search)
+running, try:
+
+```sh
+"$h" sync-all library.json --embed 9932
+"$h" find library.json "bicycle rental" --hybrid 9932
+```
+
+`sync-all`, `rescan-all` and `watch` skip embedding for entries marked
+`lexical_only`. Changing a cache between vector and keyword indexing
+requires a new cache path. Plain `find` still searches all collections
+by keyword. `--semantic` requires every collection to support vectors;
+`--hybrid` requires at least one such collection.
+
+In a mixed `--hybrid` search, `find` and `explore-all` take the first
+hit from each collection before considering any second hit. At equal
+rank, the hit with more distinct query tokens in a single passage wins
+(`matched_terms`). If tied, a source found by both methods wins over
+one found by a single method (`matched_methods`). Source ID and then
+collection name break remaining ties.
+`score` reflects local rank and `local_score` preserves the original
+method's score. A keyword-only hit can include `second_match` even in
+`find`. A hybrid hit can include `other_passage`. Both passages count
+toward the tie-break; neighbors do not.
+
+The optional library `weights` apply to hybrid collections only.
+[CLI weights](#hybrid-search) override them for one query. Without
+either setting, hybrid weights are `1:1`.
+
 ### Background indexing
 
 ```sh
@@ -266,7 +299,8 @@ ratio after `--hybrid PORT`:
 
 The left number weights keyword search and the right number weights
 semantic search. Each must be an integer from 1 to 100. The default is
-`1:1`. Each collection ranks up to 100 sources per method and sums
+`1:1` unless the library sets `weights`. Each hybrid collection ranks up
+to 100 sources per method and sums
 `weight / (60 + rank)` for each method that found the source. Changing
 the ratio can change both the source order and the excerpt shown first.
 Scores are comparable within a query using the same weights.

@@ -256,3 +256,46 @@ test "fusion weights must be two bounded positive integers" {
     let weights = parse_weights("1:100")?
     assert weights.lexical == 1.0 && weights.vector == 100.0
 }
+
+test "mixed lookup balances ranks by distinct term coverage regardless of collection order" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-mixed")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let adapter = "$root/file.lua"
+        std.sys.Fs.write(adapter, std.bytes.of_str(FILE_ADAPTER))?
+        let chat = Collection { name: "threads", source: "$root/chat", cache: "$root/c1", adapter: adapter.clone() }
+        let notes = Collection { name: "notes", source: "$root/notes", cache: "$root/c2", adapter: adapter.clone(),
+                                 lexical_only: true }
+        for item in [chat.clone(), notes.clone()] { std.sys.Fs.create_dir(item.source)? }
+        std.sys.Fs.write("${chat.source}/a.md", std.bytes.of_str("blue tram"))?
+        std.sys.Fs.write("${notes.source}/a.md", std.bytes.of_str("blue blue boat"))?
+        reply([unit_row(0, 0)])
+        let lib = Library { sources: [chat.clone(), notes.clone()], weights: "2:1" }
+        assert refresh(lib, false, 1234)?
+        assert http.ClientStubCtrl.request_count() == 1
+        assert saved(notes.cache)?.encoder.is_empty()
+        assert saved(chat.cache)?.encoder == SPACE
+        http.ClientStubCtrl.clear_requests()
+        let orders: Vec<Vec<Collection>> = [lib.sources.clone(), [notes.clone(), chat.clone()]]
+        for sources in orders {
+            let both = Library { sources: sources.clone() }
+            let page = find_all(both, "blue boat blue", 1234, false, false)?
+            assert page.hits.len() == 2 && page.hits[0].library == "notes"
+            assert page.hits[0].matched_terms == .Some(2) && page.hits[1].matched_terms == .Some(1)
+            assert page.hits[0].score == page.hits[1].score
+            let expanded = find_all(both, "blue tram", 1234, false, true)?
+            assert expanded.hits[0].library == "threads"
+            let tied = find_all(both, "blue", 1234, false, false)?
+            assert tied.hits[0].matched_terms == tied.hits[1].matched_terms
+            assert tied.hits[0].library == "threads" && tied.hits[0].matched_methods == .Some(2)
+            assert tied.hits[1].library == "notes" && tied.hits[1].matched_methods == .Some(1)
+            assert (try find_all(both, "blue", 1234, true, false)).ok().is_none()
+            assert find_all(both, "blue", 0, false, false)?.hits[0].matched_terms.is_none()
+        }
+        assert http.ClientStubCtrl.request_count() == 6
+        let single = Library { sources: [notes.clone()] }
+        assert (try find_all(single, "blue", 1234, false, false)).ok().is_none()
+        assert http.ClientStubCtrl.request_count() == 6
+    }
+}

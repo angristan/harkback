@@ -112,3 +112,20 @@ test "apostrophes and hyphenated words work in both keyword search interfaces" {
         reject(["find", config.clone(), "route", "--semantic", "9932", "--weights", "2:1"])?
     }
 }
+
+test "library preferences reject invalid weights and skip embeddings for keyword-only sources" {
+    provide { std.sys.Host } {
+        let v = vault("keyword-only")?
+        let config = "${v.root}/library.json"
+        let entry = std.json.encode(link(v, "notes")?)
+        let source = "{\"lexical_only\":true,${entry[1..]}"
+        write("${v.source}/dock.md", "ferry")?
+        write(config, "{\"weights\":\"0:1\",\"sources\":[$source]}")?
+        reject(["sync-all", config.clone()])?
+        write(config, "{\"weights\":\"2:1\",\"sources\":[$source]}")?
+        let _ = invoke(["sync-all", config.clone(), "--embed", "1234"], 0)?
+        let raw = invoke(["find", config.clone(), "ferry"], 0)?
+        assert std.json.decode<Results>(raw)?.hits[0].source == "dock.md"
+        reject(["find", config.clone(), "ferry", "--hybrid", "1234"])?
+    }
+}

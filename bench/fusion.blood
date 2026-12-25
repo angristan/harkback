@@ -1,9 +1,9 @@
 namespace replay
 
 @derive(std.Json)
-priv struct Link { name: str, cache: str, source: str, adapter: str }
+priv struct Link { name: str, cache: str, source: str, adapter: str, lexical_only: bool = false }
 @derive(std.Json)
-priv struct Library { sources: Vec<Link> }
+priv struct Library { sources: Vec<Link>, weights: str = "1:1" }
 
 @derive(std.Json)
 priv struct RankedHit {
@@ -69,11 +69,16 @@ priv fn summary(label: str, mut counts: Counts) needs { std.sys.Stdio } fails { 
     std.sys.Stdio.write_out("$label n=$n source1=${counts.source1} source5=${counts.source5} primary1=${counts.primary1} primary5=${counts.primary5} either1=${counts.either1} either5=${counts.either5} primary_bytes=${counts.primary_bytes} extra_bytes=${counts.extra_bytes} p50_us=$median\n")?
 }
 
-priv fn compare(binary: str, port: str, path: str, queries: Vec<Probe>)
+priv fn compare(binary: str, port: str, path: str, queries: Vec<Probe>, mixed: bool = false)
     needs { std.sys.Clock, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
     if queries.is_empty() { fail std.Malformed { at: 0 } }
-    for mode in ["lexical", "semantic", "1:1", "2:1", "1:2", "lexical+second", "semantic+second"] {
+    let modes: Vec<str> = if mixed {
+        ["lexical", "configured", "1:1", "2:1", "1:2", "lexical+second"]
+    } else {
+        ["lexical", "semantic", "1:1", "2:1", "1:2", "lexical+second", "semantic+second"]
+    }
+    for mode in modes {
         let command = if mode.ends_with("+second") { "explore-all" } else { "find" }
         let all = Counts {}
         let chat = Counts {}
@@ -89,8 +94,10 @@ priv fn compare(binary: str, port: str, path: str, queries: Vec<Probe>)
             } else if !mode.starts_with("lexical") {
                 cmd.push("--hybrid")
                 cmd.push(port.clone())
-                cmd.push("--weights")
-                cmd.push(mode.clone())
+                if mode != "configured" {
+                    cmd.push("--weights")
+                    cmd.push(mode.clone())
+                }
             }
             let start = std.sys.Clock.now()
             let raw = cli(binary, cmd)?
@@ -112,13 +119,43 @@ priv fn fusion(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     fails { std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error, std.sys.Nonzero } {
     if args.len() == 5 {
         let probes = std.json.decode<Probes>(std.sys.Fs.read_text(args[4])?)?
-        compare(args[0], args[1], args[3], probes.queries)?
+        compare(args[0], args[1], args[3], probes.queries, args[2] == "mixed")?
         return
     }
     let corpus = std.json.decode<Corpus>(std.sys.Fs.read_text("bench/fusion.json")?)?
     let dir = std.r#test.TempDir.with_prefix("harkback-fusion")?
     defer { std.r#test.TempDir.close_quiet(move dir) }
     let root = std.r#test.TempDir.path(dir)
+    if args[2] == "mixed" {
+        // Put the two members of each confusable pair in different
+        // collections. Each answer has only one authoritative source.
+        let notes: Vec<str> = []
+        for i in 0..corpus.sources.len() {
+            if i % 2 == 1 { notes.push(corpus.sources[i].id.clone()) }
+        }
+        seed(root, corpus.sources, notes)?
+        let lib = Library { sources: [], weights: "2:1" }
+        for name in ["opencode", "obsidian"] {
+            let lexical_only = name == "obsidian"
+            let source = if lexical_only { "$root/vault" } else { "$root/source.db" }
+            lib.sources.push(Link {
+                name: name.clone(), cache: std.sys.Fs.resolve("$root/$name")?,
+                source: std.sys.Fs.resolve(source)?, adapter: std.sys.Fs.resolve("adapters/$name.lua")?,
+                lexical_only
+            })
+        }
+        let path = "$root/library.json"
+        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(lib)))?
+        let _ = cli(args[0], ["sync-all", path.clone(), "--embed", args[1].clone()])?
+        for q in mut corpus.queries {
+            if notes.contains(q.source) {
+                q.library = "obsidian"
+                q.source.push(".md")
+            } else { q.library = "opencode" }
+        }
+        compare(args[0], args[1], path, corpus.queries, true)?
+        return
+    }
     seed(root, corpus.sources)?
     for name in ["opencode", "obsidian"] {
         let path = "$root/library.json"

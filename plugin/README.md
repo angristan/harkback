@@ -25,7 +25,10 @@ in a trusted `opencode.jsonc`:
 Use absolute paths on the OpenCode server. To enable `semantic` and `hybrid`
 search, add a numeric `port` (for example, `9932`) to `options`. These modes
 send the query to a trusted embedding service on `127.0.0.1` and require
-vector indexes. Lexical search needs no service. Hybrid uses equal weights.
+vector indexes for semantic retrieval. Lexical search needs no service.
+Hybrid uses the library's `weights` (default `1:1`). In a
+[mixed library](../README.md#hybrid-conversations-and-keyword-only-notes),
+use `lexical` or `hybrid`. Check `second_match` on keyword-only hits.
 If the two methods prefer different passages in a hit, inspect both
 `passage` and `other_passage` before following the message citations.
 
