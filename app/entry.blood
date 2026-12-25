@@ -1,0 +1,27 @@
+namespace harkback
+
+pub fn main() -> u8 {
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
+        run(std.os.args()) catch {
+            EncoderError {} => {
+                std.sys.Stdio.eprintln("harkback: local embedding service unavailable or invalid response")
+                return 1
+            },
+            e => {
+                let reason = match e {
+                    .Invalid => "invalid arguments, adapter output, source or query",
+                    .Io => "I/O or lock failure",
+                    .Corrupt => "corrupt state or index",
+                    .Limit => "batch or field limit exceeded",
+                    .Missing => "missing index",
+                    .Unsupported => "unsupported index",
+                    .Uncertain => "publication uncertain; retry sync",
+                }
+                std.sys.Stdio.eprintln("harkback: $reason")
+                return 1
+            }
+        }
+        0
+    }
+}

@@ -232,3 +232,63 @@ covered more answers in these short conversations. All modes found the
 correct note in the first five. This small fixture offers little evidence
 for choosing a universal weight ratio. The run used Blood 0.0.23, the
 pinned Tallyho revision and the Intel NPU encoder described above.
+
+## Passage selection and embedding precision
+
+The separate `capture` binary measures which part of retrieval loses
+the answer. It uses Harkback's adapters, splitter and HTTP client. It
+does not update library caches. Use a private copy of the input and
+trusted adapters. Capture sends the probes and all passages to the
+loopback encoder, and rejects `lexical_only` collections.
+
+Follow the [build instructions](../README.md#build-and-test), adding
+`--arg capture true` to the final `nix-build` invocation to obtain
+`lab` (set `lab=$(build_harkback)` after editing the function). Use the
+same `library.json` and `probes.json` format as above.
+Supply a private `titles.json` such as
+`{"titles":[{"source":"session-id","title":"Bicycle rentals"}]}`.
+Use unique conversation IDs across collections. Pick titles from the
+snapshot, before writing probes. Missing titles use `none`.
+
+```sh
+(
+  set -eu
+  umask 077
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  export TMPDIR="$scratch"
+  "$lab/bin/capture" 9932 library.json probes.json titles.json "$scratch/run"
+  "$lab/bin/capture" score "$scratch/run"
+)
+```
+
+Keep the directory private: it contains the plaintext passages, labels
+and uncompressed vectors. Capture encodes each distinct input once.
+The offline scorer uses the same queries and full encoder output in
+every comparison. It prints aggregate counts only.
+
+* `base` uses the ordinary 1,536-byte split and compares 512 and 768
+  dimensions with and without Tallyho's I8 storage. `full` preserves the
+  coordinates returned by the service at the selected width. The model
+  and inference precision stay fixed. Queries stay in floating point.
+* `title` supplies up to 180 bytes of the session title. `context` also
+  prepends up to 256 bytes of the preceding user message to passages
+  starting with a reply. Only the original passage counts for scoring.
+* `short` and `long` use 768- and 3,072-byte limits without extra context.
+  Title, context and size variants change conversation inputs only.
+  Directory sources keep their baseline passages. All variants other
+  than the precision controls use 512 dimensions and I8 storage.
+
+The scorer sorts passages by exact cosine across all collections.
+`source1`, `primary1`, `primary5`, `either1` and `either5` use the same
+source grouping as the fusion benchmark. `flat5` and `flat20` count
+answers in the top five or twenty individual passages before grouping.
+`lexical1` and `lexical5` search all passages using one BM25 index.
+`bm25first` and `bm25five` restrict that same index to the twenty
+semantic candidates. Equal scores in the restricted list retain semantic
+order. The regular library CLI uses a separate index per collection.
+`flat20` is the maximum any reranker can recover from those candidates.
+
+`first_bytes` sums the lengths of first hits. `budget` counts answers
+among the longest prefix of the ranking that fits in 3,072 bytes of
+passage text. This controls for larger passages returning more text.

@@ -1,4 +1,4 @@
-{ tallyhoSrc ? ../tallyho, unitTests ? false }:
+{ tallyhoSrc ? ../tallyho, unitTests ? false, capture ? false }:
 let
   pkgs = import ./pkgs.nix;
   blood = import ./blood.nix { inherit pkgs; };
@@ -9,8 +9,9 @@ let
     sha256 = "sha256-kk4F4HfWYMTU/NwGJS5yI5s8fsTDkum7fjmnULpvsIg=";
   };
 in
+assert !(capture && unitTests);
 assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-pkgs.runCommand (if unitTests then "harkback-unit-tests" else "harkback-prototype") {
+pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "harkback-unit-tests" else "harkback-prototype") {
   nativeBuildInputs = [ blood ];
   BLOOD_CALLS = "off";
   BLOOD_DIRECT_LD = "0";
@@ -27,7 +28,17 @@ pkgs.runCommand (if unitTests then "harkback-unit-tests" else "harkback-prototyp
   substituteInPlace app/json_input.blood --replace-fail "@zstd@" "${pkgs.lib.getExe pkgs.zstd}"
   cp ${./workspace.blood} workspace.blood
   blood --version
-'' + (if unitTests then ''
+'' + (if capture then ''
+  rm app/entry.blood
+  cp ${./bench/capture.blood} app/capture.blood
+  cp ${./bench/score.blood} app/score.blood
+  cp ${./bench/score_tests.blood} app/score_tests.blood
+  blood test --engine native --timeout 60 harkback
+  mkdir -p "$out/bin"
+  blood check harkback
+  blood lint harkback
+  blood build --release --opt 3 harkback.main -o "$out/bin/capture"
+'' else if unitTests then ''
   cp ${./tests/embedding.blood} app/embedding_tests.blood
   blood test --engine native --timeout 60 harkback
   touch "$out"

@@ -41,7 +41,7 @@ priv fn project(values: Vec<f64>) -> Vec<f64> fails { EncoderError } {
     move result
 }
 
-priv fn encode(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
+priv fn encode_raw(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
     needs { http.Client } fails { EncoderError } {
     let count = texts.len()
     let request = http.ClientRequest.post("http://127.0.0.1:$port/v1/embeddings")
@@ -53,10 +53,17 @@ priv fn encode(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
     let body = response.json<Response>() catch { _ => fail EncoderError {} }
     if body.model != PROVIDER || body.data.len() != count { fail EncoderError {} }
     let vectors: Vec<Vec<f64>> = []
-    for i in 0..count {
-        if body.data[i].index != i { fail EncoderError {} }
-        vectors.push(project(body.data[i].embedding)?)
+    for row in move body.data {
+        if row.index != vectors.len() || row.embedding.len() != 768 { fail EncoderError {} }
+        vectors.push(move row.embedding)
     }
+    move vectors
+}
+
+priv fn encode(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
+    needs { http.Client } fails { EncoderError } {
+    let vectors: Vec<Vec<f64>> = []
+    for row in encode_raw(port, move texts)? { vectors.push(project(row)?) }
     move vectors
 }
 

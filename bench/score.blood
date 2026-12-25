@@ -1,0 +1,231 @@
+namespace harkback
+
+@derive(Copy)
+priv struct Candidate { at: u64, score: f64 }
+
+@derive(std.Json)
+priv struct Totals {
+    n: u64 = 0
+    source1: u64 = 0
+    primary1: u64 = 0
+    primary5: u64 = 0
+    either1: u64 = 0
+    either5: u64 = 0
+    flat5: u64 = 0
+    flat20: u64 = 0
+    lexical1: u64 = 0
+    lexical5: u64 = 0
+    bm25first: u64 = 0
+    bm25five: u64 = 0
+    first_bytes: u64 = 0
+    budget: u64 = 0
+}
+
+priv fn matches(p: Example, q: Label) -> bool {
+    p.library == q.library && p.source == q.source && p.text.contains(q.answer)
+}
+
+// Input is an ordered list of passages, without grouping by source.
+priv fn measure_passages(mut totals: Totals, rows: Vec<Example>, q: Label,
+                         ranked: Vec<Candidate>, reranked: Vec<Candidate>, lexical: u64 = 0) {
+    if lexical == 1 { totals.lexical1 += 1 }
+    if lexical > 0 { totals.lexical5 += 1 }
+    totals.n += 1
+    let best = rows[ranked[0].at]
+    totals.first_bytes += best.text.len()
+    if best.library == q.library && best.source == q.source { totals.source1 += 1 }
+    if matches(best, q) { totals.primary1 += 1 }
+    let seen = Map.new<str, u64>()
+    let visited: u64 = 0
+    let remaining: u64 = 3072
+    let covered = false
+    for i in 0..ranked.len() {
+        let p = rows[ranked[i].at]
+        let same = p.library == q.library && p.source == q.source
+        let key = "${p.library}:${p.source}"
+        // ensure_str returns the zero-based insertion index.
+        let rank = seen.ensure_str(key, 0) + 1
+        if same { visited += 1 }
+        let answer = same && p.text.contains(q.answer)
+        if p.text.len() <= remaining {
+            remaining -= p.text.len()
+            if answer { covered = true }
+        } else { remaining = 0 }
+        if answer {
+            if i < 20 { totals.flat20 += 1 }
+            if i < 5 { totals.flat5 += 1 }
+            if rank <= 5 && visited == 1 { totals.primary5 += 1 }
+            if rank <= 5 && visited <= 2 { totals.either5 += 1 }
+            if rank == 1 && visited <= 2 { totals.either1 += 1 }
+            break
+        }
+        if i >= 19 && remaining == 0 && (seen.len() > 5 && (visited == 0 || visited >= 2)) { break }
+    }
+    if covered { totals.budget += 1 }
+    for i in 0..std.num.min(5, reranked.len()) {
+        if matches(rows[reranked[i].at], q) {
+            if i == 0 { totals.bm25first += 1 }
+            totals.bm25five += 1
+            break
+        }
+    }
+}
+
+// The unfiltered lexical control and reranker share one corpus and
+// analyzer, so only the candidate restriction changes.
+priv fn lexical_control(index: tallyho.Index, rows: Vec<Example>, q: Label)
+    -> u64 fails { tallyho.Error } {
+    let query = tallyho.parse_with_options(q.text, tallyho.ParseOptions { punctuation: true })?
+    query.limit = 5
+    let page = tallyho.search(index, query)?
+    for i in 0..page.hits.len() {
+        let id = std.text.parse_u64(page.hits[i].id) catch { _ => fail tallyho.Error.Corrupt }
+        if id >= rows.len() { fail .Corrupt }
+        if matches(rows[id], q) { return i + 1 }
+    }
+    0
+}
+
+// Restrict BM25 to the exact same 20 candidates. Ties and nonmatches
+// retain semantic order. Statistics come from the full passage corpus.
+priv fn rerank(index: tallyho.Index, ranked: Vec<Candidate>, text: str)
+    -> Vec<Candidate> fails { tallyho.Error } {
+    let query = tallyho.parse_with_options(text, tallyho.ParseOptions { punctuation: true })?
+    let ids: Vec<str> = []
+    let result: Vec<Candidate> = []
+    for i in 0..std.num.min(20, ranked.len()) { ids.push("${ranked[i].at}") }
+    query.allowed_ids = .Some(ids.clone())
+    query.limit = 20
+    let page = tallyho.search(index, query)?
+    for i in 0..ids.len() {
+        let score = 0.0
+        for hit in page.hits {
+            if hit.id == ids[i] { score = hit.score; break }
+        }
+        result.push(Candidate { at: ranked[i].at, score })
+    }
+    result.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal }
+    }
+    move result
+}
+
+priv fn unit(move row: Vec<f64>) -> Vec<f64> fails { EncoderError } {
+    let norm = 0.0
+    for v in row { norm += v * v }
+    if norm <= 0.0 || !norm.is_finite() { fail EncoderError {} }
+    let scale = norm.sqrt()
+    for v in mut row { v /= scale }
+    move row
+}
+
+priv fn stored(values: Vec<f64>, width: u64, quantize: bool) -> Vec<f64>
+    fails { tallyho.Error, EncoderError } {
+    if values.len() != 768 { fail EncoderError {} }
+    let row = if width == WIDTH { project(values)? } else { unit(values.clone())? }
+    if !quantize { return move row }
+    let embedding = tallyho.Embedding { field: "dense", model: "test", values: move row }
+    let field = tallyho.embedding_field_as(embedding, .I8)?
+    let decoded = tallyho.decode_embedding(field)?
+    unit(move decoded.values)?
+}
+
+priv fn rank_rows(rows: Vec<Vec<f64>>, query: Vec<f64>) -> Vec<Candidate> {
+    let ranked: Vec<Candidate> = []
+    for i in 0..rows.len() {
+        let doc = rows[i]
+        let score = 0.0
+        for j in 0..query.len() { score += query[j] * doc[j] }
+        ranked.push(Candidate { at: i, score })
+    }
+    ranked.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.at.cmp(b.at) }
+    }
+    move ranked
+}
+
+priv fn report_totals(mode: str, width: u64, quantize: bool, group: str, totals: Totals)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if totals.n == 0 { return }
+    let storage = if quantize { "i8" } else { "full" }
+    std.sys.Stdio.write_out("$mode $width $storage $group ${std.json.encode(totals)}\n")?
+}
+
+priv fn experiment(index: tallyho.Index, mode: str, width: u64, quantize: bool,
+                   data: Snapshot, labels: Labels, raw: Vec<Vec<f64>>)
+    needs { std.sys.Stdio } fails { std.sys.IoError, tallyho.Error, EncoderError } {
+    let rows: Vec<Vec<f64>> = []
+    for p in data.passages { rows.push(stored(raw[p.vector], width, quantize)?) }
+    let all = Totals {}
+    let chat = Totals {}
+    let notes = Totals {}
+    for i in 0..labels.queries.len() {
+        let q = labels.queries[i]
+        // Queries always stay in floating point, including for I8 indexes.
+        let query = stored(raw[data.questions[i]], width, false)?
+        let ranked = rank_rows(rows, query)
+        let candidates = rerank(index, ranked, q.text)?
+        let lexical = lexical_control(index, data.passages, q)?
+        measure_passages(mut all, data.passages, q, ranked, candidates, lexical)
+        if q.library == "opencode" { measure_passages(mut chat, data.passages, q, ranked, candidates, lexical) }
+        if q.library == "obsidian" { measure_passages(mut notes, data.passages, q, ranked, candidates, lexical) }
+    }
+    report_totals(mode, width, quantize, "all", all)?
+    report_totals(mode, width, quantize, "opencode", chat)?
+    report_totals(mode, width, quantize, "obsidian", notes)?
+}
+
+priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
+    let data = std.json.decode<Snapshot>(std.sys.Fs.read_text("$root/$mode.json")?)?
+    if data.questions.len() != labels.queries.len() || data.passages.is_empty() { fail tallyho.Error.Invalid }
+    // Stable sort preserves passage ordinal within each source. Equal
+    // cosine scores then follow Harkback's collection and source order.
+    data.passages.sort_by { a, b =>
+        if a.library != b.library { a.library.cmp(b.library) } else { a.source.cmp(b.source) }
+    }
+    let batch = tallyho.Batch {}
+    let max_id: u64 = 0
+    for i in 0..data.passages.len() {
+        let p = data.passages[i]
+        max_id = std.num.max(max_id, p.vector)
+        batch.documents.push(tallyho.Document {
+            id: "$i", text: [tallyho.Field { name: "body", value: p.text.clone() }]
+        })
+    }
+    for id in data.questions { max_id = std.num.max(max_id, id) }
+    while raw.len() <= max_id {
+        let row = std.json.decode<Vec<f64>>(std.sys.Fs.read_text("$root/${raw.len()}.json")?)?
+        let _ = project(row)?
+        raw.push(move row)
+    }
+    let dir = std.r#test.TempDir.with_prefix("harkback-score")?
+    defer { std.r#test.TempDir.close_quiet(move dir) }
+    let path = "${std.r#test.TempDir.path(dir)}/index"
+    let _ = tallyho.commit(path, batch)?
+    let index = tallyho.open_index(path)?
+    defer tallyho.close(move index)
+    experiment(index, mode, WIDTH, true, data, labels, raw)?
+    if mode == "base" {
+        experiment(index, mode, WIDTH, false, data, labels, raw)?
+        experiment(index, mode, 768, true, data, labels, raw)?
+        experiment(index, mode, 768, false, data, labels, raw)?
+    }
+}
+
+priv fn score_run(root: str)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
+    let labels = std.json.decode<Labels>(std.sys.Fs.read_text("$root/labels.json")?)?
+    if labels.queries.is_empty() { fail tallyho.Error.Invalid }
+    for q in labels.queries {
+        if q.answer.is_empty() || q.text.trim().is_empty() || q.source.is_empty() || q.library.is_empty() {
+            fail tallyho.Error.Invalid
+        }
+    }
+    let raw: Vec<Vec<f64>> = []
+    for mode in ["base", "title", "context", "short", "long"] {
+        score_mode(root, labels, mode, mut raw)?
+    }
+}

@@ -1,0 +1,108 @@
+namespace harkback
+
+priv fn example(library: str, source: str, text: str) -> Example {
+    Example { library: library.clone(), source: source.clone(), text: text.clone(), vector: 0 }
+}
+
+test "passage measures separate source, first answer, top twenty and byte budget" {
+    let q = Label { library: "chat", source: "a", text: "Which ship", answer: "Cygnet" }
+    let examples: Vec<Example> = [
+        example("chat", "a", "proposal"),
+        example("notes", "a", "Cygnet"),
+        example("chat", "b", std.text.repeat("x", 3072)),
+        example("chat", "a", "Cygnet")
+    ]
+    let ranked: Vec<Candidate> = []
+    for i in 0..examples.len() { ranked.push(Candidate { at: i, score: 0.0 }) }
+    let totals = Totals {}
+    measure_passages(mut totals, examples, q, ranked, [ranked[3]])
+    assert totals.source1 == 1 && totals.first_bytes == 8
+    assert totals.primary1 == 0 && totals.primary5 == 0 && totals.either1 == 1 && totals.either5 == 1
+    assert totals.flat5 == 1 && totals.flat20 == 1 && totals.budget == 0
+    assert totals.bm25first == 1 && totals.bm25five == 1
+}
+
+test "BM25 only reorders twenty passages and keeps semantic ties stable" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-candidates")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let path = "${std.r#test.TempDir.path(dir)}/index"
+        let batch = tallyho.Batch {}
+        let ranked: Vec<Candidate> = []
+        for i in 0..21 {
+            let text = if i == 20 { "boat boat boat" } else if i == 19 { "boat" } else { "train" }
+            batch.documents.push(tallyho.Document {
+                id: "$i", text: [tallyho.Field { name: "body", value: move text }]
+            })
+            ranked.push(Candidate { at: i, score: 0.0 })
+        }
+        let _ = tallyho.commit(path, batch)?
+        let index = tallyho.open_index(path)?
+        defer tallyho.close(move index)
+        let rows: Vec<Example> = []
+        for i in 0..21 { rows.push(example("chat", "$i", "boat")) }
+        let q = Label { library: "chat", source: "20", text: "boat", answer: "boat" }
+        assert lexical_control(index, rows, q)? == 1
+        let found = rerank(index, ranked, "boat")?
+        assert found.len() == 20 && found[0].at == 19 && found[1].at == 0 && found[19].at == 18
+    }
+}
+
+test "full vectors keep tail coordinates while the normal index projects to 512" {
+    let vector = Vec.filled<f64>(768, 0.0)
+    vector.set(0, 0.6)?
+    vector.set(700, 0.8)?
+    let quantized = stored(vector, 768, true)?
+    assert quantized[0] != 0.6 && (quantized[0] - 0.6).abs() < 0.01
+    let compressed = stored(vector, 512, true)?
+    let full = stored(vector, 768, false)?
+    assert compressed.len() == 512 && compressed[0] == 1.0 && full[700] == 0.8
+}
+
+test "capture binds user context to replies without adding it to evidence" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-context")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let rec = Recorder { port: 1234, root: root.clone() }
+        let groups: Vec<Group> = [Group {
+            name: "chat", notes: false, sources: [
+                tallyho.PassageSource { id: "s", messages: [
+                    tallyho.PassageMessage { id: "u", role: "user", text: "Which ship" },
+                    tallyho.PassageMessage { id: "a", role: "assistant", text: "The Cygnet" }
+                ] }
+            ]
+        }]
+        let titles = Headings { titles: [Heading { source: "s", title: "Ferry" }] }
+        let labels = Labels { queries: [] }
+        let vector = Vec.filled<f64>(768, 0.0)
+        vector.set(0, 1.0)?
+        let response = Response { model: PROVIDER, data: [
+            Row { index: 0, embedding: vector.clone() }, Row { index: 1, embedding: move vector }
+        ] }
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(response))
+        snapshot(mut rec, groups, titles, labels, "context", 12)?
+        let body = Request { model: PROVIDER, input: [
+            "title: Ferry | text: Which ship", "title: Ferry | text: Which ship\nThe Cygnet"
+        ] }
+        assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
+        let data = std.json.decode<Snapshot>(std.sys.Fs.read_text("$root/context.json")?)?
+        assert data.passages.len() == 2 && data.passages[1].text == "The Cygnet"
+        snapshot(mut rec, groups, titles, labels, "context", 12)?
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "the sixth source can count toward passage recall but not source top five" {
+    let q = Label { library: "chat", source: "5", text: "Which ship", answer: "Cygnet" }
+    let examples: Vec<Example> = []
+    let ranked: Vec<Candidate> = []
+    for i in 0..6 {
+        examples.push(example("chat", "$i", "Cygnet"))
+        ranked.push(Candidate { at: i, score: 0.0 })
+    }
+    let totals = Totals {}
+    measure_passages(mut totals, examples, q, ranked, ranked)
+    assert totals.primary5 == 0 && totals.either5 == 0 && totals.bm25five == 0
+    assert totals.flat5 == 0 && totals.flat20 == 1 && totals.budget == 1
+}
