@@ -1,0 +1,9 @@
+Package {
+    name: "memory"
+    entry: "memory.main"
+    deps: [
+        Dep { name: "lua" }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "tallyho", caps: [.Fs, .Scheduler] }
+    ]
+}

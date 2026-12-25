@@ -1,0 +1,75 @@
+-- OpenCode v2 with session_part. The host gives both functions ordered rows
+-- from one read transaction. Only changed sessions reach read().
+assert(api_version == 1)
+
+function discover(rows)
+    local sources = {}
+    local revisions = {}
+    local current
+    for _, row in ipairs(rows) do
+        if not current or row.id ~= current.id then
+            if current then current.revision = table.concat(revisions, "\n") end
+            current = {id = row.id}
+            sources[#sources + 1] = current
+            revisions = {}
+        end
+        revisions[#revisions + 1] = assert(row.revision)
+    end
+    if current then current.revision = table.concat(revisions, "\n") end
+    return {complete = true, items = sources}
+end
+
+function read(rows)
+    local messages = {}
+    for _, row in ipairs(rows) do
+        assert(type(row.text) == "string")
+        if row.text:find("%S") then
+            local last = messages[#messages]
+            if last and last.id == row.id then
+                last.text = last.text .. "\n" .. row.text
+            else
+                messages[#messages + 1] = row
+            end
+        end
+    end
+    return {complete = true, items = messages}
+end
+
+return {
+    -- Include all message and text part revisions so deletions and edits
+    -- below a session's newest timestamp also change the fingerprint.
+    inventory_sql = [[
+        SELECT s.id AS id, json_array(m.id, m.type, m.seq, m.time_updated,
+                                       p.ordinal, p.time_updated) AS revision
+        FROM session_v2 s
+        JOIN session_message m ON m.session_id = s.id
+        LEFT JOIN session_part p ON p.session_id = s.id AND p.message_id = m.id
+                                AND p.type = 'text'
+        WHERE s.parent_id IS NULL AND m.type IN ('user', 'assistant')
+        ORDER BY s.id, m.seq, p.ordinal
+    ]],
+    -- A single reply can have both representations. Match OpenCode's
+    -- search order: stored parts first, then inline text. A malformed
+    -- envelope emits a NULL text row so read() aborts the scan.
+    messages_sql = [[
+        SELECT id, role, text FROM (
+            SELECT id, type AS role, seq, 0 AS section, 0 AS ordinal,
+                   json_extract(data, '$.text') AS text
+            FROM session_message WHERE session_id = ?1 AND type = 'user'
+            UNION ALL
+            SELECT id, type, seq, 0, 0, NULL FROM session_message
+            WHERE session_id = ?1 AND type = 'assistant'
+              AND coalesce(json_type(data, '$.content'), '') <> 'array'
+            UNION ALL
+            SELECT m.id, m.type, m.seq, 0, p.ordinal, json_extract(p.data, '$.text')
+            FROM session_message m JOIN session_part p
+                ON p.message_id = m.id AND p.session_id = m.session_id
+            WHERE m.session_id = ?1 AND m.type = 'assistant' AND p.type = 'text'
+            UNION ALL
+            SELECT m.id, m.type, m.seq, 1, part.key, json_extract(part.value, '$.text')
+            FROM session_message m, json_each(m.data, '$.content') part
+            WHERE m.session_id = ?1 AND m.type = 'assistant'
+              AND json_extract(part.value, '$.type') = 'text'
+        ) ORDER BY seq, section, ordinal
+    ]]
+}

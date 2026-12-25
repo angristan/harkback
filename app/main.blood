@@ -1,0 +1,187 @@
+namespace memory
+
+priv fn digest(text: [u8]) -> str {
+    let bytes = std.hash.blake3(text)
+    std.enc.hex_str(bytes)
+}
+
+@derive(std.Json)
+priv struct Mark { id: str, revision: str }
+
+@derive(std.Json)
+priv struct State {
+    adapter: str
+    database: str
+    generation: u64 = 0
+    manifest: str = ""
+    sources: Vec<Mark> = []
+    pending: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Report {
+    discovered: u64 = 0
+    extracted: u64 = 0
+    removed: u64 = 0
+    index: tallyho.PassageReceipt = tallyho.PassageReceipt {}
+}
+
+priv fn save(path: str, state: State) needs { std.sys.Fs } fails { tallyho.Error } {
+    std.sys.Fs.write_durable(path, std.json.encode(state), .Stable) catch { _ => fail .Io }
+}
+
+priv fn manifest(root: str) -> str needs { std.sys.Fs } fails { tallyho.Error } {
+    let path = "$root/index/CURRENT"
+    if !(std.sys.Fs.exists(path) catch { _ => fail tallyho.Error.Io }) { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1_048_576) catch { _ => fail tallyho.Error.Io }
+    digest(bytes.view_of())
+}
+
+priv fn saved(root: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
+    let raw = std.sys.Fs.read_text("$root/state.json") catch { _ => fail tallyho.Error.Io }
+    let state = std.json.decode<State>(raw) catch { _ => fail tallyho.Error.Corrupt }
+    // A prepared publication can legitimately have either manifest. For
+    // completed syncs reject independently restored state or index files.
+    if !state.adapter.is_empty() && state.manifest != manifest(root)? { fail .Corrupt }
+    move state
+}
+
+priv fn load(root: str, database: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
+    let path = "$root/state.json"
+    if !(std.sys.Fs.exists(path) catch { _ => fail tallyho.Error.Io }) {
+        if std.sys.Fs.exists("$root/index/CURRENT") catch { _ => fail tallyho.Error.Io } { fail .Corrupt }
+        return State { adapter: "", database: database.clone() }
+    }
+    let state = saved(root)?
+    if state.database != database { fail .Invalid }
+    move state
+}
+
+priv fn scan(script: str, database: str, old: State, mut next: State, mut report: Report)
+    -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
+    let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
+    vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
+    let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
+    let db = bsqlite.Database.open(database) catch { _ => fail tallyho.Error.Io }
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
+    let seen = discover(mut db, mut vm, config, mut next)?
+    report.discovered = next.sources.len()
+    let known = Map.new<str, u64>()
+    let batch = tallyho.PassageBatch { scope: "local" }
+    for i in 0..old.sources.len() {
+        let id = old.sources[i].id
+        if known.ensure_str(id, i) != i { fail .Corrupt }
+        if !seen.contains(id) { batch.deletes.push(id.clone()) }
+    }
+    // A previous crash may have published IDs that were new to that run.
+    for id in old.pending {
+        if !seen.contains(id) && !known.contains(id) { batch.deletes.push(id.clone()) }
+    }
+    report.removed = batch.deletes.len()
+    for mark in next.sources {
+        if old.pending.is_empty() && old.adapter == next.adapter {
+            if known.lookup(mark.id) is .Some(i) {
+                if old.sources[i].revision == mark.revision { continue }
+            }
+        }
+        let source = extract(mut db, mut vm, config, mark.id)?
+        report.extracted += 1
+        if source.messages.is_empty() { batch.deletes.push(mark.id.clone()) }
+        else { batch.sources.push(move source) }
+    }
+    move batch
+}
+
+priv fn sync(root: str, adapter: str, database: str, full: bool)
+    -> Report needs { std.sys.Fs } fails { tallyho.Error } {
+    if !(std.sys.Fs.exists(root) catch { _ => fail tallyho.Error.Io }) {
+        std.sys.Fs.create_dir_mode(root, 448) catch { _ => fail tallyho.Error.Io }
+    }
+    let fd = std.sys.Fs.open("$root/sync.lock", .ReadWriteCreateNoFollow) catch { _ => fail tallyho.Error.Io }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => fail tallyho.Error.Io }
+    let path = std.sys.Fs.resolve(database) catch { _ => fail tallyho.Error.Io }
+    let script = std.sys.Fs.read_text(adapter) catch { _ => fail tallyho.Error.Io }
+    let old = load(root, path)?
+    let next = State { adapter: digest(script), database: path.clone() }
+    let report = Report {}
+    let index = "$root/index"
+    if full {
+        old.adapter = ""
+    }
+    let batch = scan(script, path, old, mut next, mut report)?
+    let state = "$root/state.json"
+    if batch.sources.is_empty() && batch.deletes.is_empty() {
+        report.index.generation = old.generation
+        if old.adapter != next.adapter {
+            next.manifest = manifest(root)?
+            next.generation = old.generation
+            save(state, next)?
+        }
+        return move report
+    }
+    let .Some(plan) = tallyho.plan_passages(index, batch)? else { fail .Uncertain }
+    // Record all possible new IDs before publication. A retry reconciles both
+    // inventories, even if the source changed again before the restart.
+    let pending = Set.new<str>()
+    for id in old.pending { let _ = pending.insert_str_view(id) }
+    for source in batch.sources {
+        if pending.insert_str_view(source.id) { old.pending.push(source.id.clone()) }
+    }
+    old.adapter = ""
+    save(state, old)?
+    let .Some(receipt) = tallyho.publish_passages(move plan, [])? else { fail .Uncertain }
+    next.manifest = manifest(root)?
+    next.generation = receipt.generation
+    save(state, next)?
+    report.index = receipt
+    move report
+}
+
+priv fn search(root: str, query: str) -> tallyho.PassagePage needs { std.sys.Fs } fails { tallyho.Error } {
+    let state = saved(root)?
+    if state.adapter.is_empty() { fail .Uncertain }
+    let q = tallyho.PassageQuery { scope: "local", context: 0, k: 3, lexical: tallyho.parse(query)? }
+    if state.generation == 0 && state.sources.is_empty() {
+        return tallyho.PassagePage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
+    }
+    let index = tallyho.open_index("$root/index")?
+    defer tallyho.close(move index)
+    if tallyho.stats(index).generation != state.generation { fail .Uncertain }
+    tallyho.search_passages(index, q)?
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { tallyho.Error } {
+    let result = ""
+    if args.len() == 4 && (args[0] == "sync" || args[0] == "rescan") {
+        result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan")?)
+    } else if args.len() == 3 && args[0] == "search" {
+        result = std.json.encode(search(args[1], args[2])?)
+    } else {
+        std.sys.Stdio.eprintln("usage: memory (sync|rescan) ROOT ADAPTER.lua SOURCE.db | search ROOT QUERY")
+        fail .Invalid
+    }
+    std.sys.Stdio.write_out("$result\n") catch { _ => fail .Io }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args()) catch {
+            e => {
+                let reason = match e {
+                    .Invalid => "invalid arguments, adapter output, source or query",
+                    .Io => "I/O or lock failure",
+                    .Corrupt => "corrupt state or index",
+                    .Limit => "batch or field limit exceeded",
+                    .Missing => "missing index",
+                    .Unsupported => "unsupported index",
+                    .Uncertain => "publication uncertain; retry sync",
+                }
+                std.sys.Stdio.eprintln("memory: $reason")
+                return 1
+            }
+        }
+        0
+    }
+}
