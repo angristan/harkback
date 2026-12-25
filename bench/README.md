@@ -278,6 +278,16 @@ every comparison. It prints aggregate counts only.
   Title, context and size variants change conversation inputs only.
   Directory sources keep their baseline passages. All variants other
   than the precision controls use 512 dimensions and I8 storage.
+* To compare `base` with `overlap` alone, append `--overlap` to the
+  capture command. Run `score` as above. The original boundaries stay
+  fixed. Each database passage after the first in its source gets the
+  last 230 bytes (15% of 1,536, rounded down) of the previous original
+  passage, trimmed to valid UTF-8, plus a newline. This can add up to
+  231 bytes per passage. Both the encoder and the scorer see that text,
+  and `budget` charges repeated bytes in full. An answer can appear in
+  two passages. The newline also separates pieces of a split message,
+  so this measures reuse of nearby text, not exact matches spanning a
+  split. Directory inputs, including file-based chats, stay unchanged.
 
 The scorer sorts passages by exact cosine across all collections.
 `source1`, `primary1`, `primary5`, `either1` and `either5` use the same
@@ -292,3 +302,18 @@ order. The regular library CLI uses a separate index per collection.
 `first_bytes` sums the lengths of first hits. `budget` counts answers
 among the longest prefix of the ranking that fits in 3,072 bytes of
 passage text. This controls for larger passages returning more text.
+
+For offline reranker experiments, add this command inside the subshell
+above, before the cleanup trap removes the snapshot:
+
+```sh
+"$lab/bin/capture" candidates "$scratch/run" > "$scratch/ranks.jsonl"
+```
+
+The file has one JSON object per question, in label order. Each object contains the top 100 baseline passage
+indices for cosine (`dense`, 512 I8) and BM25 (`sparse`, up to 100).
+Indices start at zero in `base.json`'s passage list after a stable sort
+by library then source, both in ascending UTF-8 byte order. Preserve the
+order of passages within each source. These are individual passages
+from a single combined corpus, before grouping or fusion. Keep the
+rankings with the exact snapshot that produced them.

@@ -65,6 +65,14 @@ priv fn collect(item: Collection) -> Group needs { std.sys.Fs, std.sys.Process }
     Group { name: item.name.clone(), notes, sources: move batch.sources }
 }
 
+// Keep the ordinary boundaries. Carry at most 15% of a 1,536-byte
+// window from the immediately preceding original chunk in this source.
+priv fn shared_tail(text: str) -> str {
+    let at = text.len() - std.num.min(230, text.len())
+    while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+    text[at..].clone()
+}
+
 priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
                  labels: Labels, mode: str, width: u64)
     needs { std.sys.Fs, std.sys.Stdio, http.Client }
@@ -86,6 +94,7 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
                     }
                 }
             }
+            let tail = ""
             let question = ""
             let message_index: u64 = 0
             for chunk in tallyho.split_passages(source.messages, options)? {
@@ -102,9 +111,11 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
                     }
                     if part.role != "user" && !question.is_empty() { prefix = "$question\n" }
                 }
-                let vector = record(mut rec, "title: $title | text: $prefix${chunk.text}")?
+                let text = if tail.is_empty() { chunk.text.clone() } else { "$tail\n${chunk.text}" }
+                if mode == "overlap" && !group.notes { tail = shared_tail(chunk.text) }
+                let vector = record(mut rec, "title: $title | text: $prefix$text")?
                 data.passages.push(Example {
-                    library: group.name.clone(), source: source.id.clone(), text: chunk.text.clone(), vector
+                    library: group.name.clone(), source: source.id.clone(), text: move text, vector
                 })
             }
         }
@@ -116,7 +127,7 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
 
 priv fn capture_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
-    if args.len() != 5 { fail tallyho.Error.Invalid }
+    if args.len() != 5 && !(args.len() == 6 && args[5] == "--overlap") { fail tallyho.Error.Invalid }
     let lib = library(args[1])?
     if (lib.sources.any { item => item.lexical_only }) { fail tallyho.Error.Invalid }
     let labels = std.json.decode<Labels>(std.sys.Fs.read_text(args[2])?)?
@@ -127,6 +138,10 @@ priv fn capture_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys
     let groups: Vec<Group> = []
     for item in lib.sources { groups.push(collect(item)?) }
     snapshot(mut rec, groups, headings, labels, "base", 1536)?
+    if args.len() == 6 {
+        snapshot(mut rec, groups, headings, labels, "overlap", 1536)?
+        return
+    }
     snapshot(mut rec, groups, headings, labels, "title", 1536)?
     snapshot(mut rec, groups, headings, labels, "context", 1536)?
     snapshot(mut rec, groups, headings, labels, "short", 768)?
@@ -137,8 +152,8 @@ pub fn main() -> u8 {
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
         let args = std.os.args()
-        if args.len() == 2 && args[0] == "score" {
-            score_run(args[1]) catch {
+        if args.len() == 2 && (args[0] == "score" || args[0] == "candidates") {
+            score_run(args[1], args[0] == "candidates") catch {
                 _ => { std.sys.Stdio.eprintln("score: invalid data or I/O error"); return 1 },
             }
             return 0

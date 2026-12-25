@@ -106,3 +106,96 @@ test "the sixth source can count toward passage recall but not source top five" 
     assert totals.primary5 == 0 && totals.either5 == 0 && totals.bm25five == 0
     assert totals.flat5 == 0 && totals.flat20 == 1 && totals.budget == 1
 }
+
+test "overlap never cuts UTF-8 and preserves short chunks" {
+    let end = std.text.repeat("x", 229)
+    assert shared_tail("starté$end") == end
+    assert shared_tail("small") == "small"
+    assert shared_tail("") == ""
+    assert shared_tail(std.text.repeat("é", 124)).len() == 230
+}
+
+test "overlap uses one original predecessor and stops at source and directory boundaries" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-overlap")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let rec = Recorder { port: 1234, root: root.clone() }
+        let one = tallyho.PassageSource { id: "s", messages: [
+            tallyho.PassageMessage { id: "a", role: "user", text: "first" },
+            tallyho.PassageMessage { id: "b", role: "user", text: "second" },
+            tallyho.PassageMessage { id: "c", role: "user", text: "third" }
+        ] }
+        let two = tallyho.PassageSource { id: "t", messages: [
+            tallyho.PassageMessage { id: "d", role: "user", text: "fourth" }
+        ] }
+        let groups: Vec<Group> = [
+            Group { name: "chat", notes: false, sources: [one.clone(), move two] },
+            Group { name: "notes", notes: true, sources: [move one] }
+        ]
+        let response = Response { model: PROVIDER, data: [] }
+        for i in 0..6 {
+            let vector = Vec.filled<f64>(768, 0.0)
+            vector.set(i, 1.0)?
+            response.data.push(Row { index: i, embedding: move vector })
+        }
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(response))
+        snapshot(mut rec, groups, Headings {}, Labels { queries: [] }, "overlap", 1536)?
+        let data = std.json.decode<Snapshot>(std.sys.Fs.read_text("$root/overlap.json")?)?
+        let body = Request { model: PROVIDER, input: [
+            "title: none | text: first", "title: none | text: first\nsecond",
+            "title: none | text: second\nthird", "title: none | text: fourth",
+            "title: none | text: second", "title: none | text: third"
+        ] }
+        assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
+        assert data.passages.len() == 7
+        assert data.passages[1].text == "first\nsecond" && data.passages[2].text == "second\nthird"
+        assert data.passages[3].text == "fourth" && data.passages[5].text == "second"
+        assert data.passages[0].vector == data.passages[4].vector
+    }
+}
+
+test "the overlap prefix counts against the entire text budget" {
+    let q = Label { library: "chat", source: "s", text: "Which ship", answer: "Cygnet" }
+    let before = std.text.repeat("x", 1533)
+    let rows: Vec<Example> = [example("chat", "a", before), example("chat", "b", before),
+                               example("chat", "s", "Cygnet")]
+    let ranked: Vec<Candidate> = []
+    for i in 0..rows.len() { ranked.push(Candidate { at: i, score: 0.0 }) }
+    let base = Totals {}
+    measure_passages(mut base, rows, q, ranked, ranked)
+    assert base.budget == 1
+    rows[2].text = "a\nCygnet"
+    let overlap = Totals {}
+    measure_passages(mut overlap, rows, q, ranked, ranked)
+    assert overlap.budget == 0 && overlap.flat5 == 1
+}
+
+test "candidate export uses sorted IDs, caps dense results and allows no lexical matches" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-ranks")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let data = Snapshot { questions: [1] }
+        let winner = example("chat", "z", "ferry")
+        winner.vector = 1
+        data.passages.push(move winner)
+        for i in 0..100 { data.passages.push(example("chat", "a", "train")) }
+        let labels = Labels { queries: [Label {
+            library: "chat", source: "z", text: "boat", answer: "ferry"
+        }] }
+        std.sys.Fs.write("$root/base.json", std.bytes.of_str(std.json.encode(data)))?
+        std.sys.Fs.write("$root/labels.json", std.bytes.of_str(std.json.encode(labels)))?
+        for i in 0..2 {
+            let vector = Vec.filled<f64>(768, 0.0)
+            vector.set(i, 1.0)?
+            std.sys.Fs.write("$root/$i.json", std.bytes.of_str(std.json.encode(vector)))?
+        }
+        provide { std.sys.Stdio.Capture } {
+            score_run(root, true)?
+            let result = std.json.decode<Rankings>(std.sys.Stdio.Capture.stdout_text()?)?
+            assert result.dense.len() == 100 && result.sparse.is_empty()
+            assert result.dense[0] == 100 && result.dense[1] == 0 && result.dense[99] == 98
+        }
+    }
+}

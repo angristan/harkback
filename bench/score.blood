@@ -175,7 +175,36 @@ priv fn experiment(index: tallyho.Index, mode: str, width: u64, quantize: bool,
     report_totals(mode, width, quantize, "obsidian", notes)?
 }
 
-priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>)
+// Optional offline replay. IDs are positions in the sorted passage list.
+// Emit no query, document, source or answer text.
+@derive(std.Json)
+priv struct Rankings { dense: Vec<u64>, sparse: Vec<u64> }
+
+priv fn emit_candidates(index: tallyho.Index, data: Snapshot, labels: Labels, raw: Vec<Vec<f64>>)
+    needs { std.sys.Stdio } fails { std.sys.IoError, tallyho.Error, EncoderError } {
+    let rows: Vec<Vec<f64>> = []
+    for p in data.passages { rows.push(stored(raw[p.vector], WIDTH, true)?) }
+    for i in 0..labels.queries.len() {
+        let q = labels.queries[i]
+        let query = stored(raw[data.questions[i]], WIDTH, false)?
+        let ranked = rank_rows(rows, query)
+        let lexical = tallyho.parse_with_options(q.text, tallyho.ParseOptions { punctuation: true })?
+        lexical.limit = 100
+        let hits = tallyho.search(index, lexical)?
+        let dense: Vec<u64> = []
+        let sparse: Vec<u64> = []
+        for j in 0..std.num.min(100, ranked.len()) { dense.push(ranked[j].at) }
+        for hit in hits.hits {
+            let id = std.text.parse_u64(hit.id) catch { _ => fail tallyho.Error.Corrupt }
+            if id >= rows.len() { fail .Corrupt }
+            sparse.push(id)
+        }
+        let ranks = Rankings { dense: move dense, sparse: move sparse }
+        std.sys.Stdio.write_out("${std.json.encode(ranks)}\n")?
+    }
+}
+
+priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>, candidates: bool = false)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
     fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
     let data = std.json.decode<Snapshot>(std.sys.Fs.read_text("$root/$mode.json")?)?
@@ -206,6 +235,7 @@ priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>)
     let _ = tallyho.commit(path, batch)?
     let index = tallyho.open_index(path)?
     defer tallyho.close(move index)
+    if candidates { emit_candidates(index, data, labels, raw)?; return }
     experiment(index, mode, WIDTH, true, data, labels, raw)?
     if mode == "base" {
         experiment(index, mode, WIDTH, false, data, labels, raw)?
@@ -214,7 +244,7 @@ priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>)
     }
 }
 
-priv fn score_run(root: str)
+priv fn score_run(root: str, candidates: bool)
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
     fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
     let labels = std.json.decode<Labels>(std.sys.Fs.read_text("$root/labels.json")?)?
@@ -225,6 +255,15 @@ priv fn score_run(root: str)
         }
     }
     let raw: Vec<Vec<f64>> = []
+    if candidates {
+        score_mode(root, labels, "base", mut raw, true)?
+        return
+    }
+    if std.sys.Fs.exists("$root/overlap.json")? {
+        score_mode(root, labels, "base", mut raw)?
+        score_mode(root, labels, "overlap", mut raw)?
+        return
+    }
     for mode in ["base", "title", "context", "short", "long"] {
         score_mode(root, labels, mode, mut raw)?
     }
