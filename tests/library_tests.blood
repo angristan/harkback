@@ -65,6 +65,74 @@ test "unified lookup follows citations to authoritative notes and individual mes
     }
 }
 
+priv fn suggestions(config: str, input: [u8], expected: u8) -> str
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command("./harkback")
+    cmd.args = ["suggest", config.clone()]
+    std.sys.timeout(mut cmd, 15_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    child.write_all(input) catch {
+        err => {
+            child.abort()
+            fail err
+        }
+    }
+    let out = child.close()?
+    assert out.status == .Code(expected)
+    move out.stdout
+}
+
+test "suggest shows current titles and last message activity without indexing the title" {
+    provide { std.sys.Host } {
+        let f = opencode("labels")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("UPDATE session_message SET time_updated=1780000000000 WHERE id='m1'")?
+        let _ = sync(f)?
+        let initial = suggestions(config, b"Montmartre", 0)?
+        assert initial.contains("\"title\":\"Paris trip\"")
+        assert initial.contains("\"updated\":1780000000000")
+        let _ = db.exec("UPDATE session_v2 SET title='Weekends' WHERE id='a'")?
+        assert sync(f)?.extracted == 1
+        let changed = suggestions(config, b"Montmartre", 0)?
+        assert changed.contains("\"title\":\"Weekends\"")
+        assert hits(f, "Weekends")?.is_empty()
+        assert !invoke(["find", config.clone(), "Montmartre"], 0)?.contains("\"title\":")
+    }
+}
+
+test "suggest reads bounded literal stdin and keeps five candidates per collection" {
+    provide { std.sys.Host } {
+        let a = vault("suggest-a")?
+        let b = vault("suggest-b")?
+        for i in 0..6 {
+            write("${a.source}/$i.md", "ferry")?
+            write("${b.source}/$i.md", "ferry")?
+        }
+        let config = "${a.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(a, "a")?, link(b, "b")?] }))?
+        let _ = invoke(["sync-all", config.clone()], 0)?
+        let prompt = "source:missing \"\n-Ferry"
+        let full = "$prompt${std.text.repeat(" ", 4096 - prompt.len())}"
+        let raw = suggestions(config, std.bytes.of_str(full), 0)?
+        assert !raw.contains("\"vector\":")
+        let hits = std.json.decode<Results>(raw)?.hits
+        assert hits.len() == 10
+        let count: u64 = 0
+        for hit in hits { if hit.library == "a" { count += 1 } }
+        assert count == 5
+        let found = invoke(["find", config.clone(), "ferry"], 0)?
+        assert std.json.decode<Results>(found)?.hits.len() == 5
+        assert suggestions(config, std.bytes.of_str("${full}x"), 1)?.is_empty()
+        assert suggestions(config, b"\xff", 1)?.is_empty()
+        assert suggestions(config, b" ", 1)?.is_empty()
+        reject(["suggest", config.clone(), "ferry"])?
+        reject(["suggest", config.clone(), "--semantic", "1234"])?
+    }
+}
+
 test "read pages preserve exact UTF-8 bytes between fragments" {
     provide { std.sys.Host } {
         let f = vault("reading")?

@@ -6,7 +6,13 @@ priv fn digest(text: [u8]) -> str {
 }
 
 @derive(std.Json)
-priv struct Mark { id: str, revision: str, companion: str = "" }
+priv struct Mark {
+    id: str
+    revision: str
+    companion: str = ""
+    @std.Json(omit_empty: true) title: Option<str> = .None
+    @std.Json(omit_empty: true) updated: Option<u64> = .None
+}
 
 @derive(std.Json)
 priv struct State {
@@ -222,6 +228,12 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
             let ratio = if args.len() == 7 { weights } else { parse_weights(lib.weights)? }
             result = std.json.encode(find_all(lib, args[2], port, semantic, args[0] == "explore-all", ratio)?)
         }
+    } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--hybrid")) && args[0] == "suggest" {
+        let port = if args.len() == 4 { port_number(args[3])? } else { 0 }
+        let lib = library(args[1])?
+        let bytes = std.sys.Stdio.read_all_bytes(4096) catch { _ => fail tallyho.Error.Invalid }
+        let query = std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid }
+        result = std.json.encode(suggest(lib, query, port)?)
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--semantic")) && args[0] == "recall" {
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
         result = recall(args[1], args[2], port)?
@@ -245,6 +257,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
         std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
+        std.sys.Stdio.eprintln("       harkback suggest LIBRARY [--hybrid PORT] < QUERY")
         std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID] [--cursor NEXT]")
         fail tallyho.Error.Invalid
     }

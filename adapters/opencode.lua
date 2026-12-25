@@ -11,7 +11,11 @@ function discover(rows)
             if current then current.revision = table.concat(revisions, "\n") end
             current = {id = row.id}
             sources[#sources + 1] = current
-            revisions = {}
+            if row.title and row.title ~= "" then current.title = row.title end
+            revisions = {row.title or ""}
+        end
+        if row.updated and (not current.updated or tonumber(row.updated) > tonumber(current.updated)) then
+            current.updated = row.updated
         end
         revisions[#revisions + 1] = assert(row.revision)
     end
@@ -39,8 +43,9 @@ return {
     -- Include all message and text part revisions so deletions and edits
     -- below a session's newest timestamp also change the fingerprint.
     inventory_sql = [[
-        SELECT s.id AS id, json_array(m.id, m.type, m.seq, m.time_updated,
-                                       p.ordinal, p.time_updated) AS revision
+        SELECT s.id AS id, substr(s.title, 1, 128) AS title,
+               CAST(m.time_updated AS TEXT) AS updated,
+               json_array(m.id, m.type, m.seq, m.time_updated, p.ordinal, p.time_updated) AS revision
         FROM session_v2 s
         JOIN session_message m ON m.session_id = s.id
         LEFT JOIN session_part p ON p.session_id = s.id AND p.message_id = m.id

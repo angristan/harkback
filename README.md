@@ -7,7 +7,8 @@ for each collection. It never writes generated memories to your vault.
 
 Start with a [library](#search-a-library) for cross-source search. Use
 [one cache](#search-one-cache) to try an adapter in isolation. The optional
-[OpenCode V2 plugin](plugin/README.md) exposes three manual retrieval tools.
+[OpenCode V2 plugin](plugin/README.md) exposes three manual retrieval tools
+and [opt-in automatic recall](plugin/README.md#automatic-recall-opt-in).
 
 ## Build and test
 
@@ -175,7 +176,11 @@ defines `discover(rows)` and `read(rows)`, and returns two SQL strings:
 
 * `inventory_sql` returns metadata for all eligible sessions. `discover`
   returns a dense array of `{id, revision}` records inside
-  `{complete = true, items = ...}`.
+  `{complete = true, items = ...}`. Optional `title` and `updated` (Unix
+  milliseconds as decimal text) are stored with each source for suggestions.
+  Include changes to these fields in the revision. The OpenCode adapter uses
+  up to 128 characters from `session_v2.title` and the latest indexed message
+  update time. Re-sync after updating the adapter.
 * `messages_sql` receives one bound session ID (`?1`). `read` returns the
   same envelope with ordered `{id, role, text}` messages. Roles are `user`
   or `assistant`. An empty message list removes prior passages for the session.
@@ -314,6 +319,22 @@ overlap with the neighbors; deduplicate by collection, source and ordinal.
 See [the fusion benchmark](bench/README.md#hybrid-weights-and-passages)
 for the tradeoff between evidence coverage and extra text.
 
+### Candidates for automatic recall
+
+```sh
+printf '%s' 'I need new ski boots' | "$h" suggest library.json
+printf '%s' 'I need new ski boots' | "$h" suggest library.json --hybrid 9932
+```
+
+`suggest` accepts up to 4,096 UTF-8 bytes on stdin. The first 256 distinct
+tokens become literal search terms. Hybrid search embeds the full input
+once and uses the library's weights. Each collection contributes up to five
+source hits. A hit can include `title`, `updated` (Unix milliseconds) and
+`vector` (including raw cosine `score` and the matching passage `ordinal`).
+The CLI returns candidates, including weak ones. The
+[OpenCode plugin](plugin/README.md#automatic-recall-opt-in) decides whether
+to include a quote, a reference or nothing in a model request.
+
 ### Selective recall
 
 `recall` is a manual way to ask for a small piece of evidence. On a match
@@ -369,4 +390,4 @@ requires a fresh cache directory.
 * Inventory and changed sources must fit in memory and one Tallyho batch.
   The Lua VM has its default per-call limits. SQL runs outside that budget.
 * The plugin gives its agent access to the entire library. Results can
-  reach the model provider. Automatic context injection is disabled.
+  reach the model provider. Automatic context injection is off by default.

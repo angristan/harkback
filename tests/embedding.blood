@@ -209,6 +209,8 @@ test "one query vector ranks sources across both caches even with identical IDs"
         assert found.hits[1].library == "c0" && found.hits[0].source == found.hits[1].source
         assert find_all(lib, "topic", 1234, false, true)?.hits.len() == 2
         assert http.ClientStubCtrl.request_count() == 2
+        let candidates = suggest(lib, "topic", 1234)?
+        assert candidates.hits.len() == 2 && http.ClientStubCtrl.request_count() == 3
     }
 }
 
@@ -243,6 +245,14 @@ test "hybrid keeps both cited winners, flips the primary with weights and embeds
         assert weighted.other_passage is .Some(alt) && alt.ordinal == 1 && alt.text == "tramway"
         assert weighted.after.len() == 1 && weighted.score > hit.score
         assert http.ClientStubCtrl.request_count() == 2
+        assert !std.json.encode(found).contains("\"vector\":")
+        lib.weights = "2:1"
+        let candidates = suggest(lib, "-bicycle", 1234)?
+        let candidate = candidates.hits[0]
+        assert candidate.passage.ordinal == 0
+        assert candidate.other_passage is .Some(p) && p.ordinal == 1
+        assert candidate.vector is .Some(v) && v.ordinal == 1 && v.score > 0.99
+        assert std.json.encode(candidates).contains("\"vector\":")
         assert search(cache, "tramway", 1234, false)?.hits[0].other_passage.is_none()
         assert search(cache, "missing", 1234, false)?.hits[0].other_passage.is_none()
         assert search(cache, "bicycle", 0, false)?.hits[0].other_passage.is_none()
@@ -297,5 +307,9 @@ test "mixed lookup balances ranks by distinct term coverage regardless of collec
         let single = Library { sources: [notes.clone()] }
         assert (try find_all(single, "blue", 1234, false, false)).ok().is_none()
         assert http.ClientStubCtrl.request_count() == 6
+        let candidates = suggest(lib, "blue boat", 1234)?
+        assert candidates.hits.len() == 2 && http.ClientStubCtrl.request_count() == 7
+        assert candidates.hits[0].library == "notes" && candidates.hits[0].vector.is_none()
+        assert candidates.hits[1].library == "threads" && candidates.hits[1].vector.is_some()
     }
 }

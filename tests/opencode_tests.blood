@@ -13,7 +13,7 @@ priv fn seed(f: Fixture) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlit
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint=0;
         BEGIN;
-        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT);
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, title TEXT);
         CREATE TABLE session_message(
           id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT,
           time_updated INT NOT NULL, data TEXT NOT NULL);
@@ -21,7 +21,7 @@ priv fn seed(f: Fixture) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlit
           message_id TEXT, session_id TEXT, ordinal INT, type TEXT,
           time_updated INT NOT NULL, data TEXT NOT NULL,
           PRIMARY KEY(message_id, ordinal));
-        INSERT INTO session_v2 VALUES ('a',NULL), ('b',NULL), ('sub','a');
+        INSERT INTO session_v2 VALUES ('a',NULL,'Paris trip'), ('b',NULL,NULL), ('sub','a',NULL);
         INSERT INTO session_message VALUES
           ('m1','a','user',1,1,'{"text":"$question"}'),
           ('m2','a','assistant',2,1,'{"content":[]}'),
@@ -182,7 +182,7 @@ test "a retry reconciles additions interrupted after publication" {
         let _ = sync(f)?
         let previous = read(f.state)?
         let _ = db.exec("""
-            INSERT INTO session_v2 VALUES ('c',NULL);
+            INSERT INTO session_v2 VALUES ('c',NULL,NULL);
             INSERT INTO session_message VALUES ('m5','c','user',1,1,'{"text":"Meridian"}');
         """)?
         let _ = sync(f)?

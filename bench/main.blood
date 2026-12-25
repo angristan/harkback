@@ -31,7 +31,7 @@ priv fn seed(root: str, sources: Vec<Source>, notes: Vec<str> = []) needs { std.
     defer bsqlite.Database.close(move db)
     let _ = db.exec("""
         BEGIN;
-        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT);
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, title TEXT);
         CREATE TABLE session_message(
           id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT, time_updated INT, data TEXT);
         CREATE TABLE session_part(
@@ -42,7 +42,7 @@ priv fn seed(root: str, sources: Vec<Source>, notes: Vec<str> = []) needs { std.
         if id.contains("/") || id.is_empty() || id.starts_with(".") { fail std.Malformed { at: 0 } }
         let chat = notes.is_empty() || !notes.contains(id)
         if chat {
-            let _ = db.exec_params("INSERT INTO session_v2 VALUES (?,NULL)", [bsqlite.OwnedVal.text(id)])?
+            let _ = db.exec_params("INSERT INTO session_v2 VALUES (?,NULL,NULL)", [bsqlite.OwnedVal.text(id)])?
         }
         let note = "# ${source.title}\n"
         for i in 0..source.turns.len() {

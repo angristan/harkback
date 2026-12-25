@@ -52,7 +52,17 @@ priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mu
     if records.len() > 100_000 { fail .Limit }
     for record in records {
         let id = field(record.value, "id")?
-        next.sources.push(Mark { id: move id, revision: digest(field(record.value, "revision")?) })
+        let mark = Mark { id: move id, revision: digest(field(record.value, "revision")?) }
+        if record.value.get_view("title").is_some() {
+            let title = field(record.value, "title")?
+            if title.len() > 1024 { fail .Limit }
+            mark.title = .Some(move title)
+        }
+        if record.value.get_view("updated").is_some() {
+            let stamp = field(record.value, "updated")?
+            mark.updated = .Some(std.text.parse_u64(stamp) catch { _ => fail tallyho.Error.Invalid })
+        }
+        next.sources.push(move mark)
     }
 }
 

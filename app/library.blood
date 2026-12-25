@@ -51,6 +51,9 @@ priv struct Match {
     local_score: f64
     @std.Json(omit_empty: true) matched_terms: Option<u64>
     @std.Json(omit_empty: true) matched_methods: Option<u64>
+    @std.Json(omit_empty: true) title: Option<str> = .None
+    @std.Json(omit_empty: true) updated: Option<u64> = .None
+    @std.Json(omit_empty: true) vector: Option<tallyho.PassageEvidence> = .None
     passage: tallyho.PassageChunk
     @std.Json(omit_empty: true) other_passage: Option<tallyho.PassageChunk>
     @std.Json(omit_empty: true) second_match: Option<tallyho.PassageAlternative>
@@ -84,17 +87,33 @@ priv fn coverage(words: Set<str>, hit: SearchHit, lexical: bool) -> u64 fails { 
     best
 }
 
-priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool, weights: Weights = Weights {}) -> Results
+priv fn suggest(lib: Library, query: str, port: u64) -> Results
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
+    find_all(lib, query, port, false, false, parse_weights(lib.weights)?, true)?
+}
+
+priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool,
+                 weights: Weights = Weights {}, suggesting: bool = false) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let mixed = port != 0 && (lib.sources.any { s => s.lexical_only })
     if mixed && (semantic || !(lib.sources.any { s => !s.lexical_only })) { fail tallyho.Error.Invalid }
     let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore,
                                          lexical_weight: weights.lexical, vector_weight: weights.vector }
-    if !semantic { request.lexical = tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })? }
+    if !semantic && !suggesting {
+        request.lexical = tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })?
+    }
     let words = Set.new<str>()
-    if mixed {
-        for token in tallyho.tokenize(query, tallyho.Tokenizer {})? { let _ = words.insert_str_view(token.text) }
+    if mixed || suggesting {
+        for token in tallyho.tokenize(query, tallyho.Tokenizer {})? {
+            let added = words.insert_str_view(token.text)
+            if suggesting && added {
+                // Treat prompt text literally. Tallyho accepts at most 256 clauses.
+                request.lexical.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: token.text.clone() })
+                if request.lexical.clauses.len() == 256 { break }
+            }
+        }
+        if suggesting && words.is_empty() { return Results {} }
     }
     let lexical = request.clone()
     lexical.second_match = true
@@ -116,12 +135,19 @@ priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: b
             let methods: Option<u64> = if mixed {
                 .Some(if hit.lexical.is_some() && hit.vector.is_some() { 2 } else { 1 })
             } else { .None }
-            results.hits.push(Match {
+            let candidate = Match {
                 library: item.name.clone(), source: hit.source.clone(), score, local_score: hit.score,
                 matched_terms: terms, matched_methods: methods,
+                vector: if suggesting { hit.vector } else { .None },
                 passage: hit.passage.clone(), before: hit.before.clone(), after: hit.after.clone(),
                 second_match: hit.second_match.clone(), other_passage: hit.other_passage.clone()
-            })
+            }
+            if suggesting && !state.directory {
+                let mark = member(state.sources, hit.source)?
+                candidate.title = move mark.title
+                candidate.updated = mark.updated
+            }
+            results.hits.push(move candidate)
         }
     }
     results.hits.sort_by { a, b =>
@@ -137,6 +163,7 @@ priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: b
         } else if a.local_score > b.local_score { .Less } else if a.local_score < b.local_score { .Greater }
         else if a.library != b.library { a.library.cmp(b.library) } else { a.source.cmp(b.source) }
     }
+    if suggesting { return move results }
     let out = Results {}
     for hit in move results.hits {
         if out.hits.len() == 5 { break }
