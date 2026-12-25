@@ -1,0 +1,84 @@
+namespace harkback
+
+// Experimental settings for SPACE. Compare raw cosine across distinct
+// sources, never reciprocal ranks. Keep the runner-up even below the floor.
+priv const MIN_COSINE: f64 = 0.80
+priv const MIN_LEAD: f64 = 0.05
+priv const RECALL_BYTES: u64 = 1200
+
+@derive(std.Json)
+priv struct Recall {
+    source: str
+    passages: Vec<tallyho.PassageChunk>
+}
+
+priv fn numbered(text: str) -> bool {
+    for i in 0..text.len() {
+        if std.text.is_ascii_digit(text.byte(i)) { return true }
+    }
+    false
+}
+
+priv fn identifier(text: str) -> bool {
+    if !numbered(text) { return false }
+    for i in 0..text.len() {
+        if std.text.is_ascii_alpha(text.byte(i)) { return true }
+    }
+    false
+}
+
+// A high cosine must never substitute a similar-looking reference number.
+priv fn references_match(words: Vec<tallyho.Token>, passage: str) -> bool fails { tallyho.Error } {
+    let tokens = tallyho.tokenize(passage, tallyho.Tokenizer {})?
+    for word in words {
+        if numbered(word.text) && !(tokens.any { t => t.text == word.text }) { return false }
+    }
+    true
+}
+
+priv fn select_recall(page: tallyho.PassagePage, words: Vec<tallyho.Token>, semantic: bool)
+    -> str fails { tallyho.Error } {
+    if page.hits.is_empty() { return "" }
+    let top = page.hits[0]
+    if semantic {
+        let .Some(best) = top.vector else { fail .Corrupt }
+        if best.score < MIN_COSINE { return "" }
+        if page.hits.len() > 1 {
+            let .Some(other) = page.hits[1].vector else { fail .Corrupt }
+            if best.score - other.score < MIN_LEAD { return "" }
+        }
+        if !references_match(words, top.passage.text)? { return "" }
+    } else if page.hits.len() != 1 { return "" }
+
+    let result = Recall { source: top.source.clone(), passages: [top.passage.clone()] }
+    // A follow-up may correct the first exchange. Keep both in order, or
+    // abstain if they cannot fit together. Never truncate a citation.
+    if top.second_match is .Some(next) && next.passage.ordinal == top.passage.ordinal + 1 &&
+       (!semantic || next.score >= MIN_COSINE - MIN_LEAD) {
+        if semantic && !references_match(words, next.passage.text)? { return "" }
+        result.passages.push(next.passage.clone())
+    }
+    let raw = std.json.encode(result)
+    if raw.len() >= RECALL_BYTES { return "" }
+    move raw
+}
+
+priv fn recall(root: str, query: str, port: u64) -> str
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
+    if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
+    let words = tallyho.tokenize(query, tallyho.Tokenizer {})?
+    let code = words.len() == 1 && identifier(words[0].text)
+    if !code {
+        let en = tallyho.with_stopwords(tallyho.Tokenizer {}, "en")?
+        let content = tallyho.tokenize(query, tallyho.with_stopwords(en, "fr")?)?
+        if content.len() < 2 { return "" }
+    }
+    let semantic = port != 0 && !code
+    let q = tallyho.PassageQuery { scope: "local", k: 2, context: 0, second_match: true }
+    if !semantic {
+        let kind = if code { "term" } else { "phrase" }
+        q.lexical.clauses.push(tallyho.Clause { field: "body", kind, text: query.clone() })
+    }
+    let page = retrieve(root, query, if semantic { port } else { 0 }, move q)?
+    select_recall(page, words, semantic)?
+}

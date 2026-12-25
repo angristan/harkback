@@ -131,3 +131,56 @@ test "a rejected second batch keeps all previous rows and a retry reconciles pen
         assert page.hits[0].source == "base.md"
     }
 }
+
+priv fn scored_hit(source: str, score: f64) -> tallyho.PassageHit {
+    tallyho.PassageHit {
+        id: "p", source: source.clone(), score: 0.016,
+        lexical: .None,
+        vector: .Some(tallyho.PassageEvidence { ordinal: 0, rank: 1, score, contribution: 0.016 }),
+        passage: tallyho.PassageChunk { ordinal: 0, text: "Early plan AX714", parts: [] }
+    }
+}
+
+test "recall compares raw cosine with other sources and keeps a relevant correction" {
+    let page = tallyho.PassagePage {
+        generation: 1, scope: "local", candidates: 2, exact_fallback: false,
+        hits: [scored_hit("a", 0.81), scored_hit("b", 0.78)]
+    }
+    assert select_recall(page, [], true)? == ""
+    let best = scored_hit("a", 0.87)
+    best.second_match = .Some(tallyho.PassageAlternative {
+        id: "p2", score: 0.77, passage: tallyho.PassageChunk { ordinal: 1, text: "Final plan AX741", parts: [] }
+    })
+    page.hits.set(0, move best)?
+    let both = std.json.decode<Recall>(select_recall(page, [], true)?)?
+    assert both.passages.len() == 2 && both.passages[1].text == "Final plan AX741"
+    for query in ["Check AX741", "Check AX714", "invoice 714"] {
+        let terms = tallyho.tokenize(query, tallyho.Tokenizer {})?
+        assert select_recall(page, terms, true)? == ""
+    }
+    page.hits = [scored_hit("a", 0.79)]
+    assert select_recall(page, [], true)? == ""
+    page.hits = [scored_hit("a", 0.80)]
+    assert !select_recall(page, [], true)?.is_empty()
+}
+
+test "semantic recall keeps a citation and separates a miss from an encoder error" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-recall")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.create_dir("$root/vault")?
+        std.sys.Fs.write("$root/file.lua", std.bytes.of_str(FILE_ADAPTER))?
+        std.sys.Fs.write("$root/vault/a.md", std.bytes.of_str("brass key AX714"))?
+        reply([unit_row(0, 0)])
+        let _ = sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?
+        let hit = std.json.decode<Recall>(recall("$root/cache", "unlock door", 1234)?)?
+        assert hit.source == "a.md" && hit.passages[0].parts[0].message_id == "body"
+        assert recall("$root/cache", "unlock AX741", 1234)? == ""
+        reply([unit_row(0, 1)])
+        assert recall("$root/cache", "unrelated query", 1234)? == ""
+        http.ClientStubCtrl.clear_routes()
+        assert (try recall("$root/cache", "unlock door", 1234)).ok().is_none()
+        assert !recall("$root/cache", "AX714", 1234)?.is_empty()
+    }
+}

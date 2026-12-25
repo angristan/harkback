@@ -28,6 +28,7 @@ harkback sync    ROOT ADAPTER.lua SOURCE [--embed PORT]
 harkback rescan  ROOT ADAPTER.lua SOURCE [--embed PORT]
 harkback search  ROOT QUERY [--semantic PORT | --hybrid PORT]
 harkback explore ROOT QUERY [--semantic PORT | --hybrid PORT]
+harkback recall  ROOT QUERY [--semantic PORT]
 ```
 
 Use `search` for the best passage in each matching source. To see the
@@ -37,9 +38,10 @@ a `second_match` from the same source. The second match can also be a
 neighbor. Use the passage ordinal to recognize overlap within a hit.
 
 Use one private cache directory per source and trust boundary. Sync binds
-it to the resolved database or vault path. Both commands return up to three
-notes or conversations as JSON. Each hit identifies the source, message IDs, roles
-and half-open UTF-8 byte ranges in the adapter's reconstructed messages.
+it to the resolved database or vault path. `search` and `explore` return up to
+three notes or conversations as JSON. Each hit identifies the source,
+message IDs, roles and half-open UTF-8 byte ranges in the adapter's
+reconstructed messages.
 For a multipart reply, those ranges include newlines inserted between visible
 parts. Cite source and message IDs; a passage ordinal can change after an edit.
 
@@ -137,6 +139,40 @@ publication; the previous cache remains available for lexical search.
 The service runs separately. Harkback cannot authenticate the process on
 that port. Only use a listener you control. The regular tests use a stub.
 See [the synthetic replay](bench/README.md) to measure a live provider.
+
+### Selective recall
+
+`recall` is a manual way to ask for a small piece of evidence. On a match
+it prints one JSON line with `source` and `passages`. Each passage carries
+the original text, ordinal and message citations. If the evidence is weak,
+ambiguous or too long, the command succeeds with **zero bytes on stdout**.
+A failed lookup or embedding request exits nonzero. Callers should leave
+the conversation untouched in either case.
+
+```sh
+"$out/bin/harkback" recall ./notes-cache 'walnut cabinet'
+"$out/bin/harkback" recall ./vector-cache AX714
+"$out/bin/harkback" recall ./vector-cache 'How should I store the mugs before firing?' --semantic 9932
+```
+
+* By default the entire query must match as a token phrase in exactly one
+  source. Operators are literal words. A single mixed letter-and-digit
+  code like `AX714` uses exact token lookup, even with `--semantic`. This
+  path needs no encoder. Other queries need at least two tokens after
+  filtering English and French stopwords.
+* With `--semantic`, the highest cosine must reach 0.80 and beat the next
+  source, if any, by at least 0.05. The comparison uses the raw cosine
+  from each source's best passage. Every query token containing an ASCII
+  digit must also appear in each returned passage.
+* When the next best passage from that source immediately follows the
+  first, recall includes it in order. In semantic mode it must also reach
+  0.75. This can surface a correction alongside an earlier suggestion.
+  The entire JSON line must fit in 1,200 UTF-8 bytes, including the newline.
+  This bounds output size; the token count depends on the consuming model.
+
+These are experimental settings for the pinned encoder. A topic match can
+still miss the requested fact. Use `explore` to inspect competing passages
+and the conversation around them. No command injects context automatically.
 
 ### Incremental sync
 

@@ -183,12 +183,17 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
 
 priv fn search(root: str, query: str, port: u64, semantic: bool, explore: bool = false) -> tallyho.PassagePage
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
+    let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore }
+    if !semantic { q.lexical = tallyho.parse(query)? }
+    retrieve(root, query, port, move q)?
+}
+
+priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery) -> tallyho.PassagePage
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let state = saved(root)?
     if state.adapter.is_empty() { fail .Uncertain }
     if port != 0 && (query.trim().is_empty() || query.len() > 4096) { fail tallyho.Error.Invalid }
     if port != 0 && state.encoder != SPACE { fail tallyho.Error.Invalid }
-    let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore }
-    if !semantic { q.lexical = tallyho.parse(query)? }
     if state.generation == 0 && state.sources.is_empty() {
         return tallyho.PassagePage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
@@ -210,9 +215,14 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client }
               (args[0] == "search" || args[0] == "explore") {
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
         result = std.json.encode(search(args[1], args[2], port, port != 0 && args[3] == "--semantic", args[0] == "explore")?)
+    } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--semantic")) && args[0] == "recall" {
+        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
+        result = recall(args[1], args[2], port)?
+        if result.is_empty() { return }
     } else {
         std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic PORT | --hybrid PORT]")
+        std.sys.Stdio.eprintln("       harkback recall ROOT QUERY [--semantic PORT]")
         fail tallyho.Error.Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }

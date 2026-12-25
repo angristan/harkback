@@ -1,0 +1,100 @@
+{
+  "queries": [
+    {
+      "text": "The forecast looks wet for movie night. Which building should I put on the directions now that we've ruled out the gym",
+      "source": "garden-cinema",
+      "answer": "library auditorium for wet weather",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "What kind of scope is the club lending us for the backyard observing session",
+      "source": "star-party",
+      "answer": "short refractor",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "At what stage should I mark the bottom of my cup so I can pick it out later",
+      "source": "pottery-studio",
+      "answer": "while the clay is soft",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "What did we buy to see if the oven really gets as hot as the dial says",
+      "source": "bread-workshop",
+      "answer": "hanging thermometer",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "How long should I wait before measuring the tyre pressure a second time on a rental bike",
+      "source": "bike-hire",
+      "answer": "an hour apart",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "What colour kayak should I look for if my partner and I want to paddle together",
+      "source": "kayak-hire",
+      "answer": "yellow tandem",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Je sors de scène après le départ du gardien. Où dois-je déposer ma tenue de location",
+      "source": "costumes",
+      "answer": "coffre du hall des artistes",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Quelle taille de violon proposez-vous en prêt pour les premières leçons de mon fils",
+      "source": "violons",
+      "answer": "violon un quart",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "What time does the library auditorium open for the screening if it rains",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "How heavy should each mug be before it goes into the kiln",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "What combination opens the blue lockbox for bike keys",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "Combien de jours peut-on garder le violon emprunté",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "Which train from Glasgow has a dining car",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "Quelle est la durée de validité d’un passeport canadien",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "AX715",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    },
+    {
+      "text": "LK383",
+      "source": "",
+      "answer": "",
+      "kind": "absent"
+    }
+  ]
+}

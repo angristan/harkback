@@ -1,0 +1,51 @@
+namespace integration
+
+@derive(std.Json)
+priv struct Recall { source: str, passages: Vec<Passage> }
+
+priv fn recall(f: Fixture, query: str) -> str
+    needs { std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError } {
+    invoke(["recall", f.cache.clone(), query.clone()], 0)?
+}
+
+test "literal recall requires a unique source and a phrase or reference" {
+    provide { std.sys.Host } {
+        let f = vault("literal")?
+        write("${f.source}/first.md", "The walnut cabinet carries AX714.")?
+        write("${f.source}/second.md", "The walnut filing cabinet carries AX741.")?
+        let _ = sync(f)?
+        let raw = recall(f, "walnut cabinet")?
+        assert raw.len() <= 1200
+        let hit = std.json.decode<Recall>(raw)?
+        assert hit.source == "first.md" && hit.passages.len() == 1
+        assert hit.passages[0].parts[1].message_id == "body"
+        for query in ["the", "walnut", "walnut OR cabinet", "cabinet carries", "AX71", "AX715"] {
+            assert recall(f, query)? == ""
+        }
+        let code = std.json.decode<Recall>(recall(f, "ax714")?)?
+        assert code.source == "first.md"
+        let args: Vec<str> = ["recall", f.cache.clone(), "AX714", "--semantic", "9932"]
+        assert invoke(args, 0)? == recall(f, "AX714")?
+        reject(["recall", f.cache.clone(), "walnut cabinet", "--semantic", "9932"])?
+        reject(["recall", f.cache.clone(), "walnut cabinet", "--hybrid", "9932"])?
+        reject(["recall", f.cache.clone(), " "])?
+        write("${f.source}/third.md", "AX714 duplicate")?
+        let _ = sync(f)?
+        assert recall(f, "AX714")? == ""
+        assert hits(f, "AX714")?.len() == 2
+    }
+}
+
+test "recall leaves the output empty for oversized evidence or an empty cache" {
+    provide { std.sys.Host } {
+        let f = vault("long-evidence")?
+        let _ = sync(f)?
+        assert recall(f, "bronze medal")? == ""
+        let text = "Bronze medal"
+        for _ in 0..300 { text.push(" word") }
+        write("${f.source}/long.md", text)?
+        let _ = sync(f)?
+        assert recall(f, "bronze medal")? == ""
+        assert hits(f, "bronze")?.len() == 1
+    }
+}

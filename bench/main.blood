@@ -123,10 +123,61 @@ priv fn measure(target: Target, mode: str, probes: Vec<Probe>)
     std.sys.Stdio.write_out("$mode: source=$correct/$total primary=$primary explore_extra=$recovered absent_hits=$returned/$absent p50_us=$median\n")?
 }
 
+@derive(std.Json)
+priv struct Probes { queries: Vec<Probe> }
+@derive(std.Json)
+priv struct Recall { source: str, passages: Vec<Passage> }
+
+// Evaluate what a caller actually receives. Silence on an answerable
+// question costs coverage, while unsupported output costs precision.
+priv fn selective(target: Target, label: str, probes: Vec<Probe>)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    let absent: u64 = 0
+    let false_hits: u64 = 0
+    let skipped: u64 = 0
+    let supported: u64 = 0
+    let unsupported: u64 = 0
+    let bytes: u64 = 0
+    let durations: Vec<u64> = []
+    for i in 0..probes.len() {
+        let q = probes[i]
+        let args: Vec<str> = ["recall", target.cache.clone(), q.text.clone(), "--semantic", target.port.clone()]
+        let start = std.sys.Clock.now()
+        let raw = cli(target.binary, args)?
+        durations.push((std.sys.Clock.now() - start) / 1000)
+        if q.kind == "absent" { absent += 1 }
+        if raw.is_empty() {
+            if q.kind != "absent" { skipped += 1 }
+            continue
+        }
+        let hit = std.json.decode<Recall>(raw)?
+        if raw.len() > 1200 || hit.passages.is_empty() || hit.passages.len() > 2 {
+            fail std.Malformed { at: i }
+        }
+        bytes += raw.len()
+        if q.kind == "absent" {
+            false_hits += 1
+        } else if hit.source == "${q.source}${target.suffix}" &&
+                  (hit.passages.any { p => p.text.contains(q.answer) }) {
+            supported += 1
+            continue
+        } else {
+            unsupported += 1
+        }
+        std.sys.Stdio.write_out("  $label ${q.kind} #$i: unsupported recall\n")?
+    }
+    durations.sort()
+    let median = (durations[(durations.len() - 1) / 2] + durations[durations.len() / 2]) / 2
+    let total = probes.len() - absent
+    std.sys.Stdio.write_out("recall $label: supported=$supported/$total unsupported=$unsupported skipped=$skipped absent_hits=$false_hits/$absent bytes=$bytes p50_us=$median\n")?
+}
+
 priv fn replay(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error, std.sys.Nonzero, NotFound } {
     let corpus = std.json.decode<Corpus>(std.sys.Fs.read_text("bench/recall.json")?)?
-    if corpus.queries.is_empty() { fail std.Malformed { at: 0 } }
+    let holdout = std.json.decode<Probes>(std.sys.Fs.read_text("bench/holdout.json")?)?
+    if corpus.queries.is_empty() || holdout.queries.is_empty() { fail std.Malformed { at: 0 } }
     let dir = std.r#test.TempDir.with_prefix("harkback-replay")?
     defer { std.r#test.TempDir.close_quiet(move dir) }
     let root = std.r#test.TempDir.path(dir)
@@ -146,6 +197,8 @@ priv fn replay(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
         for mode in ["lexical", "semantic", "hybrid"] {
             measure(target, mode, corpus.queries)?
         }
+        selective(target, "original", corpus.queries)?
+        selective(target, "holdout", holdout.queries)?
     }
 }
 
