@@ -1,7 +1,7 @@
 Package {
     name: "harkback"
     entry: "harkback.main"
-    test_caps: [.Env, .Fs]
+    test_caps: [.Env, .Fs, .Process]
     deps: [
         Dep { name: "lua" }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

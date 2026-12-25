@@ -1,0 +1,93 @@
+namespace integration
+
+@derive(std.Json)
+priv struct Link { name: str, cache: str, source: str, adapter: str }
+@derive(std.Json)
+priv struct Catalog { sources: Vec<Link> }
+@derive(std.Json)
+priv struct Result { library: str, source: str, passage: Passage, after: Vec<Passage> = [] }
+@derive(std.Json)
+priv struct Results { hits: Vec<Result> }
+@derive(std.Json)
+priv struct Fragment { id: str, text: str, start: u64, end: u64 }
+@derive(std.Json)
+priv struct Reading { messages: Vec<Fragment>, next: Option<str> = .None }
+
+priv fn link(f: Fixture, name: str) -> Link needs { std.sys.Fs } fails { std.sys.IoError } {
+    Link {
+        name: name.clone(), cache: std.sys.Fs.resolve(f.cache)?,
+        source: std.sys.Fs.resolve(f.source)?, adapter: std.sys.Fs.resolve(f.adapter)?
+    }
+}
+
+test "unified lookup follows citations to authoritative notes and individual messages" {
+    provide { std.sys.Host } {
+        let f = opencode("collection")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let v = vault("library")?
+        write("${v.source}/a.md", "Montmartre is uphill.")?
+        let config = "${v.root}/library.json"
+        let chat = link(f, "chat")?
+        let notes = link(v, "notes")?
+        write(config, std.json.encode(Catalog { sources: [chat.clone(), notes.clone()] }))?
+        let _ = invoke(["sync-all", config.clone()], 0)?
+        for command in ["find", "explore-all"] {
+            let raw = invoke([command.clone(), config.clone(), "montmartre"], 0)?
+            let found = std.json.decode<Results>(raw)?
+            assert found.hits.len() == 2
+            let chat_index: u64 = if found.hits[0].library == "chat" { 0 } else { 1 }
+            let a = found.hits[chat_index]
+            let b = found.hits[1 - chat_index]
+            assert a.library == "chat" && a.source == "a"
+            assert b.library == "notes" && b.source == "a.md"
+        }
+        let chat_raw = invoke(["read", config.clone(), "chat", "a", "--message", "m2"], 0)?
+        let one = std.json.decode<Reading>(chat_raw)?
+        assert one.messages.len() == 1 && one.messages[0].text == "Paris,\nMontmartre."
+        let note_raw = invoke(["read", config.clone(), "notes", "a.md"], 0)?
+        assert std.json.decode<Reading>(note_raw)?.messages[1].text == "Montmartre is uphill."
+        reject(["read", config.clone(), "notes", "../adapter.lua"])?
+        reject(["read", config.clone(), "chat", "a", "--message", "hidden"])?
+        reject(["read", config.clone(), "chat", "sub"])?
+        reject(["watch", config.clone(), "0"])?
+        write("${v.source}/a.md", "Changed")?
+        reject(["read", config.clone(), "notes", "a.md"])?
+        let _ = invoke(["rescan-all", config.clone()], 0)?
+        let changed = invoke(["read", config.clone(), "notes", "a.md", "--message", "body"], 0)?
+        assert std.json.decode<Reading>(changed)?.messages[0].text == "Changed"
+        write(config, std.json.encode(Catalog { sources: [chat.clone(), chat.clone()] }))?
+        reject(["find", config.clone(), "anything"])?
+        write(config, std.json.encode(Catalog { sources: [Link {
+            name: "wrong", source: notes.source.clone(), cache: chat.cache.clone(), adapter: notes.adapter.clone()
+        }] }))?
+        reject(["find", config.clone(), "montmartre"])?
+    }
+}
+
+test "read pages preserve exact UTF-8 bytes between fragments" {
+    provide { std.sys.Host } {
+        let f = vault("reading")?
+        let text = ""
+        for _ in 0..3000 { text.push("été") }
+        write("${f.source}/page.md", text)?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "notes")?] }))?
+        let _ = sync(f)?
+        let raw = invoke(["read", config.clone(), "notes", "page.md", "--message", "body"], 0)?
+        let page = std.json.decode<Reading>(raw)?
+        let first = page.messages[0]
+        assert first.start == 0 && first.end == first.text.len()
+        let .Some(cursor) = page.next else { assert false; return }
+        reject(["read", config.clone(), "notes", "page.md", "--cursor", cursor.clone()])?
+        let args: Vec<str> = ["read", config.clone(), "notes", "page.md", "--message", "body", "--cursor", cursor.clone()]
+        let more = invoke(args, 0)?
+        let rest = std.json.decode<Reading>(more)?
+        let last = rest.messages[0]
+        assert rest.next.is_none() && last.id == "body" && last.start == first.end
+        assert last.end == text.len() && "${first.text}${last.text}" == text
+        write("${f.source}/page.md", "replacement")?
+        let _ = sync(f)?
+        reject(args)?
+    }
+}

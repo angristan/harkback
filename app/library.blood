@@ -1,0 +1,136 @@
+namespace harkback
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Collection { name: str, cache: str, adapter: str, source: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Library { sources: Vec<Collection> }
+
+priv fn library(path: str) -> Library needs { std.sys.Fs } fails { tallyho.Error } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 1_048_576) catch { _ => fail tallyho.Error.Io }
+    let lib = std.json.decode_bytes<Library>(raw.view_of()) catch { _ => fail tallyho.Error.Invalid }
+    if lib.sources.is_empty() || lib.sources.len() > 32 { fail .Invalid }
+    let names = Set.new<str>()
+    let caches = Set.new<str>()
+    for item in lib.sources {
+        if item.name.is_empty() || item.name.len() > 64 || !names.insert_str_view(item.name) { fail .Invalid }
+        for i in 0..item.name.len() {
+            let b = item.name.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { fail .Invalid }
+        }
+        for p in [item.source.clone(), item.cache.clone(), item.adapter.clone()] {
+            if !p.starts_with("/") || p.contains("\u{0000}") { fail .Invalid }
+        }
+        let cache = std.sys.Fs.resolve(item.cache) catch { _ => fail tallyho.Error.Io }
+        if !caches.insert_str_view(cache) { fail .Invalid }
+        for other in lib.sources {
+            let source = std.sys.Fs.resolve(other.source) catch { _ => fail tallyho.Error.Io }
+            if cache == "/" || source == "/" || cache == source ||
+               cache.starts_with("$source/") || source.starts_with("$cache/") { fail .Invalid }
+        }
+    }
+    move lib
+}
+
+priv fn bound_state(item: Collection) -> State needs { std.sys.Fs } fails { tallyho.Error } {
+    let state = saved(item.cache)?
+    let path = std.sys.Fs.resolve(item.source) catch { _ => fail tallyho.Error.Io }
+    let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
+    if state.database != path || state.adapter != digest(script) { fail .Uncertain }
+    move state
+}
+
+@derive(std.Json)
+priv struct Match {
+    library: str
+    source: str
+    score: f64
+    local_score: f64
+    passage: tallyho.PassageChunk
+    @std.Json(omit_empty: true) second_match: Option<tallyho.PassageAlternative>
+    @std.Json(omit_empty: true) before: Vec<tallyho.PassageChunk>
+    @std.Json(omit_empty: true) after: Vec<tallyho.PassageChunk>
+}
+
+@derive(std.Json)
+priv struct Results { hits: Vec<Match> = [] }
+
+// Cosines share a space. BM25 depends on each corpus's statistics, so
+// interleave lexical ranks. For hybrid use Tallyho's local RRF scores.
+priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool) -> Results
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
+    if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
+    let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore }
+    if !semantic { request.lexical = tallyho.parse(query)? }
+    let results = Results {}
+    for item in lib.sources {
+        let state = bound_state(item)?
+        if port != 0 && state.encoder != SPACE { fail tallyho.Error.Invalid }
+        if state.generation == 0 && state.sources.is_empty() { continue }
+        if port != 0 && request.embedding.is_none() {
+            request.embedding = .Some(query_embedding(port, query)?)
+        }
+        let page = lookup(item.cache, state, request)?
+        for i in 0..page.hits.len() {
+            let hit = page.hits[i]
+            let score = if port == 0 { 1.0 / (61 + i).to_f64() } else { hit.score }
+            results.hits.push(Match {
+                library: item.name.clone(), source: hit.source.clone(), score, local_score: hit.score,
+                passage: hit.passage.clone(), before: hit.before.clone(), after: hit.after.clone(),
+                second_match: hit.second_match.clone()
+            })
+        }
+    }
+    results.hits.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater }
+        else if a.local_score > b.local_score { .Less } else if a.local_score < b.local_score { .Greater }
+        else if a.library != b.library { a.library.cmp(b.library) } else { a.source.cmp(b.source) }
+    }
+    let out = Results {}
+    for hit in move results.hits {
+        if out.hits.len() == 5 { break }
+        out.hits.push(move hit)
+    }
+    move out
+}
+
+// A failed collection must not starve the others. Record only its label.
+priv fn refresh_one(item: Collection, full: bool, port: u64) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
+    let report = sync(item.cache, item.adapter, item.source, full, port) catch {
+        _ => {
+            std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}")
+            return false
+        }
+    }
+    let line = std.json.encode(report)
+    std.sys.Stdio.write_out("{\"library\":\"${item.name}\",\"report\":$line}\n") catch { _ => fail tallyho.Error.Io }
+    true
+}
+
+priv fn refresh(lib: Library, full: bool, port: u64) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
+    let ok = true
+    for item in lib.sources {
+        if !refresh_one(item, full, port)? { ok = false }
+    }
+    ok
+}
+
+priv fn watch(lib: Library, seconds: u64, port: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } fails { tallyho.Error } {
+    if seconds < 5 || seconds > 86400 { fail .Invalid }
+    let last = Vec.filled<u64>(lib.sources.len(), std.sys.Clock.now())
+    while true {
+        for i in 0..lib.sources.len() {
+            let full = std.sys.Clock.now() - last[i] >= 86_400_000_000_000
+            let ok = refresh_one(lib.sources[i], full, port)?
+            if full && ok {
+                last.set(i, std.sys.Clock.now()) catch { _ => fail tallyho.Error.Invalid }
+            }
+        }
+        std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+    }
+}

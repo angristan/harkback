@@ -1,9 +1,13 @@
 # Harkback
 
-Harkback is a local search CLI for OpenCode conversations and Obsidian notes.
-This prototype uses Tallyho to index synthetic data from both sources.
-Blood embeds the Lua interpreter and SQLite reader. The executable loads the
-requested adapter from disk at sync time. Search reads the local cache.
+Harkback searches OpenCode conversations and Obsidian notes locally. It
+also reads selected archives from Hermes, OpenClaw, Codex and Vibe. The
+originals stay in place. Harkback writes a separate Tallyho search cache
+for each collection. It never writes generated memories to your vault.
+
+Start with a [library](#search-a-library) for cross-source search. Use
+[one cache](#search-one-cache) to try an adapter in isolation. The optional
+[OpenCode V2 plugin](plugin/README.md) exposes three manual retrieval tools.
 
 ## Build and test
 
@@ -22,6 +26,77 @@ nix-build checks.nix --no-out-link --arg tallyhoSrc "$HOME/src/tallyho"
 `bsqlite` to create disposable OpenCode databases and keep a writer open
 while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
+
+## Search a library
+
+Create a private `library.json` with absolute paths on the machine that
+runs Harkback. Use a regular file, a separate cache per collection, and
+existing parent directories. Keep caches outside all sources. Each of the
+1–32 entries needs a unique name of 1–64 ASCII letters, digits, `_` or `-`.
+
+```json
+{
+  "sources": [
+    {
+      "name": "chat",
+      "source": "/home/me/export/opencode.db",
+      "adapter": "/home/me/src/harkback/adapters/opencode.lua",
+      "cache": "/home/me/.cache/harkback-chat"
+    },
+    {
+      "name": "notes",
+      "source": "/home/me/vault",
+      "adapter": "/home/me/src/harkback/adapters/obsidian.lua",
+      "cache": "/home/me/.cache/harkback-notes"
+    }
+  ]
+}
+```
+
+```sh
+umask 077
+h="$out/bin/harkback"
+"$h" sync-all library.json
+"$h" find library.json tramway
+"$h" explore-all library.json tramway
+"$h" read library.json notes Paris/Plan.md --message body
+```
+
+* `find` returns up to five hits across the library. It interleaves lexical
+  ranks, using the local score to break ties. Scores depend on each
+  collection's term statistics. For vector caches, pass `--semantic PORT`
+  or `--hybrid PORT` to compare cosines or local fusion scores. Both modes
+  encode the query once. See [embedding setup](#local-semantic-and-hybrid-search).
+* `explore-all` adds neighboring passages and an optional second match.
+  Look for corrections and alternative explanations before citing a result.
+* `read` takes a hit's `library` and `source`. It checks the adapter and
+  recorded revision, then reconstructs messages from the original source.
+  To select one message, add `--message` with a `passage.parts` entry's
+  `message_id`. A page contains up to 16 fragments and 8,192 text bytes.
+  If `next` is present, repeat the same command with `--cursor NEXT`.
+  Restart after an index change. Revision checks rely on the same metadata
+  as incremental sync; run a full scan for edits that preserve it.
+
+### Background indexing
+
+```sh
+"$h" watch library.json 300
+```
+
+`watch` runs in the foreground for a supervisor or terminal. It syncs on
+startup, waits 5–86,400 seconds between passes and forces a rescan of each
+collection after 24 hours of uptime. It loads the library once and reloads
+the scripts on each pass. Restart after changing `library.json`. A failed
+sync reports the collection name on stderr and retries on the next pass.
+Healthy collections keep updating. A unified lookup fails if any cache is
+unavailable or bound to a different source or adapter.
+
+Use `sync-all` for one incremental pass or `rescan-all` for a full pass.
+Both print one JSON report per success and exit nonzero if any sync failed.
+Use `--embed PORT` on all three commands for a library of vector caches.
+These commands leave service installation and scheduling to the caller.
+
+## Search one cache
 
 ```text
 harkback sync    ROOT ADAPTER.lua SOURCE [--embed PORT]
@@ -96,6 +171,33 @@ Retry when the vault is quiet. These checks assume a trusted local directory;
 they cannot provide an atomic filesystem snapshot or protect against
 deliberate path swaps. Traversal is limited to 64 levels and 100,000 entries.
 The Lua VM or Tallyho batch size can impose lower limits.
+
+### Historical adapters
+
+* [Hermes and OpenClaw](adapters/history.md) read selected SQLite events.
+  Hermes supports opt-in compacted originals. OpenClaw accepts compressed
+  events and splits large sessions into fixed sequence ranges.
+* [Codex and Vibe](adapters/rollouts.md) read file exports. Check the
+  supported layouts before indexing. In particular, Vibe needs a
+  self-contained projection with at most one matching journal.
+
+To add a harness, point `adapter` at a trusted Lua file. Blood loads the
+script at runtime. Changing it triggers re-extraction on the next sync.
+`nix-build integrations.nix --no-out-link` packages the adapters and plugin
+under `share/harkback` independently of the executable.
+
+For SQLite, `json_column = "event"` decodes exactly one of `event` (JSON
+text) and `event_zstd` (Zstandard bytes) per row into `row.event`. For
+files, `{input = "files", format = "jsonl"}` supplies `file.data` for
+`.json` or `file.rows` for JSON Lines, including `.zst` variants. Discovery
+can add `companion` with another listed file's ID. Its metadata contributes
+to the revision and its decoded contents arrive as `file.companion`.
+
+JSON decoding allows 16 MiB and 262,144 values per file or per SQLite
+source, with depth limited to 64. Null becomes Lua `false` to preserve
+array positions. An empty object carries a boolean key `[false] = true`
+to distinguish it from an empty array. Duplicate JSON keys are rejected.
+The Nix build supplies the absolute path to the Zstandard decoder.
 
 ### Local semantic and hybrid search
 
@@ -187,11 +289,12 @@ requires a fresh cache directory.
 
 ## Boundaries
 
-* Synthetic data only. The OpenCode reader expects `session_part` and skips child
+* The OpenCode reader expects `session_part` and skips child
   sessions, synthetic messages, tools and reasoning. It does not enforce
   project or domain policies within a database.
 * The cache contains plaintext passages. Deletion removes search hits;
   old index generations can retain text.
 * Inventory and changed sources must fit in memory and one Tallyho batch.
   The Lua VM has its default per-call limits. SQL runs outside that budget.
-* No live indexing, Obsidian writes, automatic recall or harness integration.
+* The plugin gives its agent access to the entire library. Results can
+  reach the model provider. Automatic context injection is disabled.

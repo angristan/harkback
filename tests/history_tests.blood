@@ -1,0 +1,137 @@
+namespace integration
+
+test "Hermes follows visible revisions and can recover compacted originals once" {
+    provide { std.sys.Host } {
+        let f = fixture("hermes", "hermes", "state.db")?
+        let db = bsqlite.Database.open_rw(f.source)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            CREATE TABLE sessions(id TEXT PRIMARY KEY, hidden INT, transcript_revision INT, rewind_count INT);
+            CREATE TABLE messages(
+                id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL,
+                _compressed_summary INT, active INT, compacted INT, message_uid TEXT);
+            INSERT INTO sessions VALUES ('a',0,1,0), ('b',1,1,0);
+            INSERT INTO messages VALUES
+              (1,'a','user','Hinterland',1,0,0,1,'original'),
+              (2,'a','user','duplicatepayload',1,0,0,1,'original'),
+              (3,'a','user','stalepayload',2,0,0,1,'carried'),
+              (4,'a','user','revivedpayload',3,0,0,1,'rewound'),
+              (5,'a','user','summarypayload',4,1,0,1,'summary'),
+              (6,'a','tool','toolpayload',5,0,1,0,NULL),
+              (7,'b','user','hiddenpayload',6,0,1,0,NULL),
+              (8,'a','user','<ThInK>secretpayload</think>Harbour?',7,0,1,0,'carried'),
+              (9,'a','assistant',NULL,8,0,1,0,NULL),
+              (10,'a','assistant',char(0) || 'json:[{"type":"thinking","text":"privatepayload"},{"type":"text","text":"Marina.<think>trailingpayload"}]',9,0,1,0,NULL),
+              (11,'a','user','rewoundpayload',3,0,0,0,'rewound'),
+              (12,'a','user','summarypayload',10,1,1,0,'live-summary');
+        """)?
+        assert sync(f)?.discovered == 1
+        assert sync(f)?.extracted == 0
+        assert hits(f, "hinterland")?.is_empty()
+        let found = hits(f, "marina")?
+        assert found.len() == 1 && found[0].source == "a"
+        let passage = found[0].passage
+        assert passage.text == "Harbour?\nMarina."
+        assert passage.parts[0].message_id == "8"
+        assert passage.parts[1].message_id == "10"
+        write(f.adapter, std.text.replace(read(f.adapter)?, "include_compacted = false", "include_compacted = true"))?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "hinterland")?[0].passage.parts[0].message_id == "1"
+        for word in ["duplicatepayload", "stalepayload", "rewoundpayload", "revivedpayload", "summarypayload", "toolpayload",
+                     "hiddenpayload", "secretpayload", "privatepayload", "trailingpayload"] {
+            assert hits(f, word)?.is_empty()
+        }
+        let _ = db.exec("""
+            UPDATE messages SET content='Estuary?' WHERE id=8;
+            UPDATE sessions SET transcript_revision=2 WHERE id='a';
+        """)?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "harbour")?.is_empty()
+        assert hits(f, "estuary")?.len() == 1
+        let _ = db.exec("UPDATE messages SET compacted=0 WHERE id IN (1,2)")?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "hinterland")?.is_empty()
+        let _ = db.exec("UPDATE sessions SET hidden=1 WHERE id='a'")?
+        assert sync(f)?.removed == 1
+        assert hits(f, "marina")?.is_empty()
+    }
+}
+
+test "OpenClaw restores text from plain and packed events in sequence order" {
+    provide { std.sys.Host } {
+        let f = fixture("openclaw", "openclaw", "agent.sqlite")?
+        let db = bsqlite.Database.open_rw(f.source)?
+        defer bsqlite.Database.close(move db)
+        // zstd of an assistant event with thinking "hiddenpacked" and text parts "Café", "Tramway.".
+        let packed = "28b52ffd24974d030022c6151da0371dff5955fdbed008910808092527d4acbc01dbd0d8252461a8ea436b0d968be60cc9310144827080b39c1041b728a69487cd3fe07d6c68229ac797e65602f315af0af2f1f5beb97b36634161accc68dc2e265601050042594d4a035890a6f65d58aa0cdb5c0ad1"
+        let _ = db.exec("""
+            CREATE TABLE session_windows(session_id TEXT PRIMARY KEY);
+            CREATE TABLE transcript_events(
+                session_id TEXT, seq INT, message_role TEXT, event_json TEXT, event_zstd BLOB, created_at INT);
+            INSERT INTO session_windows VALUES ('a');
+            INSERT INTO transcript_events VALUES
+              ('a',10,'assistant',NULL,X'$packed',1),
+              ('a',2,'user','{"message":{"role":"user","content":"<think>secretpayload</think>Itinerary?"}}',NULL,2),
+              ('a',7,'tool','invalid',NULL,3),
+              ('orphan',1,'user','invalid',NULL,4);
+        """)?
+        assert sync(f)?.discovered == 1
+        assert sync(f)?.extracted == 0
+        let found = hits(f, "tramway")?
+        assert found.len() == 1 && found[0].source == "0:a"
+        let passage = found[0].passage
+        assert passage.text == "Itinerary?\nCafé\nTramway."
+        assert passage.parts[0].message_id == "2" && passage.parts[0].role == "user"
+        assert passage.parts[1].message_id == "10" && passage.parts[1].role == "assistant"
+        assert hits(f, "hiddenpacked")?.is_empty()
+        let previous = read(f.state)?
+        for change in [
+            "event_zstd=X'0102'",
+            "event_zstd=NULL",
+            "event_zstd=X'$packed',event_json='{}'",
+            "event_zstd=NULL,event_json='invalid'",
+            "event_zstd=NULL,event_json='{\"message\":{\"role\":\"user\",\"content\":\"wrong\"}}'",
+            "event_zstd=NULL,event_json='{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\"}]}}'"
+        ] {
+            let _ = db.exec("UPDATE transcript_events SET $change, created_at=5 WHERE seq=10")?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+        assert hits(f, "tramway")?.len() == 1
+        let _ = db.exec("DELETE FROM transcript_events WHERE seq=10")?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "tramway")?.is_empty()
+        assert hits(f, "itinerary")?.len() == 1
+        let _ = db.exec("DELETE FROM session_windows")?
+        assert sync(f)?.removed == 1
+        assert hits(f, "itinerary")?.is_empty()
+    }
+}
+
+test "long OpenClaw sessions have stable sequence ranges and exact citations" {
+    provide { std.sys.Host } {
+        let f = fixture("claw-ranges", "openclaw", "agent.sqlite")?
+        let db = bsqlite.Database.open_rw(f.source)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            CREATE TABLE session_windows(session_id TEXT PRIMARY KEY);
+            CREATE TABLE transcript_events(
+                session_id TEXT, seq INT, message_role TEXT, event_json TEXT, event_zstd BLOB, created_at INT,
+                PRIMARY KEY(session_id,seq));
+            INSERT INTO session_windows VALUES ('a:b');
+            INSERT INTO transcript_events VALUES
+              ('a:b',255,'user','{"message":{"role":"user","content":"Harbour"}}',NULL,2),
+              ('a:b',256,'user','{"message":{"role":"user","content":"Mountain"}}',NULL,3);
+        """)?
+        assert sync(f)?.discovered == 2
+        let first = hits(f, "harbour")?
+        assert first.len() == 1 && first[0].source == "0:a:b"
+        let second = hits(f, "mountain")?
+        assert second.len() == 1 && second[0].source == "1:a:b"
+        assert second[0].passage.parts[0].message_id == "256"
+        let _ = db.exec("DELETE FROM transcript_events WHERE seq=256")?
+        let report = sync(f)?
+        assert report.removed == 1 && report.extracted == 0
+        assert hits(f, "mountain")?.is_empty()
+    }
+}

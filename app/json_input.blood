@@ -1,0 +1,145 @@
+namespace harkback
+
+priv const JSON_BYTES: u64 = 16_777_216
+priv const ZSTD_TIMEOUT_NS: u64 = 5_000_000_000
+
+// Share the limits across all lines or SQL events in one source.
+@derive(Copy)
+priv struct JsonBudget {
+    bytes: u64 = JSON_BYTES
+    nodes: u64 = 262_144
+}
+
+priv fn append_json(mut entries: Vec<lua.Entry>, move value: lua.Value) {
+    let key = lua.Value.from_i64(entries.len().to_i64() + 1)
+    entries.push(lua.Entry { key: move key, value: move value })
+}
+
+priv fn json_value(node: std.json.DocNode, mut budget: JsonBudget) -> lua.Value fails { tallyho.Error } {
+    if budget.nodes == 0 { fail .Limit }
+    budget.nodes -= 1
+    // JSON null maps to false, indistinguishable from JSON false. Lua nil
+    // would delete object members and punch holes in arrays and JSONL rows.
+    if node.is_null() { return .Bool(false) }
+    if node.as_bool() is .Some(b) { return .Bool(b) }
+    if node.as_str() is .Some(s) { return lua.Value.from_str(s) }
+    if node.is_number() {
+        let .Some(n) = node.as_f64() else { fail .Invalid }
+        return .Num(n)
+    }
+    if node.len() > budget.nodes { fail .Limit }
+    let entries: Vec<lua.Entry> = []
+    if node.is_array() {
+        let elems = node.elems()
+        while elems.next(node) is .Some(elem) {
+            append_json(mut entries, json_value(elem, mut budget)?)
+        }
+    } else {
+        // Empty objects need a non-array key to distinguish them from [].
+        // Boolean keys cannot collide with JSON object member names.
+        if node.len() == 0 { entries.push(lua.Entry { key: .Bool(false), value: .Bool(true) }) }
+        let seen = Set.new<str>()
+        let fields = node.fields()
+        while fields.next(node) is .Some(member) {
+            let name = member.key_str()
+            if !seen.insert_str_view(name) { fail .Invalid }
+            entries.push(lua.Entry {
+                key: lua.Value.from_str(name), value: json_value(member.value, mut budget)?
+            })
+        }
+    }
+    .Table(move entries)
+}
+
+priv fn parse_json(bytes: [u8], mut budget: JsonBudget) -> lua.Value fails { tallyho.Error } {
+    if bytes.len() > budget.bytes { fail .Limit }
+    budget.bytes -= bytes.len()
+    let options = std.json.ParseOptions { max_depth: 64, surrogates: .Reject }
+    let doc = std.json.Doc.parse_bytes_with(bytes, options) catch { _ => fail tallyho.Error.Invalid }
+    json_value(doc.root(), mut budget)?
+}
+
+// A full stdin pipe can mean zstd is waiting for us to drain stdout.
+// Avoid write_all's internal capture so the byte limit applies during input too.
+priv fn zstd_io(mut child: std.sys.IoChild, bytes: [u8], limit: u64)
+    -> std.bytes.Bytes needs { std.sys.Process } fails { tallyho.Error } {
+    let output = std.bytes.Bytes.new()
+    // Both the short read timeout and the process deadline yield TimedOut.
+    // Bound retries even when the expired deadline returns immediately.
+    let slice_ns: u64 = 1_000_000
+    let waits: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        match (try child.write_some(bytes[at..bytes.len()])) {
+            .Ok(written) => {
+                at += written
+                continue
+            },
+            .Err(e) => if !(e.kind is .WouldBlock) { fail .Invalid }
+        }
+        match (try child.read_stdout_within(mut output, slice_ns)) {
+            .Ok(0) => fail .Invalid,
+            .Ok(_) => if output.len() > limit { fail .Limit },
+            .Err(e) => {
+                if !(e.kind is .TimedOut) { fail .Invalid }
+                waits += 1
+                if waits >= ZSTD_TIMEOUT_NS / slice_ns { fail .Limit }
+            }
+        }
+    }
+    child.close_stdin()
+    loop {
+        let read = child.read_stdout_some(mut output) catch { _ => fail tallyho.Error.Invalid }
+        if read == 0 { break }
+        if output.len() > limit { fail .Limit }
+    }
+    move output
+}
+
+priv fn decompress_json(bytes: [u8], limit: u64)
+    -> std.bytes.Bytes needs { std.sys.Process } fails { tallyho.Error } {
+    if bytes.len() > JSON_BYTES { fail .Limit }
+    let cmd = std.sys.command("@zstd@")
+    cmd.args = ["-dcq", "-M16MB"]
+    cmd.env = .Some([])
+    std.sys.timeout(mut cmd, ZSTD_TIMEOUT_NS)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail tallyho.Error.Io }
+    let output = zstd_io(mut child, bytes, limit) catch {
+        err => {
+            child.abort()
+            fail err
+        }
+    }
+    let status = child.close_exit() catch { _ => fail tallyho.Error.Io }
+    if !(status is .Code(0)) { fail .Invalid }
+    move output
+}
+
+priv fn json_contents(id: str, bytes: [u8], single: bool) -> lua.Value fails { tallyho.Error } {
+    if bytes.len() > JSON_BYTES { fail .Limit }
+    let budget = JsonBudget {}
+    let fields: Vec<lua.Entry> = [property("id", id)]
+    if single {
+        fields.push(lua.Entry { key: lua.Value.from_str("data"), value: parse_json(bytes, mut budget)? })
+    } else {
+        let rows: Vec<lua.Entry> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+            append_json(mut rows, parse_json(bytes[at..end], mut budget)?)
+            at = end + 1
+        }
+        fields.push(lua.Entry { key: lua.Value.from_str("rows"), value: .Table(move rows) })
+    }
+    .Table(move fields)
+}
+
+priv fn json_file(id: str, bytes: [u8]) -> lua.Value needs { std.sys.Process } fails { tallyho.Error } {
+    if id.ends_with(".zst") {
+        let decoded = decompress_json(bytes, JSON_BYTES)?
+        return json_contents(id, decoded.view_of(), id.ends_with(".json.zst"))?
+    }
+    json_contents(id, bytes, id.ends_with(".json"))?
+}

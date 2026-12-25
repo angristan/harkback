@@ -1,0 +1,255 @@
+namespace integration
+
+priv fn rollouts(name: str, adapter: str) -> Fixture
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let f = fixture(name, adapter, "sessions")?
+    std.sys.Fs.create_dir(f.source)?
+    move f
+}
+
+test "Codex indexes visible events once and rolls back attachment turns" {
+    provide { std.sys.Host } {
+        let f = rollouts("codex-events", "codex")?
+        let name = "2026/rollout-synthetic.jsonl"
+        std.sys.Fs.create_dir("${f.source}/2026")?
+        write("${f.source}/history.jsonl", "unrelated")?
+        write("${f.source}/$name", """
+            {"type":"session_meta","payload":{"id":"root","source":"cli"}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hiddenpayload"}]}}
+            {"type":"event_msg","payload":{"type":"user_message","message":"hiddenpayload ## My request for Codex: Où ?"}}
+            {"type":"event_msg","payload":{"type":"agent_reasoning","text":"hiddenpayload"}}
+            {"type":"response_item","payload":{"type":"function_call_output","output":"hiddenpayload"}}
+            {"type":"event_msg","payload":{"type":"agent_message","message":"Montmartre."}}
+            {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Montmartre."}]}}
+            {"type":"event_msg","payload":{"type":"user_message","message":"obsoletepayload"}}
+            {"type":"event_msg","payload":{"type":"user_message","message":"","images":["hiddenpayload"]}}
+            {"type":"event_msg","payload":{"type":"agent_message","message":"obsoletepayload"}}
+            {"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":2}}
+        """)?
+        write("${f.source}/rollout-child.jsonl", """
+            {"type":"session_meta","payload":{"id":"child","source":{"subagent":"review"}}}
+            {"type":"event_msg","payload":{"type":"user_message","message":"hiddenpayload"}}
+        """)?
+        assert sync(f)?.discovered == 2
+        let hit = hits(f, "Montmartre")?[0]
+        assert hit.source == name
+        assert hit.passage.text == "Où ?\nMontmartre."
+        assert hit.passage.parts[0].role == "user" && hit.passage.parts[0].message_id == "record:3"
+        assert hit.passage.parts[1].role == "assistant" && hit.passage.parts[1].message_id == "record:6"
+        assert hits(f, "hiddenpayload")?.is_empty()
+        assert hits(f, "obsoletepayload")?.is_empty()
+        assert sync(f)?.extracted == 0
+    }
+}
+
+test "Codex completed items and damaged rollouts" {
+    provide { std.sys.Host } {
+        let f = rollouts("codex-items", "codex")?
+        let path = "${f.source}/rollout-items.jsonl"
+        let good = """
+            {"type":"session_meta","payload":{"id":"items"}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"Route?"}]}}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a","content":[{"type":"Text","text":"Take"},{"type":"Text","text":"Tramway."}]}}}
+        """
+        write(path, good)?
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let passage = hits(f, "tramway")?[0].passage
+        assert passage.text == "Route?\nTake\nTramway."
+        assert passage.parts[1].message_id == "item:a"
+        for bad in [
+            "", "{", "$good{",
+            std.text.replace(good, "\"Tramway.\"", "null"),
+            std.text.replace(good, "\"Tramway.\"", "\"first\",\"text\":\"second\""),
+            std.text.replace(good, "\"item_completed\"", "\"thread_rolled_back\",\"num_turns\":-1"),
+        ] {
+            write(path, bad)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+        assert hits(f, "tramway")?.len() == 1
+    }
+}
+
+test "Codex plain rollouts supersede compressed siblings and reject broken frames" {
+    provide { std.sys.Host } {
+        let f = rollouts("codex-compression", "codex")?
+        let path = "${f.source}/rollout-tree.jsonl"
+        // zstd frame: session_meta id "z", then a user_message "Evergreen".
+        std.sys.Fs.write("$path.zst", [
+            40,181,47,253,4,88,149,2,0,66,133,16,20,160,21,234,
+            128,239,248,137,32,73,183,57,21,255,61,72,67,129,26,28,
+            30,97,215,232,95,101,189,1,140,22,126,73,213,159,177,174,
+            130,162,103,48,244,246,176,235,129,209,196,248,161,73,166,128,
+            75,101,225,100,63,3,37,163,122,53,250,202,49,191,4,0,
+            45,82,78,200,86,83,82,22,106,74,15,58,242,81,254
+        ])?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "evergreen")?[0].source == "rollout-tree.jsonl.zst"
+        write(path, """
+            {"type":"session_meta","payload":{"id":"z"}}
+            {"type":"event_msg","payload":{"type":"user_message","message":"Sycamore"}}
+        """)?
+        assert sync(f)?.discovered == 1
+        assert hits(f, "evergreen")?.is_empty()
+        assert hits(f, "sycamore")?[0].source == "rollout-tree.jsonl"
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.write("$path.zst", [40, 181, 47, 253, 4, 88])?
+        reject_sync(f)?
+        assert hits(f, "sycamore")?.len() == 1
+    }
+}
+
+priv fn vibe(name: str) -> Fixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let f = rollouts(name, "vibe")?
+    let generation = "${f.source}/a/generations/0000000000000009"
+    std.sys.Fs.make_dir_all(generation)?
+    std.sys.Fs.create_dir("${f.source}/a/journal")?
+    write("$generation/checkpoint.json", "unrelated")?
+    write("$generation/projection-state.json", """
+        {"projection_state_version":1,"session_id":"a","snapshot_sequence":7,"watermark":3,
+         "snapshot":{"session":{"id":"a"},"history":{"entries":[
+            {"id":"u","type":"message","role":"user","content":[{"type":"text","text":"Where?"},{"type":"text","text":"hiddenpayload","_meta":{"vibe.hookContext":true}}]},
+            {"id":"ctx","type":"message","role":"context","content":[{"type":"text","text":"hiddenpayload"}]},
+            {"id":"tool","type":"tool_call","text":"hiddenpayload"},
+            {"id":"thought","type":"reasoning","text":"hiddenpayload"},
+            {"id":"a1","type":"message","role":"assistant","content":[{"type":"text","text":"Riverside"}]}
+         ]}}}
+    """)?
+    move f
+}
+
+// Only the links between hashes survive JSON decoding. Use stand-ins for
+// two consecutive records and collapse the payload to a single JSONL line.
+priv fn vibe_record(sequence: u64, kind: str, payload: str) -> str {
+    let link = std.text.repeat("a", 64)
+    let previous = if sequence == 8 { "null" } else { "\"$link\"" }
+    let record = "{\"recovery_journal_record_version\":1,\"sequence\":$sequence,"
+    record.push("\"previous_record_sha256\":$previous,\"record_sha256\":\"$link\",")
+    record.push("\"type\":\"$kind\",\"payload\":")
+    record.push(std.text.replace(payload, "\n", ""))
+    record.push("}\n")
+    move record
+}
+
+test "Vibe replays the companion journal and preserves entry citations" {
+    provide { std.sys.Host } {
+        let f = vibe("vibe-journal")?
+        let journal = "${f.source}/a/journal/0000000000000008.jsonl"
+        assert sync(f)?.discovered == 1
+        assert hits(f, "riverside")?[0].passage.text == "Where?\nRiverside"
+        let delta = vibe_record(8, "core_input", "{\"text\":\"hiddenpayload\"}")
+        delta.push(vibe_record(9, "projection_delta", """
+            {"watermark":4,"delta":[
+                {"op":"remove_entry","id":"tool"},
+                {"op":"replace_entry","id":"a1","entry":{"id":"a1","type":"message","role":"assistant",
+                  "content":[{"type":"text","text":"Café"},{"type":"image","text":"hiddenpayload"},{"type":"text","text":"Montmartre"}]}},
+                {"op":"append_entry","entry":{"id":"draft","type":"message","role":"assistant",
+                  "generationStatus":"in_progress","content":[{"type":"text","text":"hiddenpayload"}]}},
+                {"op":"set_envelope","state":{"history":{"entries":[]}}}
+            ]}
+        """))
+        write(journal, delta)?
+        assert sync(f)?.extracted == 1
+        assert sync(f)?.extracted == 0
+        assert hits(f, "riverside")?.is_empty()
+        assert hits(f, "hiddenpayload")?.is_empty()
+        let hit = hits(f, "montmartre")?[0]
+        assert hit.source == "a/generations/0000000000000009/projection-state.json"
+        assert hit.passage.text == "Where?\nCafé\nMontmartre"
+        assert hit.passage.parts[0].message_id == "u"
+        assert hit.passage.parts[1].message_id == "a1"
+        assert hit.passage.parts[1].end == "Café\nMontmartre".len()
+        write(journal, std.text.replace(delta, "Montmartre", "Belleville"))?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "belleville")?[0].passage.parts[1].message_id == "a1"
+        std.sys.Fs.remove(journal)?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "belleville")?.is_empty()
+        assert hits(f, "riverside")?.len() == 1
+    }
+}
+
+test "Vibe full projections and reset deltas supersede earlier history" {
+    provide { std.sys.Host } {
+        let f = vibe("vibe-reset")?
+        let journal = "${f.source}/a/journal/0000000000000008.jsonl"
+        let log = vibe_record(8, "projection_advanced", """
+            {"watermark":4,"snapshot":{"history":{"entries":[
+                {"id":"u2","type":"message","role":"user","content":[{"type":"text","text":"Sunrise"}]}
+            ]}}}
+        """)
+        write(journal, log)?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "sunrise")?[0].passage.text == "Sunrise"
+        assert hits(f, "riverside")?.is_empty()
+        log.push(vibe_record(9, "projection_delta", """
+            {"watermark":5,"delta":[
+                {"op":"set_history_entries","entries":[]},
+                {"op":"append_entry","entry":{"id":"u3","type":"message","role":"user","content":[{"type":"text","text":"Sunset"}]}}
+            ]}
+        """))
+        write(journal, log)?
+        assert sync(f)?.extracted == 1
+        assert hits(f, "sunset")?[0].passage.text == "Sunset"
+        assert hits(f, "riverside")?.is_empty()
+        assert hits(f, "sunrise")?.is_empty()
+    }
+}
+
+test "Vibe malformed or ambiguous recovery data preserves the last index" {
+    provide { std.sys.Host } {
+        let f = vibe("vibe-errors")?
+        let journal = "${f.source}/a/journal/0000000000000008.jsonl"
+        write(journal, "")?
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let delta = vibe_record(8, "projection_delta", """
+            {"watermark":4,"delta":[{"op":"remove_entry","id":"a1"}]}
+        """)
+        for bad in [
+            "{", std.text.replace(delta, "a1", "unknown"),
+            std.text.replace(delta, "null", "\"brokenlink\""),
+            std.text.replace(delta, "remove_entry", "future_operation"),
+            std.text.replace(delta, "\"sequence\":8", "\"sequence\":9"),
+            std.text.replace(delta, "\"watermark\":4", "\"watermark\":2"),
+        ] {
+            write(journal, bad)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+        write(journal, delta)?
+        write("${f.source}/a/journal/0000000000000010.jsonl", "")?
+        reject_sync(f)?
+        assert hits(f, "riverside")?.len() == 1
+    }
+}
+
+test "an ambiguous Codex turn cannot survive rollback under another representation" {
+    provide { std.sys.Host } {
+        let f = rollouts("mixed-codex", "codex")?
+        write("${f.source}/rollout-mixed.jsonl", """
+            {"type":"session_meta","payload":{"id":"root"}}
+            {"type":"event_msg","payload":{"type":"user_message","message":"old"}}
+            {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"old"}]}}}
+            {"type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}
+        """)?
+        reject_sync(f)?
+    }
+}
+
+test "a journal cannot replace a top-level session with a child or clear history using an object" {
+    provide { std.sys.Host } {
+        let f = vibe("journal-envelope")?
+        let journal = "${f.source}/a/journal/0000000000000008.jsonl"
+        let _ = sync(f)?
+        for payload in [
+            "{\"watermark\":4,\"snapshot\":{\"session\":{\"id\":\"a\",\"parentSessionId\":\"b\"},\"history\":{\"entries\":[]}}}",
+            "{\"watermark\":4,\"snapshot\":{\"history\":{\"entries\":{}}}}"
+        ] {
+            write(journal, vibe_record(8, "projection_advanced", payload))?
+            reject_sync(f)?
+            assert hits(f, "riverside")?.len() == 1
+        }
+    }
+}

@@ -6,7 +6,7 @@ priv fn digest(text: [u8]) -> str {
 }
 
 @derive(std.Json)
-priv struct Mark { id: str, revision: str }
+priv struct Mark { id: str, revision: str, companion: str = "" }
 
 @derive(std.Json)
 priv struct State {
@@ -97,7 +97,7 @@ priv fn include_source(mut batch: tallyho.PassageBatch, move source: tallyho.Pas
 }
 
 priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut next: State, mut report: Report)
-    -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
+    -> tallyho.PassageBatch needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let db = bsqlite.Database.open(path) catch { _ => fail tallyho.Error.Io }
     defer bsqlite.Database.close(move db)
     let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
@@ -112,7 +112,7 @@ priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut ne
 }
 
 priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
-    -> Report needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
+    -> Report needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
     let path = std.sys.Fs.resolve(source_path) catch { _ => fail tallyho.Error.Io }
     let info = std.sys.Fs.stat(path) catch { _ => fail tallyho.Error.Io }
     let directory = info.kind is .Dir
@@ -142,7 +142,7 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
         old.adapter = ""
     }
     let batch = if directory {
-        scan_files(path, mut vm, old, mut next, mut report)?
+        scan_files(path, mut vm, config, old, mut next, mut report)?
     } else {
         scan_db(path, mut vm, config, old, mut next, mut report)?
     }
@@ -197,14 +197,19 @@ priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery)
     if state.generation == 0 && state.sources.is_empty() {
         return tallyho.PassagePage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
+    if port != 0 { q.embedding = .Some(query_embedding(port, query)?) }
+    lookup(root, state, q)?
+}
+
+priv fn lookup(root: str, state: State, q: tallyho.PassageQuery) -> tallyho.PassagePage
+    needs { std.sys.Fs } fails { tallyho.Error } {
     let index = tallyho.open_index("$root/index")?
     defer tallyho.close(move index)
     if tallyho.stats(index).generation != state.generation { fail .Uncertain }
-    if port != 0 { q.embedding = .Some(query_embedding(port, query)?) }
     tallyho.search_passages(index, q)?
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client }
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, http.Client }
     fails { tallyho.Error, EncoderError } {
     let result = ""
     if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
@@ -219,10 +224,31 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client }
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
         result = recall(args[1], args[2], port)?
         if result.is_empty() { return }
+    } else if (args.len() == 3 || (args.len() == 5 && (args[3] == "--semantic" || args[3] == "--hybrid"))) &&
+              (args[0] == "find" || args[0] == "explore-all") {
+        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
+        let lib = library(args[1])?
+        result = std.json.encode(find_all(lib, args[2], port, port != 0 && args[3] == "--semantic", args[0] == "explore-all")?)
+    } else if (args.len() == 4 || args.len() == 6 || args.len() == 8) && args[0] == "read" {
+        result = std.json.encode(read_from(library(args[1])?, args)?)
+    } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--embed")) &&
+              (args[0] == "sync-all" || args[0] == "rescan-all") {
+        let port = if args.len() == 4 { port_number(args[3])? } else { 0 }
+        if !refresh(library(args[1])?, args[0] == "rescan-all", port)? { fail tallyho.Error.Uncertain }
+        return
+    } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--embed")) && args[0] == "watch" {
+        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
+        let seconds = std.text.parse_u64(args[2]) catch { _ => fail tallyho.Error.Invalid }
+        watch(library(args[1])?, seconds, port)?
+        return
     } else {
         std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic PORT | --hybrid PORT]")
         std.sys.Stdio.eprintln("       harkback recall ROOT QUERY [--semantic PORT]")
+        std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed PORT]")
+        std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed PORT]")
+        std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT]")
+        std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID] [--cursor NEXT]")
         fail tallyho.Error.Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }

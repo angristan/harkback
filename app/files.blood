@@ -50,33 +50,56 @@ priv fn discover_files(snapshot: Vec<FileStamp>, mut vm: lua.Vm, mut next: State
     for entry in selected {
         let id = field(entry.value, "id")?
         let .Some(i) = allowed.lookup(id) else { fail .Invalid }
-        let st = snapshot[i].info
-        let stamp = "${st.dev}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
-        next.sources.push(Mark { id: move id, revision: digest(stamp) })
+        let stamp = file_stamp(snapshot[i].info)
+        let companion = ""
+        if entry.value.get_view("companion").is_some() {
+            companion = field(entry.value, "companion")?
+            let .Some(j) = allowed.lookup(companion) else { fail .Invalid }
+            if i == j { fail .Invalid }
+            stamp.push(":${digest(companion)}:${file_stamp(snapshot[j].info)}")
+        }
+        next.sources.push(Mark { id: move id, revision: digest(stamp), companion: move companion })
     }
 }
 
-priv fn read_file(root: str, id: str, mut vm: lua.Vm) -> tallyho.PassageSource
-    needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn file_stamp(st: std.sys.Stat) -> str {
+    "${st.dev}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
+}
+
+priv fn file_input(root: str, id: str, json: bool) -> lua.Value
+    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let path = "$root/$id"
     let resolved = std.sys.Fs.resolve(path) catch { _ => fail tallyho.Error.Io }
     if resolved != path { fail .Io }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) catch { _ => fail tallyho.Error.Io }
+    if json { return json_file(id, bytes.view_of())? }
     let text = std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid }
-    let input = lua.Value.Table([property("id", id), property("text", text)])
-    let records = transform(mut vm, "read", move input)?
-    messages(id, records, true)?
+    .Table([property("id", id), property("text", text)])
 }
 
-priv fn scan_files(root: str, mut vm: lua.Vm, old: State, mut next: State, mut report: Report)
-    -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn read_file(root: str, mark: Mark, mut vm: lua.Vm, config: lua.Value) -> tallyho.PassageSource
+    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let json = config.get_view("format").is_some()
+    if json && field(config, "format")? != "jsonl" { fail .Invalid }
+    let .Table(fields) = file_input(root, mark.id, json)? else { fail .Invalid }
+    if !mark.companion.is_empty() {
+        fields.push(lua.Entry {
+            key: lua.Value.from_str("companion"), value: file_input(root, mark.companion, json)?
+        })
+    }
+    let records = transform(mut vm, "read", .Table(move fields))?
+    messages(mark.id, records, !json)?
+}
+
+priv fn scan_files(root: str, mut vm: lua.Vm, config: lua.Value, old: State, mut next: State, mut report: Report)
+    -> tallyho.PassageBatch needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let before: Vec<FileStamp> = []
     walk(root, "", 0, mut before)?
     discover_files(before, mut vm, mut next)?
     let batch = tallyho.PassageBatch { scope: "local" }
     let changed = changes(old, next, mut batch, mut report)?
     for i in changed {
-        let source = read_file(root, next.sources[i].id, mut vm)?
+        let source = read_file(root, next.sources[i], mut vm, config)?
         include_source(mut batch, move source)
     }
     // A directory has no SQLite-style snapshot. Reject a moving inventory

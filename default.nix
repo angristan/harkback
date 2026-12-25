@@ -23,10 +23,11 @@ pkgs.runCommand (if unitTests then "harkback-unit-tests" else "harkback-prototyp
   cp -r ${blood.source}/pkg/{bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
   cp -r ${tallyho} tallyho
   cp -r ${./app} app
+  chmod u+w app
+  substituteInPlace app/json_input.blood --replace-fail "@zstd@" "${pkgs.lib.getExe pkgs.zstd}"
   cp ${./workspace.blood} workspace.blood
   blood --version
 '' + (if unitTests then ''
-  chmod u+w app
   cp ${./tests/embedding.blood} app/embedding_tests.blood
   blood test --engine native --timeout 60 harkback
   touch "$out"

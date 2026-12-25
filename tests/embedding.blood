@@ -184,3 +184,30 @@ test "semantic recall keeps a citation and separates a miss from an encoder erro
         assert !recall("$root/cache", "AX714", 1234)?.is_empty()
     }
 }
+
+test "one query vector ranks sources across both caches even with identical IDs" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-library")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/file.lua", std.bytes.of_str(FILE_ADAPTER))?
+        let lib = Library { sources: [] }
+        for i in 0..2 {
+            let path = "$root/vault$i"
+            let cache = "$root/cache$i"
+            std.sys.Fs.create_dir(path)?
+            std.sys.Fs.write("$path/shared.md", std.bytes.of_str("topic $i"))?
+            reply([unit_row(0, i)])
+            let _ = sync(cache, "$root/file.lua", path, false, 1234)?
+            lib.sources.push(Collection { name: "c$i", source: move path, cache: move cache, adapter: "$root/file.lua" })
+        }
+        reply([unit_row(0, 1)])
+        http.ClientStubCtrl.clear_requests()
+        let found = find_all(lib, "search", 1234, true, false)?
+        assert http.ClientStubCtrl.request_count() == 1
+        assert found.hits.len() == 2 && found.hits[0].library == "c1"
+        assert found.hits[1].library == "c0" && found.hits[0].source == found.hits[1].source
+        assert find_all(lib, "topic", 1234, false, true)?.hits.len() == 2
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}

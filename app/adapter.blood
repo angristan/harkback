@@ -56,12 +56,58 @@ priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mu
     }
 }
 
+// A query may select either representation or both nullable columns. Each
+// row must supply exactly one value, always exposed under the unpacked name.
+priv fn json_rows(rows: bsqlite.RowSet, name: str) -> lua.Value needs { std.sys.Process } fails { tallyho.Error } {
+    let packed = "${name}_zstd"
+    let names = Set.new<str>()
+    for column in rows.columns {
+        if !names.insert_str_view(column.name) { fail .Invalid }
+    }
+    if !names.contains(name) && !names.contains(packed) { fail .Invalid }
+    let budget = JsonBudget {}
+    let records: Vec<lua.Entry> = []
+    for i in 0..rows.len() {
+        let fields: Vec<lua.Entry> = []
+        let found = false
+        for j in 0..rows.columns.len() {
+            let .Some(cell) = rows.cell(i, j) else { fail .Invalid }
+            if cell is .Null { continue }
+            let key = rows.columns[j].name
+            if key != name && key != packed {
+                let .Some(text) = cell.as_str() else { fail .Invalid }
+                fields.push(property(key, text))
+                continue
+            }
+            if found { fail .Invalid }
+            found = true
+            let value = if key == packed {
+                let .Some(blob) = cell.as_blob() else { fail .Invalid }
+                let decoded = decompress_json(blob, budget.bytes)?
+                parse_json(decoded.view_of(), mut budget)?
+            } else {
+                let .Text(bytes) = cell else { fail .Invalid }
+                parse_json(bytes.view_of(), mut budget)?
+            }
+            fields.push(lua.Entry { key: lua.Value.from_str(name), value: move value })
+        }
+        if !found { fail .Invalid }
+        append_json(mut records, .Table(move fields))
+    }
+    .Table(move records)
+}
+
 priv fn extract(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, id: str)
-    -> tallyho.PassageSource needs { std.sys.Fs } fails { tallyho.Error } {
+    -> tallyho.PassageSource needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let sql = field(config, "messages_sql")?
     let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
     let rows = db.query_params(sql, params.view_of()) catch { _ => fail tallyho.Error.Invalid }
-    let records = transform(mut vm, "read", table(rows)?)?
+    let input = if config.get_view("json_column").is_some() {
+        json_rows(rows, field(config, "json_column")?)?
+    } else {
+        table(rows)?
+    }
+    let records = transform(mut vm, "read", move input)?
     messages(id, records, false)?
 }
 

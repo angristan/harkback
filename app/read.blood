@@ -1,0 +1,113 @@
+namespace harkback
+
+priv fn member(marks: Vec<Mark>, id: str) -> Mark fails { tallyho.Error } {
+    let found: Option<Mark> = .None
+    for mark in marks {
+        if mark.id != id { continue }
+        if found.is_some() { fail .Invalid }
+        found = .Some(mark.clone())
+    }
+    let .Some(mark) = found else { fail .Missing }
+    move mark
+}
+
+// Only an indexed, still-current ID can be read. Resolve file paths from
+// fresh host discovery and bind SQL parameters within the same transaction.
+priv fn original_source(item: Collection, state: State, id: str) -> tallyho.PassageSource
+    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let prior = member(state.sources, id)?
+    let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
+    if digest(script) != state.adapter { fail .Uncertain }
+    let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
+    vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
+    let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
+    let now = State { adapter: state.adapter.clone(), database: state.database.clone() }
+    if state.directory {
+        let before: Vec<FileStamp> = []
+        walk(state.database, "", 0, mut before)?
+        discover_files(before, mut vm, mut now)?
+        let mark = member(now.sources, id)?
+        if mark.revision != prior.revision { fail .Uncertain }
+        let source = read_file(state.database, mark, mut vm, config)?
+        let after: Vec<FileStamp> = []
+        walk(state.database, "", 0, mut after)?
+        if before != after { fail .Uncertain }
+        return move source
+    }
+    let db = bsqlite.Database.open(state.database) catch { _ => fail tallyho.Error.Io }
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
+    discover(mut db, mut vm, config, mut now)?
+    if member(now.sources, id)?.revision != prior.revision { fail .Uncertain }
+    extract(mut db, mut vm, config, id)?
+}
+
+@derive(std.Json)
+priv struct Fragment { id: str, role: str, text: str, start: u64, end: u64 }
+
+@derive(std.Json)
+priv struct Reading {
+    library: str
+    source: str
+    messages: Vec<Fragment> = []
+    @std.Json(omit_empty: true) next: Option<str> = .None
+}
+
+priv fn reading(item: Collection, id: str, message: str, cursor: str) -> Reading
+    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let state = bound_state(item)?
+    // Bind the offset to this source, adapter, view and index snapshot.
+    let fields: Vec<str> = [item.name.clone(), state.database.clone(), state.adapter.clone(),
+                                     state.manifest.clone(), id.clone(), message.clone()]
+    let key = digest(std.json.encode(fields))
+    let offset: u64 = 0
+    if !cursor.is_empty() {
+        let pair = std.text.split_once(cursor, ":") catch { _ => fail tallyho.Error.Invalid }
+        if pair.before != key { fail .Uncertain }
+        offset = std.text.parse_u64(pair.after) catch { _ => fail tallyho.Error.Invalid }
+    }
+    let source = original_source(item, state, id)?
+    if source.messages.is_empty() { fail .Missing }
+    let chunks = tallyho.split_passages(source.messages,
+        tallyho.PassageOptions { max_bytes: 8192, max_messages: 1 })?
+    let out = Reading { library: item.name.clone(), source: id.clone() }
+    let bytes: u64 = 0
+    if offset >= chunks.len() { fail .Missing }
+    for i in offset..chunks.len() {
+        let chunk = chunks[i]
+        let part = chunk.parts[0]
+        if !message.is_empty() && part.message_id != message {
+            if out.messages.is_empty() { continue }
+            break
+        }
+        if out.messages.len() == 16 || bytes + chunk.text.len() > 8192 {
+            out.next = .Some("$key:$i")
+            break
+        }
+        bytes += chunk.text.len()
+        out.messages.push(Fragment {
+            id: part.message_id.clone(), role: part.role.clone(), text: chunk.text.clone(),
+            start: part.start, end: part.end
+        })
+    }
+    if out.messages.is_empty() { fail .Missing }
+    move out
+}
+
+priv fn read_from(lib: Library, args: Vec<str>) -> Reading
+    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let message = ""
+    let cursor = ""
+    let i: u64 = 4
+    while i < args.len() {
+        if args[i + 1].is_empty() { fail .Invalid }
+        if args[i] == "--message" && message.is_empty() { message = args[i + 1].clone() }
+        else if args[i] == "--cursor" && cursor.is_empty() { cursor = args[i + 1].clone() }
+        else { fail .Invalid }
+        i += 2
+    }
+    for item in lib.sources {
+        if item.name == args[2] { return reading(item, args[3], message, cursor)? }
+    }
+    fail .Missing
+}
