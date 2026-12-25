@@ -1,0 +1,88 @@
+namespace memory
+
+// The host enumerates files. Lua can select a subset but cannot supply new
+// paths or change how the host checks for modifications.
+@derive(Eq)
+priv struct FileStamp {
+    id: str
+    info: std.sys.Stat
+}
+
+priv fn walk(root: str, prefix: str, depth: u64, mut snapshot: Vec<FileStamp>)
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    if depth > 64 { fail .Limit }
+    let dir = if prefix.is_empty() { root.clone() } else { "$root/$prefix" }
+    let resolved = std.sys.Fs.resolve(dir) catch { _ => fail tallyho.Error.Io }
+    if resolved != dir { fail .Io }
+    let info = std.sys.Fs.stat(dir) catch { _ => fail tallyho.Error.Io }
+    if !(info.kind is .Dir) { fail .Io }
+    snapshot.push(FileStamp { id: prefix.clone(), info })
+    let list = std.sys.Fs.list_lossless(dir) catch { _ => fail tallyho.Error.Io }
+    if !list.invalid.is_empty() { fail .Invalid }
+    for entry in list.entries {
+        if entry.hidden || entry.name.starts_with(".") { continue }
+        if snapshot.len() >= 100_000 { fail .Limit }
+        let id = if prefix.is_empty() { entry.name.clone() } else { "$prefix/${entry.name}" }
+        let stat = std.sys.Fs.lstat("$root/$id") catch { _ => fail tallyho.Error.Io }
+        if stat.kind is .Dir {
+            walk(root, id, depth + 1, mut snapshot)?
+        } else if stat.kind is .File && stat.nlink == 1 {
+            snapshot.push(FileStamp { id: move id, info: stat })
+        }
+    }
+}
+
+priv fn property(key: str, value: str) -> lua.Entry {
+    lua.Entry { key: lua.Value.from_str(key), value: lua.Value.from_str(value) }
+}
+
+priv fn discover_files(snapshot: Vec<FileStamp>, mut vm: lua.Vm, mut next: State) fails { tallyho.Error } {
+    let rows: Vec<lua.Entry> = []
+    let allowed = Map.new<str, u64>()
+    for i in 0..snapshot.len() {
+        let file = snapshot[i]
+        if !(file.info.kind is .File) { continue }
+        allowed.insert_str_view(file.id, i)
+        let key = lua.Value.from_i64(rows.len().to_i64() + 1)
+        rows.push(lua.Entry { key: move key, value: .Table([property("id", file.id)]) })
+    }
+    let selected = transform(mut vm, "discover", .Table(move rows))?
+    for entry in selected {
+        let id = field(entry.value, "id")?
+        let .Some(i) = allowed.lookup(id) else { fail .Invalid }
+        let st = snapshot[i].info
+        let stamp = "${st.dev}:${st.inode}:${st.len}:${st.modified.ns}:${st.changed.ns}"
+        next.sources.push(Mark { id: move id, revision: digest(stamp) })
+    }
+}
+
+priv fn read_file(root: str, id: str, mut vm: lua.Vm) -> tallyho.PassageSource
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    let path = "$root/$id"
+    let resolved = std.sys.Fs.resolve(path) catch { _ => fail tallyho.Error.Io }
+    if resolved != path { fail .Io }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) catch { _ => fail tallyho.Error.Io }
+    let text = std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid }
+    let input = lua.Value.Table([property("id", id), property("text", text)])
+    let records = transform(mut vm, "read", move input)?
+    messages(id, records, true)?
+}
+
+priv fn scan_files(root: str, mut vm: lua.Vm, old: State, mut next: State, mut report: Report)
+    -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
+    let before: Vec<FileStamp> = []
+    walk(root, "", 0, mut before)?
+    discover_files(before, mut vm, mut next)?
+    let batch = tallyho.PassageBatch { scope: "local" }
+    let changed = changes(old, next, mut batch, mut report)?
+    for i in changed {
+        let source = read_file(root, next.sources[i].id, mut vm)?
+        include_source(mut batch, move source)
+    }
+    // A directory has no SQLite-style snapshot. Reject a moving inventory
+    // before publication, including changes in directories already visited.
+    let after: Vec<FileStamp> = []
+    walk(root, "", 0, mut after)?
+    if before != after { fail .Io }
+    move batch
+}

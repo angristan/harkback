@@ -27,8 +27,8 @@ priv fn table(rows: bsqlite.RowSet) -> lua.Value fails { tallyho.Error } {
     .Table(move records)
 }
 
-priv fn transform(mut vm: lua.Vm, name: str, rows: bsqlite.RowSet) -> Vec<lua.Entry> fails { tallyho.Error } {
-    let args = [table(rows)?]
+priv fn transform(mut vm: lua.Vm, name: str, move input: lua.Value) -> Vec<lua.Entry> fails { tallyho.Error } {
+    let args = [move input]
     let result = vm.call(name, args) catch { _ => fail tallyho.Error.Invalid }
     vm.collect()
     let .Some(done) = result.get_view("complete") else { fail .Invalid }
@@ -45,18 +45,15 @@ priv fn transform(mut vm: lua.Vm, name: str, rows: bsqlite.RowSet) -> Vec<lua.En
 }
 
 priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mut next: State)
-    -> Set<str> needs { std.sys.Fs } fails { tallyho.Error } {
+    needs { std.sys.Fs } fails { tallyho.Error } {
     let sql = field(config, "inventory_sql")?
     let rows = db.query(sql) catch { _ => fail tallyho.Error.Invalid }
-    let records = transform(mut vm, "discover", rows)?
+    let records = transform(mut vm, "discover", table(rows)?)?
     if records.len() > 100_000 { fail .Limit }
-    let seen = Set.new<str>()
     for record in records {
         let id = field(record.value, "id")?
-        if id.len() > 1024 || id.trim().is_empty() || !seen.insert_str_view(id) { fail .Invalid }
         next.sources.push(Mark { id: move id, revision: digest(field(record.value, "revision")?) })
     }
-    move seen
 }
 
 priv fn extract(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, id: str)
@@ -64,12 +61,18 @@ priv fn extract(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, id:
     let sql = field(config, "messages_sql")?
     let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
     let rows = db.query_params(sql, params.view_of()) catch { _ => fail tallyho.Error.Invalid }
-    let records = transform(mut vm, "read", rows)?
+    let records = transform(mut vm, "read", table(rows)?)?
+    messages(id, records, false)?
+}
+
+priv fn messages(id: str, records: Vec<lua.Entry>, file: bool) -> tallyho.PassageSource fails { tallyho.Error } {
     if records.len() > 65_536 { fail .Limit }
     let source = tallyho.PassageSource { id: id.clone(), messages: [] }
     for record in records {
         let role = field(record.value, "role")?
-        if role != "user" && role != "assistant" { fail .Invalid }
+        if file {
+            if role != "title" && role != "note" { fail .Invalid }
+        } else if role != "user" && role != "assistant" { fail .Invalid }
         source.messages.push(tallyho.PassageMessage {
             id: field(record.value, "id")?, role: move role, text: field(record.value, "text")?
         })

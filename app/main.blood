@@ -12,6 +12,7 @@ priv struct Mark { id: str, revision: str }
 priv struct State {
     adapter: str
     database: str
+    directory: bool = false
     generation: u64 = 0
     manifest: str = ""
     sources: Vec<Mark> = []
@@ -46,29 +47,25 @@ priv fn saved(root: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
     move state
 }
 
-priv fn load(root: str, database: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn load(root: str, database: str, directory: bool) -> State needs { std.sys.Fs } fails { tallyho.Error } {
     let path = "$root/state.json"
     if !(std.sys.Fs.exists(path) catch { _ => fail tallyho.Error.Io }) {
         if std.sys.Fs.exists("$root/index/CURRENT") catch { _ => fail tallyho.Error.Io } { fail .Corrupt }
-        return State { adapter: "", database: database.clone() }
+        return State { adapter: "", database: database.clone(), directory }
     }
     let state = saved(root)?
-    if state.database != database { fail .Invalid }
+    if state.database != database || state.directory != directory { fail .Invalid }
     move state
 }
 
-priv fn scan(script: str, database: str, old: State, mut next: State, mut report: Report)
-    -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
-    let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
-    vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
-    let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
-    let db = bsqlite.Database.open(database) catch { _ => fail tallyho.Error.Io }
-    defer bsqlite.Database.close(move db)
-    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
-    let seen = discover(mut db, mut vm, config, mut next)?
+priv fn changes(old: State, next: State, mut batch: tallyho.PassageBatch, mut report: Report)
+    -> Vec<u64> fails { tallyho.Error } {
+    let seen = Set.new<str>()
+    for mark in next.sources {
+        if mark.id.len() > 1024 || mark.id.trim().is_empty() || !seen.insert_str_view(mark.id) { fail .Invalid }
+    }
     report.discovered = next.sources.len()
     let known = Map.new<str, u64>()
-    let batch = tallyho.PassageBatch { scope: "local" }
     for i in 0..old.sources.len() {
         let id = old.sources[i].id
         if known.ensure_str(id, i) != i { fail .Corrupt }
@@ -79,38 +76,74 @@ priv fn scan(script: str, database: str, old: State, mut next: State, mut report
         if !seen.contains(id) && !known.contains(id) { batch.deletes.push(id.clone()) }
     }
     report.removed = batch.deletes.len()
-    for mark in next.sources {
+    let changed: Vec<u64> = []
+    for i in 0..next.sources.len() {
+        let mark = next.sources[i]
         if old.pending.is_empty() && old.adapter == next.adapter {
-            if known.lookup(mark.id) is .Some(i) {
-                if old.sources[i].revision == mark.revision { continue }
+            if known.lookup(mark.id) is .Some(j) {
+                if old.sources[j].revision == mark.revision { continue }
             }
         }
-        let source = extract(mut db, mut vm, config, mark.id)?
-        report.extracted += 1
-        if source.messages.is_empty() { batch.deletes.push(mark.id.clone()) }
-        else { batch.sources.push(move source) }
+        changed.push(i)
+    }
+    report.extracted = changed.len()
+    move changed
+}
+
+priv fn include_source(mut batch: tallyho.PassageBatch, move source: tallyho.PassageSource) {
+    if source.messages.is_empty() { batch.deletes.push(source.id.clone()) }
+    else { batch.sources.push(move source) }
+}
+
+priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut next: State, mut report: Report)
+    -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
+    let db = bsqlite.Database.open(path) catch { _ => fail tallyho.Error.Io }
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
+    discover(mut db, mut vm, config, mut next)?
+    let batch = tallyho.PassageBatch { scope: "local" }
+    let changed = changes(old, next, mut batch, mut report)?
+    for i in changed {
+        let source = extract(mut db, mut vm, config, next.sources[i].id)?
+        include_source(mut batch, move source)
     }
     move batch
 }
 
-priv fn sync(root: str, adapter: str, database: str, full: bool)
+priv fn sync(root: str, adapter: str, source_path: str, full: bool)
     -> Report needs { std.sys.Fs } fails { tallyho.Error } {
+    let path = std.sys.Fs.resolve(source_path) catch { _ => fail tallyho.Error.Io }
+    let info = std.sys.Fs.stat(path) catch { _ => fail tallyho.Error.Io }
+    let directory = info.kind is .Dir
+    let script = std.sys.Fs.read_text(adapter) catch { _ => fail tallyho.Error.Io }
+    let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
+    vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
+    let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
+    let input = if config.get_view("input").is_some() { field(config, "input")? } else { "sqlite" }
+    if input != (if directory { "files" } else { "sqlite" }) { fail .Invalid }
+    if directory {
+        let cache = std.sys.Fs.resolve(root) catch { _ => fail tallyho.Error.Io }
+        if path == "/" || cache == "/" || cache == path ||
+           cache.starts_with("$path/") || path.starts_with("$cache/") { fail .Invalid }
+    } else if !(info.kind is .File) { fail .Invalid }
     if !(std.sys.Fs.exists(root) catch { _ => fail tallyho.Error.Io }) {
         std.sys.Fs.create_dir_mode(root, 448) catch { _ => fail tallyho.Error.Io }
     }
     let fd = std.sys.Fs.open("$root/sync.lock", .ReadWriteCreateNoFollow) catch { _ => fail tallyho.Error.Io }
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => fail tallyho.Error.Io }
-    let path = std.sys.Fs.resolve(database) catch { _ => fail tallyho.Error.Io }
-    let script = std.sys.Fs.read_text(adapter) catch { _ => fail tallyho.Error.Io }
-    let old = load(root, path)?
-    let next = State { adapter: digest(script), database: path.clone() }
+    let old = load(root, path, directory)?
+    let next = State { adapter: digest(script), database: path.clone(), directory }
     let report = Report {}
     let index = "$root/index"
     if full {
         old.adapter = ""
     }
-    let batch = scan(script, path, old, mut next, mut report)?
+    let batch = if directory {
+        scan_files(path, mut vm, old, mut next, mut report)?
+    } else {
+        scan_db(path, mut vm, config, old, mut next, mut report)?
+    }
     let state = "$root/state.json"
     if batch.sources.is_empty() && batch.deletes.is_empty() {
         report.index.generation = old.generation
@@ -159,7 +192,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { tallyho.
     } else if args.len() == 3 && args[0] == "search" {
         result = std.json.encode(search(args[1], args[2])?)
     } else {
-        std.sys.Stdio.eprintln("usage: memory (sync|rescan) ROOT ADAPTER.lua SOURCE.db | search ROOT QUERY")
+        std.sys.Stdio.eprintln("usage: memory (sync|rescan) ROOT ADAPTER.lua SOURCE | search ROOT QUERY")
         fail .Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail .Io }
