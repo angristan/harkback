@@ -132,8 +132,8 @@ test "a rejected second batch keeps all previous rows and a retry reconciles pen
     }
 }
 
-priv fn scored_hit(source: str, score: f64) -> tallyho.PassageHit {
-    tallyho.PassageHit {
+priv fn scored_hit(source: str, score: f64) -> SearchHit {
+    SearchHit {
         id: "p", source: source.clone(), score: 0.016,
         lexical: .None,
         vector: .Some(tallyho.PassageEvidence { ordinal: 0, rank: 1, score, contribution: 0.016 }),
@@ -142,7 +142,7 @@ priv fn scored_hit(source: str, score: f64) -> tallyho.PassageHit {
 }
 
 test "recall compares raw cosine with other sources and keeps a relevant correction" {
-    let page = tallyho.PassagePage {
+    let page = SearchPage {
         generation: 1, scope: "local", candidates: 2, exact_fallback: false,
         hits: [scored_hit("a", 0.81), scored_hit("b", 0.78)]
     }
@@ -210,4 +210,49 @@ test "one query vector ranks sources across both caches even with identical IDs"
         assert find_all(lib, "topic", 1234, false, true)?.hits.len() == 2
         assert http.ClientStubCtrl.request_count() == 2
     }
+}
+
+test "hybrid keeps both cited winners, flips the primary with weights and embeds only once" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-fusion")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let path = "$root/vault"
+        let cache = "$root/cache"
+        std.sys.Fs.create_dir(path)?
+        std.sys.Fs.write("$root/file.lua", std.bytes.of_str(FILE_ADAPTER))?
+        let first = "bicycle ${std.text.repeat("x ", 764)}"
+        std.sys.Fs.write("$path/rides.md", std.bytes.of_str("${first}tramway"))?
+        reply([unit_row(0, 0), unit_row(1, 1)])
+        assert sync(cache, "$root/file.lua", path, false, 1234)?.index.encoded == 2
+        reply([unit_row(0, 1)])
+        http.ClientStubCtrl.clear_requests()
+        let hits = search(cache, "bicycle", 1234, false)?.hits
+        let hit = hits[0]
+        assert hit.passage.ordinal == 1 && hit.passage.text == "tramway"
+        let .Some(other) = hit.other_passage else { assert false; return }
+        assert other.ordinal == 0 && other.text == first && other.parts[0].message_id == "body"
+        assert other.parts[0].end == hit.passage.parts[0].start
+        assert http.ClientStubCtrl.request_count() == 1
+        let lib = Library { sources: [Collection {
+            name: "notes", source: path.clone(), cache: cache.clone(), adapter: "$root/file.lua"
+        }] }
+        let found = find_all(lib, "bicycle", 1234, false, true, parse_weights("2:1")?)?
+        let weighted = found.hits[0]
+        assert weighted.passage.ordinal == 0
+        assert weighted.other_passage is .Some(alt) && alt.ordinal == 1 && alt.text == "tramway"
+        assert weighted.after.len() == 1 && weighted.score > hit.score
+        assert http.ClientStubCtrl.request_count() == 2
+        assert search(cache, "tramway", 1234, false)?.hits[0].other_passage.is_none()
+        assert search(cache, "missing", 1234, false)?.hits[0].other_passage.is_none()
+        assert search(cache, "bicycle", 0, false)?.hits[0].other_passage.is_none()
+    }
+}
+
+test "fusion weights must be two bounded positive integers" {
+    for text in ["", "2", "0:1", "12:0", "1:101", "101:1", "-1:2", "1:1:2", "1.5:2", "1:"] {
+        assert (try parse_weights(text)).ok().is_none()
+    }
+    let weights = parse_weights("1:100")?
+    assert weights.lexical == 1.0 && weights.vector == 100.0
 }

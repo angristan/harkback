@@ -18,8 +18,17 @@ Linux x86-64. Tallyho's library directory is pinned by content at
 `a4e9e8620ce0db9f4157d4d6237140751c4fa017`.
 
 ```sh
-out=$(nix-build --no-out-link --arg tallyhoSrc "$HOME/src/tallyho")
-nix-build checks.nix --no-out-link --arg tallyhoSrc "$HOME/src/tallyho"
+# Use the pinned tree even when the sibling checkout has moved on.
+build_harkback() (
+  set -eu
+  src=$(mktemp -d)
+  trap 'rm -rf -- "$src"' EXIT
+  git -C "$HOME/src/tallyho" archive a4e9e8620ce0db9f4157d4d6237140751c4fa017 \
+    tallyho THIRD_PARTY_NOTICES.md | tar -xf - -C "$src"
+  nix-build checks.nix --no-out-link --arg tallyhoSrc "$src" >&2
+  nix-build --no-out-link --arg tallyhoSrc "$src"
+)
+out=$(build_harkback)
 ```
 
 `checks.nix` runs native Blood tests against the release CLI. The tests use
@@ -101,10 +110,14 @@ These commands leave service installation and scheduling to the caller.
 ```text
 harkback sync    ROOT ADAPTER.lua SOURCE [--embed PORT]
 harkback rescan  ROOT ADAPTER.lua SOURCE [--embed PORT]
-harkback search  ROOT QUERY [--semantic PORT | --hybrid PORT]
-harkback explore ROOT QUERY [--semantic PORT | --hybrid PORT]
+harkback search  ROOT QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]
+harkback explore ROOT QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]
 harkback recall  ROOT QUERY [--semantic PORT]
 ```
+
+Keyword and hybrid queries accept apostrophes and hyphens inside words.
+For example, `jusqu'au` matches the adjacent tokens in that expression.
+Quote phrases with double quotes. Structural operators still apply.
 
 Use `search` for the best passage in each matching source. To see the
 surrounding discussion, repeat the query with `explore`. Each hit includes
@@ -222,7 +235,7 @@ reuse unchanged text. Look for
 `index.encoded` and `index.reused` in the sync report.
 
 `--semantic` runs exact cosine search. `--hybrid` combines cosine and lexical
-rankings with equal-weight reciprocal rank fusion. Check the cited text:
+rankings with reciprocal rank fusion (equal weights by default). Check the cited text:
 a proposed option can outrank the final decision. Both modes can return
 unrelated results when the corpus has no answer. Omit the flag for keyword
 search on either cache.
@@ -241,6 +254,31 @@ publication; the previous cache remains available for lexical search.
 The service runs separately. Harkback cannot authenticate the process on
 that port. Only use a listener you control. The regular tests use a stub.
 See [the synthetic replay](bench/README.md) to measure a live provider.
+
+### Hybrid search
+
+`search`, `explore`, `find` and `explore-all` accept an optional weight
+ratio after `--hybrid PORT`:
+
+```sh
+"$h" find library.json "bicycle rental" --hybrid 9932 --weights 2:1
+```
+
+The left number weights keyword search and the right number weights
+semantic search. Each must be an integer from 1 to 100. The default is
+`1:1`. Each collection ranks up to 100 sources per method and sums
+`weight / (60 + rank)` for each method that found the source. Changing
+the ratio can change both the source order and the excerpt shown first.
+Scores are comparable within a query using the same weights.
+
+`passage` comes from the method that contributed more to that source's
+score. Semantic search wins a tie. If both methods contributed different
+passages, `other_passage` contains the other winner with its own message
+IDs and byte offsets. It adds no score. The optional `second_match` in
+exploration is still the runner-up from the primary method. Passages may
+overlap with the neighbors; deduplicate by collection, source and ordinal.
+See [the fusion benchmark](bench/README.md#hybrid-weights-and-passages)
+for the tradeoff between evidence coverage and extra text.
 
 ### Selective recall
 

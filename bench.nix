@@ -14,6 +14,7 @@ pkgs.runCommand "harkback-replay" {
   cd src
   cp -r ${blood.source}/pkg/{bsqlite,verify} pkg/
   cp ${./bench/main.blood} bench/main.blood
+  cp ${./bench/fusion.blood} bench/fusion.blood
   cp ${./bench/package.blood} bench/package.blood
   echo 'Workspace { members: ["pkg/verify", "pkg/bsqlite", "bench"] }' > workspace.blood
   blood check replay

@@ -49,6 +49,7 @@ priv struct Match {
     score: f64
     local_score: f64
     passage: tallyho.PassageChunk
+    @std.Json(omit_empty: true) other_passage: Option<tallyho.PassageChunk>
     @std.Json(omit_empty: true) second_match: Option<tallyho.PassageAlternative>
     @std.Json(omit_empty: true) before: Vec<tallyho.PassageChunk>
     @std.Json(omit_empty: true) after: Vec<tallyho.PassageChunk>
@@ -59,11 +60,12 @@ priv struct Results { hits: Vec<Match> = [] }
 
 // Cosines share a space. BM25 depends on each corpus's statistics, so
 // interleave lexical ranks. For hybrid use Tallyho's local RRF scores.
-priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool) -> Results
+priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool, weights: Weights = Weights {}) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
-    let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore }
-    if !semantic { request.lexical = tallyho.parse(query)? }
+    let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore,
+                                         lexical_weight: weights.lexical, vector_weight: weights.vector }
+    if !semantic { request.lexical = tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })? }
     let results = Results {}
     for item in lib.sources {
         let state = bound_state(item)?
@@ -79,7 +81,7 @@ priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: b
             results.hits.push(Match {
                 library: item.name.clone(), source: hit.source.clone(), score, local_score: hit.score,
                 passage: hit.passage.clone(), before: hit.before.clone(), after: hit.after.clone(),
-                second_match: hit.second_match.clone()
+                second_match: hit.second_match.clone(), other_passage: hit.other_passage.clone()
             })
         }
     }

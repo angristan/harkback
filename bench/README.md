@@ -2,10 +2,10 @@
 
 Start with a trusted EmbeddingGemma 2 endpoint that implements the
 [local embedding contract](../README.md#local-semantic-and-hybrid-search).
+Set `out` using the [pinned build instructions](../README.md#build-and-test).
 From the repository root, run:
 
 ```sh
-out=$(nix-build --no-out-link --arg tallyhoSrc "$HOME/src/tallyho")
 bench=$(nix-build --no-out-link bench.nix)
 "$bench/bin/replay" "$out/bin/harkback" 9932
 ```
@@ -116,3 +116,92 @@ the bike lockbox combination. Neither fact appears in the corpus. Both
 adapters stayed silent on the two near-miss codes and the two unrelated
 topics. The small sample and these false positives make the current
 settings unsuitable for automatic context injection.
+
+## Hybrid weights and passages
+
+```sh
+"$bench/bin/replay" "$out/bin/harkback" 9932 fusion
+```
+
+[The fixture](fusion.json) contains 12 fictional sources in six pairs,
+including four French sources. Each has an identifier, a paraphrased
+question and a decision that supersedes a draft. The 36 answer markers
+were checked against the final answers. The runner indexes the same
+content as conversations and notes, then tests each collection separately
+with `find`. Each conversation spans four passages; each note fits in one.
+This separates the effect of source ranking from passage selection.
+
+The runner compares keyword search, semantic search and three fixed
+keyword-to-semantic weight ratios (`1:1`, `2:1`, `1:2`). Two controls
+(`lexical+second` and `semantic+second`) use `explore-all` to score the
+two best passages from one method. They exclude neighbors and count at
+most two passages per source, just like hybrid. This matches the passage
+limit; text lengths can still differ. For each mode:
+
+* `source1` and `source5` count queries with the labeled collection and
+  source in first place or in the first five.
+* `primary1` and `primary5` also require a case-sensitive answer substring
+  in that source's primary passage.
+* `either1` and `either5` accept the same answer in either contributing
+  passage. Comparing `either5` with `primary5` holds the ranking fixed.
+* `primary_bytes` and `extra_bytes` sum the UTF-8 bytes of primary and
+  additional passage text across all returned hits. They exclude JSON
+  metadata and neighbors. `p50_us` measures the median CLI wall time
+  with a warm encoder. For the controls, this includes fetching neighbors
+  even though they are excluded from scoring. Each mode gets one pass
+  in fixed order.
+
+To evaluate an existing vector library with locally labeled questions:
+
+```sh
+"$bench/bin/replay" "$out/bin/harkback" 9932 fusion library.json probes.json
+```
+
+Use a private `probes.json` outside the repository:
+
+```json
+{
+  "queries": [
+    {
+      "library": "notes",
+      "source": "Paris/Plan.md",
+      "text": "Which tram stop did we choose",
+      "answer": "Porte de Vincennes",
+      "kind": "decision"
+    }
+  ]
+}
+```
+
+Label the source and verify the answer in the original before running
+retrieval. Each query has one expected source. Keep every `text` safe
+for local process arguments and the loopback encoder. Output contains
+aggregate counts and timings. For a library with both `opencode` and
+`obsidian` labels, the runner also reports those groups separately.
+A miss can mean another source carried an equally good answer or the
+answer used different wording. These scores measure evidence coverage;
+they cannot tell whether a reader would resolve a contradiction correctly.
+
+### Synthetic results on mini, 25 December 2026
+
+Each count is out of 36 questions. The first three columns score the
+expected OpenCode session and its passages. The last column scores the
+expected note, where the source and answer always appear together.
+
+| Method | First session correct | Answer in first session | Answer in top five sessions | First note correct |
+| --- | ---: | ---: | ---: | ---: |
+| Keyword | 31 | 19 | 21 | 34 |
+| Semantic | 33 | 22 | 24 | 29 |
+| Hybrid 1:1, primary only | 32 | 21 | 24 | 34 |
+| Hybrid 1:1, both winners | 32 | 24 | 27 | 34 |
+| Hybrid 2:1, both winners | 31 | 24 | 27 | 34 |
+| Hybrid 1:2, both winners | 34 | 26 | 27 | 35 |
+| Keyword + second | 31 | 27 | 31 | 34 |
+| Semantic + second | 33 | 29 | 32 | 29 |
+
+Keeping both winners recovered three answers for equal-weight hybrid
+without changing the source order. Two passages from a single method
+covered more answers in these short conversations. All modes found the
+correct note in the first five. This small fixture offers little evidence
+for choosing a universal weight ratio. The run used Blood 0.0.23, the
+pinned Tallyho revision and the Intel NPU encoder described above.

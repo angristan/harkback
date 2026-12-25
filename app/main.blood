@@ -181,32 +181,25 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     move report
 }
 
-priv fn search(root: str, query: str, port: u64, semantic: bool, explore: bool = false) -> tallyho.PassagePage
+priv fn search(root: str, query: str, port: u64, semantic: bool, explore: bool = false, weights: Weights = Weights {}) -> SearchPage
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
-    let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore }
-    if !semantic { q.lexical = tallyho.parse(query)? }
+    let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore,
+                                   lexical_weight: weights.lexical, vector_weight: weights.vector }
+    if !semantic { q.lexical = tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })? }
     retrieve(root, query, port, move q)?
 }
 
-priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery) -> tallyho.PassagePage
+priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery) -> SearchPage
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let state = saved(root)?
     if state.adapter.is_empty() { fail .Uncertain }
     if port != 0 && (query.trim().is_empty() || query.len() > 4096) { fail tallyho.Error.Invalid }
     if port != 0 && state.encoder != SPACE { fail tallyho.Error.Invalid }
     if state.generation == 0 && state.sources.is_empty() {
-        return tallyho.PassagePage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
+        return SearchPage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
     if port != 0 { q.embedding = .Some(query_embedding(port, query)?) }
     lookup(root, state, q)?
-}
-
-priv fn lookup(root: str, state: State, q: tallyho.PassageQuery) -> tallyho.PassagePage
-    needs { std.sys.Fs } fails { tallyho.Error } {
-    let index = tallyho.open_index("$root/index")?
-    defer tallyho.close(move index)
-    if tallyho.stats(index).generation != state.generation { fail .Uncertain }
-    tallyho.search_passages(index, q)?
 }
 
 priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, http.Client }
@@ -216,19 +209,22 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
        (args[0] == "sync" || args[0] == "rescan") {
         let port = if args.len() == 6 { port_number(args[5])? } else { 0 }
         result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan", port)?)
-    } else if (args.len() == 3 || (args.len() == 5 && (args[3] == "--semantic" || args[3] == "--hybrid"))) &&
-              (args[0] == "search" || args[0] == "explore") {
-        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
-        result = std.json.encode(search(args[1], args[2], port, port != 0 && args[3] == "--semantic", args[0] == "explore")?)
+    } else if (args.len() == 3 || (args.len() == 5 && (args[3] == "--semantic" || args[3] == "--hybrid")) ||
+               (args.len() == 7 && args[3] == "--hybrid" && args[5] == "--weights")) &&
+              (args[0] == "search" || args[0] == "explore" || args[0] == "find" || args[0] == "explore-all") {
+        let port = if args.len() >= 5 { port_number(args[4])? } else { 0 }
+        let semantic = port != 0 && args[3] == "--semantic"
+        let weights = if args.len() == 7 { parse_weights(args[6])? } else { Weights {} }
+        if args[0] == "search" || args[0] == "explore" {
+            result = std.json.encode(search(args[1], args[2], port, semantic, args[0] == "explore", weights)?)
+        } else {
+            let lib = library(args[1])?
+            result = std.json.encode(find_all(lib, args[2], port, semantic, args[0] == "explore-all", weights)?)
+        }
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--semantic")) && args[0] == "recall" {
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
         result = recall(args[1], args[2], port)?
         if result.is_empty() { return }
-    } else if (args.len() == 3 || (args.len() == 5 && (args[3] == "--semantic" || args[3] == "--hybrid"))) &&
-              (args[0] == "find" || args[0] == "explore-all") {
-        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
-        let lib = library(args[1])?
-        result = std.json.encode(find_all(lib, args[2], port, port != 0 && args[3] == "--semantic", args[0] == "explore-all")?)
     } else if (args.len() == 4 || args.len() == 6 || args.len() == 8) && args[0] == "read" {
         result = std.json.encode(read_from(library(args[1])?, args)?)
     } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--embed")) &&
@@ -243,11 +239,11 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
         return
     } else {
         std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed PORT]")
-        std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic PORT | --hybrid PORT]")
+        std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
         std.sys.Stdio.eprintln("       harkback recall ROOT QUERY [--semantic PORT]")
         std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed PORT]")
-        std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT]")
+        std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
         std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID] [--cursor NEXT]")
         fail tallyho.Error.Invalid
     }

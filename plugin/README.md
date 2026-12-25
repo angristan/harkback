@@ -25,7 +25,9 @@ in a trusted `opencode.jsonc`:
 Use absolute paths on the OpenCode server. To enable `semantic` and `hybrid`
 search, add a numeric `port` (for example, `9932`) to `options`. These modes
 send the query to a trusted embedding service on `127.0.0.1` and require
-vector indexes. Lexical search needs no service.
+vector indexes. Lexical search needs no service. Hybrid uses equal weights.
+If the two methods prefer different passages in a hit, inspect both
+`passage` and `other_passage` before following the message citations.
 
 1. Call `memory_search` with `query` and optional `mode` (default `lexical`).
 2. Call `memory_explore` with the same arguments for neighboring passages.

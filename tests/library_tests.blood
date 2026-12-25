@@ -91,3 +91,24 @@ test "read pages preserve exact UTF-8 bytes between fragments" {
         reject(args)?
     }
 }
+
+test "apostrophes and hyphenated words work in both keyword search interfaces" {
+    provide { std.sys.Host } {
+        let f = vault("punctuation")?
+        write("${f.source}/route.md", "Jusqu'au marché. Doivent-ils attendre?")?
+        write("${f.source}/other.md", "Jusqu'à demain. Ils doivent partir.")?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "notes")?] }))?
+        let _ = sync(f)?
+        for query in ["jusqu'au", "doivent-ils", "jusqu’au"] {
+            let single = hits(f, query)?
+            assert single.len() == 1 && single[0].source == "route.md"
+            let raw = invoke(["find", config.clone(), query.clone()], 0)?
+            let found = std.json.decode<Results>(raw)?
+            assert found.hits.len() == 1 && found.hits[0].source == "route.md"
+        }
+        reject(["find", config.clone(), "\"unterminated"])?
+        reject(["find", config.clone(), "route", "--weights", "2:1"])?
+        reject(["find", config.clone(), "route", "--semantic", "9932", "--weights", "2:1"])?
+    }
+}

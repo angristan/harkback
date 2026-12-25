@@ -1,0 +1,486 @@
+{
+  "sources": [
+    {
+      "id": "ferry-foot",
+      "title": "Harbour ferry: foot passengers",
+      "turns": [
+        {
+          "question": "Which scanner goes to the foot passenger gate?",
+          "answer": "Send the scanner with the wrist strap, tagged HF627."
+        },
+        {
+          "question": "How can the crew tell which walkers have already shown a ticket?",
+          "answer": "Give each of them a purple stamp on the back of the hand."
+        },
+        {
+          "question": "Where could foot passengers wait before boarding the harbour ferry?",
+          "answer": "Let's try the covered walkway along the pier."
+        },
+        {
+          "question": "The walkway blocks the exit. Where did we agree to queue people travelling on foot?",
+          "answer": "The new waiting area for foot passengers is the courtyard behind the clock tower."
+        }
+      ]
+    },
+    {
+      "id": "ferry-car",
+      "title": "Harbour ferry: car passengers",
+      "turns": [
+        {
+          "question": "Which scanner goes to the car lane?",
+          "answer": "The scanner with the dashboard cradle is tagged HF672."
+        },
+        {
+          "question": "How will the crew know which drivers have already shown a ticket?",
+          "answer": "Slip a striped card under the windscreen wiper after each check."
+        },
+        {
+          "question": "Where could cars wait before boarding the harbour ferry?",
+          "answer": "Try the gravel lot beside the pier."
+        },
+        {
+          "question": "The lot is too narrow for turning. Where did we agree to queue the cars?",
+          "answer": "Drivers should now wait on the old customs ramp."
+        }
+      ]
+    },
+    {
+      "id": "archive-slides",
+      "title": "Photo archive: scanning mounted slides",
+      "turns": [
+        {
+          "question": "Which holder fits the mounted slides?",
+          "answer": "The four-slot carrier is listed as PX381."
+        },
+        {
+          "question": "Why did a dark border appear on the slide scans?",
+          "answer": "The scanner picked up the edges of the cardboard mounts."
+        },
+        {
+          "question": "How should we name the files from the first tray of slides?",
+          "answer": "For the trial, use the date written on each mount."
+        },
+        {
+          "question": "Several dates are illegible. What naming rule did we adopt for scanned slides?",
+          "answer": "For each slide, use the tray number followed by the slot number."
+        }
+      ]
+    },
+    {
+      "id": "archive-negatives",
+      "title": "Photo archive: scanning negative strips",
+      "turns": [
+        {
+          "question": "Which holder fits the strips of negatives?",
+          "answer": "The hinged film carrier is listed as PX318."
+        },
+        {
+          "question": "Why did a dark streak appear across the negative scans?",
+          "answer": "A loose fibre on the scanner glass cast a shadow."
+        },
+        {
+          "question": "How should we name the files from the first roll of negatives?",
+          "answer": "For the trial, use the date on the envelope."
+        },
+        {
+          "question": "Several envelopes share a date. What naming rule did we adopt for scanned negatives?",
+          "answer": "For each negative, use the roll number followed by the frame number."
+        }
+      ]
+    },
+    {
+      "id": "studio-choir",
+      "title": "Town hall recording: chamber choir",
+      "turns": [
+        {
+          "question": "Which microphone did we reserve for the chamber choir?",
+          "answer": "We reserved the stereo ribbon microphone marked TH495."
+        },
+        {
+          "question": "Why was there a rustling sound in the quiet parts of the choir take?",
+          "answer": "The singers were turning pages during the rests."
+        },
+        {
+          "question": "When could we record the choir in the town hall?",
+          "answer": "Pencil in Saturday morning for the singers."
+        },
+        {
+          "question": "The hall hosts a market then. Which slot did we confirm for the choir?",
+          "answer": "The choir has the hall on Sunday from two to four in the afternoon."
+        }
+      ]
+    },
+    {
+      "id": "studio-quartet",
+      "title": "Town hall recording: string quartet",
+      "turns": [
+        {
+          "question": "Which microphone did we reserve for the string quartet?",
+          "answer": "We reserved the small diaphragm condenser microphone marked TH459."
+        },
+        {
+          "question": "Why was there a clicking sound in the quiet parts of the quartet take?",
+          "answer": "The cellist's bracelet was tapping the instrument."
+        },
+        {
+          "question": "When could we record the string quartet in the town hall?",
+          "answer": "Pencil in Sunday morning for the strings."
+        },
+        {
+          "question": "The hall hosts a lecture then. Which slot did we confirm for the quartet?",
+          "answer": "The quartet has the hall on Saturday from six to eight in the evening."
+        }
+      ]
+    },
+    {
+      "id": "race-short",
+      "title": "Ridge run: short course",
+      "turns": [
+        {
+          "question": "Which kit goes to the short course marshals?",
+          "answer": "Issue the orange flag kit labelled RR826."
+        },
+        {
+          "question": "How do we count runners on the short course if the timing mat fails?",
+          "answer": "Read each bib number into a voice recorder at the finish."
+        },
+        {
+          "question": "Where might the short course turn back towards the village?",
+          "answer": "The draft route turns at the stone bridge."
+        },
+        {
+          "question": "The bridge is fenced off. Which turnaround did we approve for the short course?",
+          "answer": "Short course runners will turn at the first cattle grid."
+        }
+      ]
+    },
+    {
+      "id": "race-long",
+      "title": "Ridge run: long course",
+      "turns": [
+        {
+          "question": "Which kit goes to the long course marshals?",
+          "answer": "Issue the violet flag kit labelled RR862."
+        },
+        {
+          "question": "How do we count runners on the long course if the timing mat fails?",
+          "answer": "Collect the tear-off tabs from their bibs in finishing order."
+        },
+        {
+          "question": "Where might the long course turn back towards the village?",
+          "answer": "The draft route turns at the summit cairn."
+        },
+        {
+          "question": "The summit trail is closed. Which turnaround did we approve for the long course?",
+          "answer": "Long course runners will turn at the disused fire lookout."
+        }
+      ]
+    },
+    {
+      "id": "marche-fleurs",
+      "title": "Marché du canal : livraison de fleurs",
+      "turns": [
+        {
+          "question": "Quel chariot prend-on pour livrer les fleurs au marché ?",
+          "answer": "Le chariot à seaux porte la référence MC573."
+        },
+        {
+          "question": "Comment éviter que les bouquets se renversent dans les virages ?",
+          "answer": "Calez les seaux avec des anneaux en mousse."
+        },
+        {
+          "question": "Par où pourrait-on livrer les fleurs avant l'ouverture du marché ?",
+          "answer": "Essayons le grand portail du quai."
+        },
+        {
+          "question": "Le portail reste fermé le matin. Quel accès a été retenu pour les fleurs ?",
+          "answer": "Les fleuristes passeront désormais par la grille de la roseraie."
+        }
+      ]
+    },
+    {
+      "id": "marche-fruits",
+      "title": "Marché du canal : livraison de fruits",
+      "turns": [
+        {
+          "question": "Quel chariot prend-on pour livrer les fruits au marché ?",
+          "answer": "Le chariot à plateaux porte la référence MC537."
+        },
+        {
+          "question": "Comment éviter que les cagettes de fruits glissent dans les virages ?",
+          "answer": "Glissez un tapis en caoutchouc sous chaque pile."
+        },
+        {
+          "question": "Par où pourrait-on livrer les fruits avant l'ouverture du marché ?",
+          "answer": "Essayons la cour de la halle."
+        },
+        {
+          "question": "Des travaux bloquent la cour. Quel accès a été retenu pour les fruits ?",
+          "answer": "Les marchands de fruits passeront désormais par le porche des bateliers."
+        }
+      ]
+    },
+    {
+      "id": "atelier-lin",
+      "title": "Atelier de tissage : écharpes en lin",
+      "turns": [
+        {
+          "question": "Quel lot de fil a servi aux écharpes en lin ?",
+          "answer": "Le lin écru de la bobine XL294."
+        },
+        {
+          "question": "Pourquoi les bords des écharpes en lin ondulent-ils ?",
+          "answer": "La tension des fils de chaîne était irrégulière."
+        },
+        {
+          "question": "Quelle finition essayer aux extrémités des écharpes en lin ?",
+          "answer": "Testons des franges courtes sur le prototype."
+        },
+        {
+          "question": "Les franges s'effilochent. Quelle finition a-t-on validée pour le lin ?",
+          "answer": "Pour les écharpes en lin, on fera un double ourlet cousu à la main."
+        }
+      ]
+    },
+    {
+      "id": "atelier-laine",
+      "title": "Atelier de tissage : écharpes en laine",
+      "turns": [
+        {
+          "question": "Quel lot de fil a servi aux écharpes en laine ?",
+          "answer": "La laine chinée de la bobine XL249."
+        },
+        {
+          "question": "Pourquoi les bords des écharpes en laine se resserrent-ils ?",
+          "answer": "Le fil de trame était trop tendu à chaque passage de la navette."
+        },
+        {
+          "question": "Quelle finition essayer aux extrémités des écharpes en laine ?",
+          "answer": "Testons une bordure au crochet sur le prototype."
+        },
+        {
+          "question": "La bordure est trop rigide. Quelle finition a-t-on validée pour la laine ?",
+          "answer": "Pour les écharpes en laine, on fera des franges torsadées par paires."
+        }
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "text": "HF627",
+      "source": "ferry-foot",
+      "answer": "scanner with the wrist strap",
+      "kind": "identifier"
+    },
+    {
+      "text": "How do ferry staff mark pedestrians who have cleared the ticket check",
+      "source": "ferry-foot",
+      "answer": "a purple stamp on the back of the hand",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Where should people boarding the harbour ferry on foot now line up",
+      "source": "ferry-foot",
+      "answer": "the courtyard behind the clock tower",
+      "kind": "decision"
+    },
+    {
+      "text": "HF672",
+      "source": "ferry-car",
+      "answer": "scanner with the dashboard cradle",
+      "kind": "identifier"
+    },
+    {
+      "text": "What tells the ferry crew that a vehicle has cleared the ticket check",
+      "source": "ferry-car",
+      "answer": "a striped card under the windscreen wiper",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Where should motorists now line up to board the harbour ferry",
+      "source": "ferry-car",
+      "answer": "the old customs ramp",
+      "kind": "decision"
+    },
+    {
+      "text": "PX381",
+      "source": "archive-slides",
+      "answer": "four-slot carrier",
+      "kind": "identifier"
+    },
+    {
+      "text": "What caused the black frame around the digitised slides",
+      "source": "archive-slides",
+      "answer": "the edges of the cardboard mounts",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "What goes in each slide filename under the revised archive rules",
+      "source": "archive-slides",
+      "answer": "the tray number followed by the slot number",
+      "kind": "decision"
+    },
+    {
+      "text": "PX318",
+      "source": "archive-negatives",
+      "answer": "hinged film carrier",
+      "kind": "identifier"
+    },
+    {
+      "text": "What caused the black line on the digitised negatives",
+      "source": "archive-negatives",
+      "answer": "A loose fibre on the scanner glass",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "What goes in each negative filename under the revised archive rules",
+      "source": "archive-negatives",
+      "answer": "the roll number followed by the frame number",
+      "kind": "decision"
+    },
+    {
+      "text": "TH495",
+      "source": "studio-choir",
+      "answer": "stereo ribbon microphone",
+      "kind": "identifier"
+    },
+    {
+      "text": "What made the crackling noise between vocal passages in the town hall recording",
+      "source": "studio-choir",
+      "answer": "turning pages during the rests",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "When is the chamber choir finally booked to record at the town hall",
+      "source": "studio-choir",
+      "answer": "Sunday from two to four in the afternoon",
+      "kind": "decision"
+    },
+    {
+      "text": "TH459",
+      "source": "studio-quartet",
+      "answer": "small diaphragm condenser microphone",
+      "kind": "identifier"
+    },
+    {
+      "text": "What made the repeated ticks in the soft sections of the string quartet recording",
+      "source": "studio-quartet",
+      "answer": "The cellist's bracelet was tapping the instrument",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "When is the string quartet finally booked to record at the town hall",
+      "source": "studio-quartet",
+      "answer": "Saturday from six to eight in the evening",
+      "kind": "decision"
+    },
+    {
+      "text": "RR826",
+      "source": "race-short",
+      "answer": "orange flag kit",
+      "kind": "identifier"
+    },
+    {
+      "text": "How can we log finishers on the shorter ridge route if electronic timing breaks down",
+      "source": "race-short",
+      "answer": "Read each bib number into a voice recorder",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Where does the short ridge run now reverse direction",
+      "source": "race-short",
+      "answer": "the first cattle grid",
+      "kind": "decision"
+    },
+    {
+      "text": "RR862",
+      "source": "race-long",
+      "answer": "violet flag kit",
+      "kind": "identifier"
+    },
+    {
+      "text": "How can we log finishers on the longer ridge route if electronic timing breaks down",
+      "source": "race-long",
+      "answer": "Collect the tear-off tabs from their bibs in finishing order",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Where does the long ridge run now reverse direction",
+      "source": "race-long",
+      "answer": "the disused fire lookout",
+      "kind": "decision"
+    },
+    {
+      "text": "MC573",
+      "source": "marche-fleurs",
+      "answer": "chariot à seaux",
+      "kind": "identifier"
+    },
+    {
+      "text": "Comment stabiliser les bouquets pendant le trajet jusqu'au marché du canal",
+      "source": "marche-fleurs",
+      "answer": "Calez les seaux avec des anneaux en mousse",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Quelle entrée les livreurs de fleurs doivent-ils finalement utiliser au marché du canal",
+      "source": "marche-fleurs",
+      "answer": "la grille de la roseraie",
+      "kind": "decision"
+    },
+    {
+      "text": "MC537",
+      "source": "marche-fruits",
+      "answer": "chariot à plateaux",
+      "kind": "identifier"
+    },
+    {
+      "text": "Comment stabiliser les caisses de fruits pendant le trajet jusqu'au marché du canal",
+      "source": "marche-fruits",
+      "answer": "un tapis en caoutchouc sous chaque pile",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Quelle entrée les livreurs de fruits doivent-ils finalement utiliser au marché du canal",
+      "source": "marche-fruits",
+      "answer": "le porche des bateliers",
+      "kind": "decision"
+    },
+    {
+      "text": "XL294",
+      "source": "atelier-lin",
+      "answer": "lin écru",
+      "kind": "identifier"
+    },
+    {
+      "text": "D'où viennent les vagues sur les côtés des écharpes en lin",
+      "source": "atelier-lin",
+      "answer": "La tension des fils de chaîne était irrégulière",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Comment a-t-on finalement choisi de finir les bouts des écharpes en lin",
+      "source": "atelier-lin",
+      "answer": "un double ourlet cousu à la main",
+      "kind": "decision"
+    },
+    {
+      "text": "XL249",
+      "source": "atelier-laine",
+      "answer": "laine chinée",
+      "kind": "identifier"
+    },
+    {
+      "text": "Pourquoi les côtés des écharpes en laine rentrent-ils vers l'intérieur",
+      "source": "atelier-laine",
+      "answer": "Le fil de trame était trop tendu",
+      "kind": "paraphrase"
+    },
+    {
+      "text": "Comment a-t-on finalement choisi de finir les bouts des écharpes en laine",
+      "source": "atelier-laine",
+      "answer": "des franges torsadées par paires",
+      "kind": "decision"
+    }
+  ]
+}

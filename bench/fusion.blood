@@ -1,0 +1,141 @@
+namespace replay
+
+@derive(std.Json)
+priv struct Link { name: str, cache: str, source: str, adapter: str }
+@derive(std.Json)
+priv struct Library { sources: Vec<Link> }
+
+@derive(std.Json)
+priv struct RankedHit {
+    library: str
+    source: str
+    passage: Passage
+    other_passage: Option<Passage> = .None
+    second_match: Option<Alternative> = .None
+}
+@derive(std.Json)
+priv struct Ranked { hits: Vec<RankedHit> }
+
+priv struct Counts {
+    queries: u64 = 0
+    source1: u64 = 0
+    source5: u64 = 0
+    primary1: u64 = 0
+    primary5: u64 = 0
+    either1: u64 = 0
+    either5: u64 = 0
+    primary_bytes: u64 = 0
+    extra_bytes: u64 = 0
+    durations: Vec<u64> = []
+}
+
+// Score the source and answer independently. A matching string from a
+// different collection or conversation never counts as a correct answer.
+priv fn observe(mut counts: Counts, page: Ranked, q: Probe, micros: u64) {
+    counts.queries += 1
+    counts.durations.push(micros)
+    for i in 0..page.hits.len() {
+        let hit = page.hits[i]
+        counts.primary_bytes += hit.passage.text.len()
+        // Only single-method controls use explore-all. Ignore neighbors.
+        let secondary = false
+        if hit.other_passage is .Some(extra) {
+            counts.extra_bytes += extra.text.len()
+            secondary = extra.text.contains(q.answer)
+        } else if hit.second_match is .Some(second) {
+            counts.extra_bytes += second.passage.text.len()
+            secondary = second.passage.text.contains(q.answer)
+        }
+        if hit.library != q.library || hit.source != q.source { continue }
+        counts.source5 += 1
+        if i == 0 { counts.source1 += 1 }
+        let primary = hit.passage.text.contains(q.answer)
+        if primary {
+            counts.primary5 += 1
+            if i == 0 { counts.primary1 += 1 }
+        }
+        if primary || secondary {
+            counts.either5 += 1
+            if i == 0 { counts.either1 += 1 }
+        }
+    }
+}
+
+priv fn summary(label: str, mut counts: Counts) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n = counts.queries
+    if n == 0 { return }
+    counts.durations.sort()
+    let median = (counts.durations[(n - 1) / 2] + counts.durations[n / 2]) / 2
+    std.sys.Stdio.write_out("$label n=$n source1=${counts.source1} source5=${counts.source5} primary1=${counts.primary1} primary5=${counts.primary5} either1=${counts.either1} either5=${counts.either5} primary_bytes=${counts.primary_bytes} extra_bytes=${counts.extra_bytes} p50_us=$median\n")?
+}
+
+priv fn compare(binary: str, port: str, path: str, queries: Vec<Probe>)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+    if queries.is_empty() { fail std.Malformed { at: 0 } }
+    for mode in ["lexical", "semantic", "1:1", "2:1", "1:2", "lexical+second", "semantic+second"] {
+        let command = if mode.ends_with("+second") { "explore-all" } else { "find" }
+        let all = Counts {}
+        let chat = Counts {}
+        let notes = Counts {}
+        for q in queries {
+            if q.answer.is_empty() || q.source.is_empty() || q.library.is_empty() {
+                fail std.Malformed { at: 0 }
+            }
+            let cmd: Vec<str> = [command.clone(), path.clone(), q.text.clone()]
+            if mode.starts_with("semantic") {
+                cmd.push("--semantic")
+                cmd.push(port.clone())
+            } else if !mode.starts_with("lexical") {
+                cmd.push("--hybrid")
+                cmd.push(port.clone())
+                cmd.push("--weights")
+                cmd.push(mode.clone())
+            }
+            let start = std.sys.Clock.now()
+            let raw = cli(binary, cmd)?
+            let micros = (std.sys.Clock.now() - start) / 1000
+            let page = std.json.decode<Ranked>(raw)?
+            observe(mut all, page, q, micros)
+            if q.library == "opencode" { observe(mut chat, page, q, micros) }
+            if q.library == "obsidian" { observe(mut notes, page, q, micros) }
+        }
+        summary("$mode all", mut all)?
+        if chat.queries > 0 && notes.queries > 0 {
+            summary("$mode opencode", mut chat)?
+            summary("$mode obsidian", mut notes)?
+        }
+    }
+}
+
+priv fn fusion(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error, std.sys.Nonzero } {
+    if args.len() == 5 {
+        let probes = std.json.decode<Probes>(std.sys.Fs.read_text(args[4])?)?
+        compare(args[0], args[1], args[3], probes.queries)?
+        return
+    }
+    let corpus = std.json.decode<Corpus>(std.sys.Fs.read_text("bench/fusion.json")?)?
+    let dir = std.r#test.TempDir.with_prefix("harkback-fusion")?
+    defer { std.r#test.TempDir.close_quiet(move dir) }
+    let root = std.r#test.TempDir.path(dir)
+    seed(root, corpus.sources)?
+    for name in ["opencode", "obsidian"] {
+        let path = "$root/library.json"
+        let notes = name == "obsidian"
+        let source = if notes { "$root/vault" } else { "$root/source.db" }
+        let link = Link {
+            name: name.clone(), cache: std.sys.Fs.resolve("$root/$name")?,
+            source: std.sys.Fs.resolve(source)?, adapter: std.sys.Fs.resolve("adapters/$name.lua")?
+        }
+        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(Library { sources: [move link] })))?
+        let _ = cli(args[0], ["sync-all", path.clone(), "--embed", args[1].clone()])?
+        let queries = corpus.queries.clone()
+        for q in mut queries {
+            q.library = name.clone()
+            if notes { q.source.push(".md") }
+        }
+        std.sys.Stdio.write_out("$name\n")?
+        compare(args[0], args[1], path, queries)?
+    }
+}

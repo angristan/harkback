@@ -36,7 +36,7 @@ priv fn references_match(words: Vec<tallyho.Token>, passage: str) -> bool fails 
     true
 }
 
-priv fn select_recall(page: tallyho.PassagePage, words: Vec<tallyho.Token>, semantic: bool)
+priv fn select_recall(page: SearchPage, words: Vec<tallyho.Token>, semantic: bool)
     -> str fails { tallyho.Error } {
     if page.hits.is_empty() { return "" }
     let top = page.hits[0]

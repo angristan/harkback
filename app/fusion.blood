@@ -1,0 +1,86 @@
+namespace harkback
+
+@derive(Copy)
+priv struct Weights { lexical: f64 = 1.0, vector: f64 = 1.0 }
+
+priv fn parse_weights(text: str) -> Weights fails { tallyho.Error } {
+    let pair = std.text.split_once(text, ":") catch { _ => fail tallyho.Error.Invalid }
+    let left = std.text.parse_u64(pair.before) catch { _ => fail tallyho.Error.Invalid }
+    let right = std.text.parse_u64(pair.after) catch { _ => fail tallyho.Error.Invalid }
+    if left == 0 || left > 100 || right == 0 || right > 100 { fail .Invalid }
+    Weights { lexical: left.to_f64(), vector: right.to_f64() }
+}
+
+@derive(std.Json)
+priv struct SearchHit {
+    id: str
+    source: str
+    score: f64
+    lexical: Option<tallyho.PassageEvidence>
+    vector: Option<tallyho.PassageEvidence>
+    passage: tallyho.PassageChunk
+    @std.Json(omit_empty: true) other_passage: Option<tallyho.PassageChunk> = .None
+    @std.Json(omit_empty: true) second_match: Option<tallyho.PassageAlternative> = .None
+    before: Vec<tallyho.PassageChunk> = []
+    after: Vec<tallyho.PassageChunk> = []
+}
+
+@derive(std.Json)
+priv struct SearchPage {
+    generation: u64
+    scope: str
+    candidates: u64
+    exact_fallback: bool
+    hits: Vec<SearchHit> = []
+}
+
+// Tallyho reports both winning ordinals but materializes only the stronger
+// branch. Read the other through the same snapshot with exact source and
+// ordinal filters. Reuse the query vector; no second encoder request.
+priv fn other_passage(index: tallyho.Index, q: tallyho.PassageQuery, hit: tallyho.PassageHit)
+    -> Option<tallyho.PassageChunk> fails { tallyho.Error } {
+    let .Some(l) = hit.lexical else { return .None }
+    let .Some(v) = hit.vector else { return .None }
+    if l.ordinal == v.ordinal { return .None }
+    let ordinal = if hit.passage.ordinal == l.ordinal { v.ordinal } else { l.ordinal }
+    // Exploration may already have materialized the other winner.
+    if hit.second_match is .Some(second) && second.passage.ordinal == ordinal {
+        return .Some(second.passage.clone())
+    }
+    for p in hit.before { if p.ordinal == ordinal { return .Some(p.clone()) } }
+    for p in hit.after { if p.ordinal == ordinal { return .Some(p.clone()) } }
+    let other = tallyho.PassageQuery {
+        scope: q.scope.clone(), embedding: q.embedding.clone(), k: 1, context: 0
+    }
+    other.lexical.tags = q.lexical.tags.clone()
+    other.lexical.ranges = q.lexical.ranges.clone()
+    other.lexical.allowed_ids = q.lexical.allowed_ids.clone()
+    other.lexical.tags.push(tallyho.Field { name: "source", value: hit.source.clone() })
+    other.lexical.ranges.push(tallyho.Range { name: "ordinal", low: ordinal.to_i64(), high: ordinal.to_i64() })
+    let page = tallyho.search_passages(index, other)?
+    if page.hits.len() != 1 || page.hits[0].source != hit.source ||
+       page.hits[0].passage.ordinal != ordinal { fail .Corrupt }
+    .Some(page.hits[0].passage.clone())
+}
+
+priv fn lookup(root: str, state: State, q: tallyho.PassageQuery) -> SearchPage
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    let index = tallyho.open_index("$root/index")?
+    defer tallyho.close(move index)
+    if tallyho.stats(index).generation != state.generation { fail .Uncertain }
+    let page = tallyho.search_passages(index, q)?
+    let results = SearchPage {
+        generation: page.generation, scope: move page.scope, candidates: page.candidates,
+        exact_fallback: page.exact_fallback
+    }
+    for hit in move page.hits {
+        let other = other_passage(index, q, hit)?
+        results.hits.push(SearchHit {
+            id: move hit.id, source: move hit.source, score: hit.score,
+            lexical: hit.lexical, vector: hit.vector, passage: move hit.passage,
+            other_passage: move other, second_match: move hit.second_match,
+            before: move hit.before, after: move hit.after
+        })
+    }
+    move results
+}
