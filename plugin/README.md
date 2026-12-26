@@ -122,7 +122,9 @@ It matches prompt IDs and text to avoid searching attachments or synthetic
 messages. Prompts over 1,024 UTF-8 bytes or 16 significant terms are skipped.
 Short acknowledgments usually have too few terms: the minimum is two distinct
 terms after filtering common English and French words, or one alphanumeric
-code such as `AX714`. Generic follow-ups like “What about the second option?”
+code such as `AX714`. The plugin skips some common credential patterns
+and long tokens. Keep secrets out of prompts: the checks are incomplete.
+Generic follow-ups like “What about the second option?”
 skip the lookup. The plugin matches configured aliases on the original text
 before dropping conversational words.
 

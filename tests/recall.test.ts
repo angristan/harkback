@@ -61,6 +61,15 @@ test("references mode sends only read arguments even for a unique exact match", 
   }
 })
 
+test("skip credential-shaped prompts before sending lookup terms", async () => {
+  const t = trial([])
+  for (const text of ["check demo password=example", "Authorization: Bearer synthetic", "test https://demo:example@localhost"]) {
+    t.prompt(text, text)
+    await t.send(text, text)
+  }
+  expect(t.calls).toEqual([])
+})
+
 test("ambiguous matches yield diverse pointers, favoring a recent conversation", async () => {
   const chat = (source: string, updated: number) => ({ ...hit(source, sentence, "user"), title: "Boot fit", updated })
   const t = trial([chat("old", 1600000000000), chat("new", 1700000000000), hit("Gear.md"), hit("current")])

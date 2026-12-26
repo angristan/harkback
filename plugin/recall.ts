@@ -229,6 +229,10 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
+// Skip obvious credential-bearing prompts before splitting punctuation
+// or passing terms to local archive readers. This is not a secret scanner.
+const credential = /\b(?:bearer\s+|(?:password|passwd|secret|token|api[ _-]?key)\s*[:=]|(?:gh[pousr]_|github_pat_|sk-|AKIA)[\w-]{12,}|[\w-]{32,})|-----BEGIN [\w ]*PRIVATE KEY-----|:\/\/[^\s/@]+:[^\s/@]+@/i
+
 type Turn = {
   session: string
   digest: string
@@ -251,6 +255,7 @@ export function recall(
     prompt({ sessionID, messageID, prompt, metadata }: SessionPrompt) {
       const query = prompt.text
       if (metadata?.sessionOrigin || !query || query.includes("\0") || Buffer.byteLength(query) > 1024) return
+      if (credential.test(query)) return
       const terms = topic(query, expand(query))
       if (!terms || turns.has(messageID)) return
       if (turns.size >= 128) turns.delete(turns.keys().next().value!)
