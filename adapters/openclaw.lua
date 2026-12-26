@@ -62,12 +62,15 @@ return {
             ORDER BY t.session_id, t.seq
         ) GROUP BY id ORDER BY id
     ]],
+    -- Bind the session ID as a join key. With an expression on the right
+    -- of WHERE, bsqlite scans the full event table for each sequence range.
     messages_sql = [[
         SELECT CAST(t.seq AS TEXT) AS id, t.message_role AS role,
                t.event_json AS event, t.event_zstd AS event_zstd
-        FROM transcript_events t JOIN session_windows w ON w.session_id = t.session_id
-        WHERE t.session_id = substr(?1, instr(?1, ':') + 1)
-          AND (CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id) = ?1
+        FROM (SELECT substr(?1, instr(?1, ':') + 1) AS sid) v
+        JOIN transcript_events t ON t.session_id = v.sid
+        JOIN session_windows w ON w.session_id = t.session_id
+        WHERE (CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id) = ?1
           AND t.message_role IN ('user', 'assistant')
         ORDER BY t.seq
     ]]
