@@ -13,13 +13,13 @@ function hit(source: string, text = sentence, role = "note"): Hit {
   }
 }
 
-function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true) {
+function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true, referencesOnly = false) {
   const calls: string[] = []
   const hooks = recall(async q => {
     calls.push(q)
     if (fail) throw Error("unavailable")
     return hits
-  }, async () => root, aliases)
+  }, async () => root, aliases, referencesOnly)
   const prompt = (id = "one", text = question, session = "current") => {
     hooks.prompt({ messageID: id, sessionID: session, prompt: { text } } as Parameters<typeof hooks.prompt>[0])
   }
@@ -48,6 +48,16 @@ test("quotes only a unique exact authored line; does not inject nearby text", as
   t.prompt()
   expect(await t.send()).toEqual([{ library: "notes", source: "Gear.md", quote: sentence }])
   expect(t.calls).toEqual(["ski boots"])
+})
+
+test("references mode sends only read arguments even for a unique exact match", async () => {
+  for (const h of [hit("Gear.md"), hit("thread", sentence, "user")]) {
+    const t = trial([{ ...h, title: "Boot fit", updated: 1700000000000 }], false, [], true, true)
+    t.prompt()
+    const ref = h.library === "notes" ? { library: "notes", source: "Gear.md" }
+      : { library: "chat", source: "thread", message: "m1" }
+    expect(await t.send()).toEqual([ref])
+  }
 })
 
 test("ambiguous matches yield diverse pointers, favoring a recent conversation", async () => {

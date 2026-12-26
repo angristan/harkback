@@ -53,8 +53,8 @@ export default Plugin.define({
       throw new Error("Invalid Harkback embedding port.")
     }
 
-    if (autoRecall !== undefined && typeof autoRecall !== "boolean") {
-      throw new Error("Harkback autoRecall must be a boolean.")
+    if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references") {
+      throw new Error('Harkback autoRecall must be a boolean or "references".')
     }
     if (autoRecall) {
       const hooks = recall(async query => {
@@ -72,7 +72,7 @@ export default Plugin.define({
         pending.child.stdin?.on("error", () => {}).end(query)
         const { stdout } = await pending
         return decodeSuggestions(JSON.parse(stdout)).hits
-      }, async sessionID => !(await ctx.session.get({ sessionID })).parentID, ctx.options.recallAliases)
+      }, async sessionID => !(await ctx.session.get({ sessionID })).parentID, ctx.options.recallAliases, autoRecall === "references")
       await ctx.session.hook("prompt", hooks.prompt)
       await ctx.session.hook("context", hooks.context)
     }

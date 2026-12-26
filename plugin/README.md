@@ -58,7 +58,12 @@ keys to the plugin's `options` in a trusted OpenCode configuration:
 "recallAliases": [["ski boots", "chaussures de ski"]]
 ```
 
-`autoRecall` defaults to `false`. With it enabled, eligible prompts trigger
+`autoRecall` defaults to `false`. Set it to `"references"` to send only the
+library, source and optional message IDs. This omits quotes, titles and
+dates, but a note's source ID still reveals its relative path. Set it to
+`true` to allow short excerpts and metadata as well.
+
+With either mode enabled, eligible prompts trigger
 keyword search, or hybrid search if `port` is set. Hybrid mode sends the extracted
 search terms and any matching aliases to the configured local encoder. The
 plugin adds selected evidence to the primary model request as untrusted
