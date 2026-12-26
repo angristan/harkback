@@ -259,6 +259,84 @@ test "hybrid keeps both cited winners, flips the primary with weights and embeds
     }
 }
 
+test "only same-passage support promotes a vector match in the wider page" {
+    let hit = SearchHit {
+        id: "x", source: "s", score: 0.1, passage: tallyho.PassageChunk { ordinal: 1, text: "x", parts: [] },
+        vector: .Some(tallyho.PassageEvidence { rank: 5, ordinal: 1, score: 0.75, contribution: 0.1 }),
+        lexical: .Some(tallyho.PassageEvidence { rank: 3, ordinal: 0, score: 9.0, contribution: 0.01 })
+    }
+    assert keep_candidate(6, hit.vector) && cross_collection_score(hit) == 0.75
+    hit.lexical = .Some(tallyho.PassageEvidence { rank: 3, ordinal: 1, score: 9.0, contribution: 0.01 })
+    assert cross_collection_score(hit) == 0.79
+    hit.lexical = .Some(tallyho.PassageEvidence { rank: 4, ordinal: 1, score: 9.0, contribution: 0.01 })
+    assert cross_collection_score(hit) == 0.75
+    hit.vector = .Some(tallyho.PassageEvidence { rank: 6, ordinal: 1, score: 0.7, contribution: 0.1 })
+    assert !keep_candidate(6, hit.vector) && keep_candidate(5, hit.vector)
+    assert cross_collection_score(hit) == 0.7
+    hit.vector = .None
+    assert !keep_candidate(6, hit.vector) && keep_candidate(5, hit.vector)
+    assert cross_collection_score(hit) == -1.0
+}
+
+test "manual hybrid search recovers a vector winner buried under five local keyword matches" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-ranks")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let adapter = "$root/file.lua"
+        std.sys.Fs.write(adapter, std.bytes.of_str(FILE_ADAPTER))?
+        let large = Collection { name: "large", source: "$root/large", cache: "$root/a", adapter: adapter.clone() }
+        let small = Collection { name: "small", source: "$root/small", cache: "$root/b", adapter: adapter.clone() }
+        for item in [large.clone(), small.clone()] { std.sys.Fs.create_dir(item.source)? }
+        let rows: Vec<Row> = []
+        for i in 0..5 {
+            std.sys.Fs.write("${large.source}/$i.md", std.bytes.of_str("sleeper train timetable"))?
+            rows.push(unit_row(i, 0))
+        }
+        reply(move rows)
+        assert sync(large.cache, adapter, large.source, false, 1234)?.index.encoded == 5
+        std.sys.Fs.write("${large.source}/trip.md", std.bytes.of_str("Départ en couchette, hall Alsace."))?
+        reply([unit_row(0, 1)])
+        assert sync(large.cache, adapter, large.source, false, 1234)?.index.encoded == 1
+        std.sys.Fs.write("${small.source}/trip.md", std.bytes.of_str("sleeper train models"))?
+        reply([unit_row(0, 0)])
+        assert sync(small.cache, adapter, small.source, false, 1234)?.index.encoded == 1
+        reply([unit_row(0, 1)])
+        let query = "sleeper train"
+        let weights = parse_weights("1:8")?
+        let lib = Library { sources: [small.clone(), large.clone()], weights: "1:8" }
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        for verb in ["find-hybrid", "explore-hybrid"] {
+            let page = find_all(lib, query, 1234, false, verb == "explore-hybrid", weights)?
+            assert page.hits.len() == 5
+            let best = page.hits[0]
+            assert best.library == "large" && best.source == "trip.md" && best.passage.text.contains("Alsace")
+            assert best.score > 0.99 && best.local_score < page.hits[1].local_score
+            assert best.vector.is_none() && best.lexical.is_none()
+            let balanced = find_all(lib, query, 1234, false, false)?
+            assert balanced.hits[0].library == "large" && balanced.hits[0].source == "trip.md"
+            http.ClientStubCtrl.clear_requests()
+            let context = SearchContext {}
+            let raw = answer(lib, mut readers, [verb.clone(), query.clone()], 1234, mut context)?
+            assert raw == std.json.encode(page) && http.ClientStubCtrl.request_count() == 1
+            lib.sources.reverse()
+        }
+        for term in ["sleeper", "sleeper ?", "\"sleeper train\""] {
+            let page = find_all(lib, term, 1234, false, false, weights)?
+            assert page.hits[0].library == "small" && page.hits[0].score == page.hits[0].local_score
+        }
+        let priority = find_all(lib, query, 1234, false, false, parse_weights("2:1")?)?
+        assert priority.hits[0].library == "small" && priority.hits[0].score == priority.hits[0].local_score
+        let automatic = suggest(lib, query, 1234)?
+        assert automatic.hits.len() == 6 && automatic.hits[0].library == "small"
+        assert !(automatic.hits.any { h => h.library == "large" && h.source == "trip.md" })
+        let only = Library { sources: [large.clone()] }
+        let local = find_all(only, query, 1234, false, false, weights)?
+        assert local.hits.len() == 5 && !(local.hits.any { h => h.source == "trip.md" })
+    }
+}
+
 test "fusion weights must be two bounded positive integers" {
     for text in ["", "2", "0:1", "12:0", "1:101", "101:1", "-1:2", "1:1:2", "1.5:2", "1:"] {
         assert (try parse_weights(text)).ok().is_none()

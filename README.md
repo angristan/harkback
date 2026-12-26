@@ -84,8 +84,8 @@ h="$out/bin/harkback"
 * `find` returns up to five hits across the library. It interleaves lexical
   ranks, using the local score to break ties. Scores depend on each
   collection's term statistics. For vector caches, pass `--semantic PORT`
-  or `--hybrid PORT` to compare cosines or local fusion scores. Both modes
-  encode the query once. See [embedding setup](#local-semantic-and-hybrid-search).
+  to compare cosines or `--hybrid PORT` to [combine keyword and vector
+  matches](#hybrid-search). Both modes encode the query once.
 * `explore-all` adds neighboring passages and an optional second match.
   Look for corrections and alternative explanations before citing a result.
 * `read` takes a hit's `library` and `source`. It checks the adapter and
@@ -406,12 +406,29 @@ semantic search. Each must be an integer from 1 to 100. The default is
 to 100 sources per method and sums
 `weight / (60 + rank)` for each method that found the source. Changing
 the ratio can change both the source order and the excerpt shown first.
-Scores are comparable within a query using the same weights.
+
+For manual searches across two or more vector collections, a weak match
+can rank first in a small collection. To compare match strength across
+collections, `find` and `explore-all` use the following rule when every
+collection has vectors, the query has multiple clauses and the vector
+weight is at least the keyword weight:
+
+1. Inspect up to 20 results per collection in local fusion order. Keep
+   the first five and any others in that page ranked 1–5 by vector search.
+2. Set `score` to cosine similarity. Add 0.04 when the same passage also
+   ranks in the collection's first three keyword matches. A source without
+   vector evidence gets −1. The bonus can take the score above 1.
+3. Return the best five across the library. Break ties by the original
+   fusion score (`local_score`), then collection name and source ID.
+
+Single words, standalone quoted phrases and keyword-heavy queries keep
+the local fusion order. [Mixed libraries](#hybrid-conversations-and-keyword-only-notes)
+use a separate rule. Automatic suggestions keep their own candidate list.
 
 `passage` comes from the method that contributed more to that source's
-score. Semantic search wins a tie. If both methods contributed different
-passages, `other_passage` contains the other winner with its own message
-IDs and byte offsets. It adds no score. The optional `second_match` in
+local fusion score. Semantic search wins a tie. If the methods picked
+different passages, `other_passage` contains the other winner with its
+own message IDs and byte offsets. The optional `second_match` in
 exploration is still the runner-up from the primary method. Passages may
 overlap with the neighbors; deduplicate by collection, source and ordinal.
 See [the fusion benchmark](bench/README.md#hybrid-weights-and-passages)

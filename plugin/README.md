@@ -104,7 +104,9 @@ If the two methods prefer different passages in a hit, inspect both
 ## Use the tools
 
 1. Call `memory_search` with `query` and optional `mode` (default `lexical`).
-2. Call `memory_explore` with the same arguments for neighboring passages.
+2. If a decision may have changed, call `memory_explore` with the same
+   query and mode. Check neighboring passages for corrections before
+   citing the decision. A close match can describe an earlier proposal.
 3. Pass a hit's `library` name and `source` ID to `memory_read`. To locate a
    message, pass `passage.parts[i].message_id` as `message`. To continue a
    page, pass `next` as `cursor` and repeat the same message filter if set.

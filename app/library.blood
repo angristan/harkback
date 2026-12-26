@@ -101,8 +101,9 @@ priv fn close_reader(move reader: Reader) {
 }
 
 priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: State,
-                       q: tallyho.PassageQuery) -> SearchPage needs { std.sys.Fs } fails { tallyho.Error } {
-    if !reuse { return lookup(root, state, q)? }
+                       q: tallyho.PassageQuery, rerank: bool = false) -> SearchPage
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    if !reuse { return lookup(root, state, q, rerank)? }
     for i in 0..readers.len() {
         if readers[i].root != root { continue }
         let _ = tallyho.reload_if_changed("$root/index", mut readers[i].index) catch {
@@ -113,11 +114,11 @@ priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: 
                 fail e
             }
         }
-        return search_index(readers[i].index, state, q)?
+        return search_index(readers[i].index, state, q, rerank)?
     }
     let index = tallyho.open_index("$root/index")?
     readers.push_linear(Reader { root: root.clone(), index: move index })
-    search_index(readers[readers.len() - 1].index, state, q)?
+    search_index(readers[readers.len() - 1].index, state, q, rerank)?
 }
 
 priv fn suggest(lib: Library, query: str, port: u64) -> Results
@@ -163,6 +164,11 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         }
         request.lexical = tallyho.parse_with_options(text[0..end], tallyho.ParseOptions { punctuation: true })?
     }
+    // A collection's first result can be a weak match across the library.
+    // Keep local fusion for single clauses and keyword-heavy searches.
+    let rerank = port != 0 && !semantic && !suggesting && !mixed && lib.sources.len() > 1 &&
+                 weights.vector >= weights.lexical && request.lexical.clauses.len() > 1
+    if rerank { request.k = 20 }
     let words = Set.new<str>()
     if mixed || suggesting {
         for token in tallyho.tokenize(query, tallyho.Tokenizer {})? {
@@ -191,10 +197,11 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             request.embedding = context.embedding.clone()
         }
         let page = if mixed && item.lexical_only { library_lookup(mut readers, reuse, item.cache, state, lexical)? }
-                   else { library_lookup(mut readers, reuse, item.cache, state, request)? }
+                   else { library_lookup(mut readers, reuse, item.cache, state, request, rerank)? }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
-            let score = if port == 0 || mixed { 1.0 / (61 + i).to_f64() } else { hit.score }
+            let score = if port == 0 || mixed { 1.0 / (61 + i).to_f64() }
+                        else if rerank { cross_collection_score(hit) } else { hit.score }
             let terms: Option<u64> = if mixed { .Some(coverage(words, hit, item.lexical_only)?) } else { .None }
             let methods: Option<u64> = if mixed {
                 .Some(if hit.lexical.is_some() && hit.vector.is_some() { 2 } else { 1 })

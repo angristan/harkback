@@ -34,6 +34,19 @@ priv struct SearchPage {
     hits: Vec<SearchHit> = []
 }
 
+priv fn keep_candidate(rank: u64, vector: Option<tallyho.PassageEvidence>) -> bool {
+    rank <= 5 || (vector is .Some(v) && v.rank <= 5)
+}
+
+// Only reward keywords in the vector's own passage.
+priv fn cross_collection_score(hit: SearchHit) -> f64 {
+    let .Some(v) = hit.vector else { return -1.0 }
+    if hit.lexical is .Some(l) {
+        if l.rank <= 3 && l.ordinal == v.ordinal { return v.score + 0.04 }
+    }
+    v.score
+}
+
 // Tallyho reports both winning ordinals but materializes only the stronger
 // branch. Read the other through the same snapshot with exact source and
 // ordinal filters. Reuse the query vector; no second encoder request.
@@ -63,14 +76,14 @@ priv fn other_passage(index: tallyho.Index, q: tallyho.PassageQuery, hit: tallyh
     .Some(page.hits[0].passage.clone())
 }
 
-priv fn lookup(root: str, state: State, q: tallyho.PassageQuery) -> SearchPage
+priv fn lookup(root: str, state: State, q: tallyho.PassageQuery, rerank: bool = false) -> SearchPage
     needs { std.sys.Fs } fails { tallyho.Error } {
     let index = tallyho.open_index("$root/index")?
     defer tallyho.close(move index)
-    search_index(index, state, q)?
+    search_index(index, state, q, rerank)?
 }
 
-priv fn search_index(index: tallyho.Index, state: State, q: tallyho.PassageQuery) -> SearchPage
+priv fn search_index(index: tallyho.Index, state: State, q: tallyho.PassageQuery, rerank: bool) -> SearchPage
     fails { tallyho.Error } {
     if tallyho.stats(index).generation != state.generation { fail .Uncertain }
     let page = tallyho.search_passages(index, q)?
@@ -78,7 +91,12 @@ priv fn search_index(index: tallyho.Index, state: State, q: tallyho.PassageQuery
         generation: page.generation, scope: move page.scope, candidates: page.candidates,
         exact_fallback: page.exact_fallback
     }
+    let rank: u64 = 0
     for hit in move page.hits {
+        rank += 1
+        // Discard extra candidates before another snapshot lookup for a
+        // different winning passage.
+        if rerank && !keep_candidate(rank, hit.vector) { continue }
         let other = other_passage(index, q, hit)?
         results.hits.push(SearchHit {
             id: move hit.id, source: move hit.source, score: hit.score,

@@ -89,7 +89,7 @@ export default Plugin.define({
     await ctx.tool.transform((editor) => {
       for (const [name, command, description] of [
         ["memory_search", "find", "Find matching passages in the configured library."],
-        ["memory_explore", "explore-all", "Repeat a search with neighboring passages to check context."],
+        ["memory_explore", "explore-all", "Repeat the same query and mode to see neighboring passages. Check for later corrections before citing a decision that may have changed."],
       ] as const) {
         editor.add({
           name,
