@@ -228,7 +228,9 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
   const kinds = new Set<boolean>()
   // Try one of each kind first. Keep each quote attached to its citation.
   for (const diverse of [true, false]) {
-    for (const { hit, message, note, quote } of ranked) {
+    for (const { hit, message, note, quote, strength } of ranked) {
+      // Only a full match can justify a second reference.
+      if (sources.size && strength !== 3) break
       const id = key(hit)
       if (sources.has(id) || recent.has(id) || (diverse && kinds.has(note))) continue
       // The Desktop RPC accepts only JSON values, including in optional fields.
@@ -244,9 +246,9 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
       refs.push(ref)
       sources.add(id)
       kinds.add(note)
-      if (sources.size === 3) break
+      if (sources.size === 2) break
     }
-    if (sources.size === 3) break
+    if (sources.size === 2) break
   }
   return { text: lines.length ? block(lines) : "", sources, refs }
 }

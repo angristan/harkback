@@ -289,14 +289,30 @@ test("three terms in the same explanation can support a pointer across lines", a
   expect(await t.send("detail", text)).toEqual([{ library: "chat", source: "thread", message: "m1" }])
 })
 
-test("partial matches keep retrieval order ahead of recency", async () => {
+test("only the first partial match survives, in retrieval order ahead of recency", async () => {
   const t = trial([
     { ...hit("first", "ski boots", "user"), updated: 1500000000000 },
     { ...hit("latest", "ski boots", "user"), updated: 1700000000000 },
   ])
   const text = "ski boots liners"
   t.prompt("detail", text)
-  expect((await t.send("detail", text))[0].source).toBe("first")
+  expect((await t.send("detail", text)).map(r => r.source)).toEqual(["first"])
+})
+
+test("a partial match cannot fill the second slot, even for a different source kind", async () => {
+  const text = "ski boots liners"
+  const t = trial([hit("Gear.md"), hit("thread", "ski boots", "user")], false, [], true, true)
+  t.prompt("detail", text)
+  expect(await t.send("detail", text)).toEqual([{ library: "notes", source: "Gear.md" }])
+})
+
+test("keep at most two full matches and suppress only the sources actually shown", async () => {
+  const text = "AX714"
+  const t = trial(["a", "b", "c"].map(id => hit(id, text, "user")), false, [], true, true)
+  t.prompt("first", text)
+  expect((await t.send("first", text)).map(r => r.source)).toEqual(["a", "b"])
+  t.prompt("again", text)
+  expect((await t.send("again", text, ["first"])).map(r => r.source)).toEqual(["c"])
 })
 
 test("an explicit phrase survives filtering when it contains conversational words", async () => {

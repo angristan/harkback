@@ -188,8 +188,10 @@ by at least 0.05. Both must appear in that collection's returned candidates.
 
 The plugin looks for both notes and conversations, preferring notes and
 recent chats on full matches. Partial matches keep search order within each
-kind of source. The block holds up to three references in **300 UTF-8
-bytes** including labels and JSON escaping. This is a conservative budget
+kind of source. The plugin suggests one source by default. It can add a
+second only if that source matches all search terms, including any terms
+covered by a configured alias. The block fits in **300 UTF-8 bytes**
+including labels and JSON escaping. This is a conservative budget
 for byte-level tokenizers. It drops optional details or whole references to
 fit. Automatic lookups have a 100 ms timeout. This covers the socket
 exchange through EOF or the CLI invocation (with search terms on stdin).
