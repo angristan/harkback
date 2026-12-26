@@ -29,11 +29,11 @@ test("only injected pointers and tool identities survive, once across retries an
   const event = context()
   event.messages.push({ id: "skill", role: "user", content: [] })
   log.context(event as any)
-  log.after({ ...call, input: { query: "private" }, result: { content: "private" } } as any)
+  log.after({ ...call, input: { query: "private" }, result: { content: "private", metadata: { matches: 3 } } } as any)
   log.after(call as any)
   log.after({ ...call, id: "read", tool: "memory_read", input: ref } as any)
   log.after({ ...call, id: "other", tool: "shell" } as any)
-  log.after({ ...call, id: "failed", tool: "memory_read", status: "error", input: ref } as any)
+  log.after({ ...call, id: "failed", tool: "memory_read", status: "error", input: { source: sessionID } } as any)
   expect(log.list("other")).toEqual([])
   expect(log.list(sessionID)).toHaveLength(1)
   const [item] = log.list(sessionID)
@@ -42,6 +42,8 @@ test("only injected pointers and tool identities survive, once across retries an
   expect(item.suggested).toStrictEqual([ref])
   expect(log.list(sessionID)).toStrictEqual(JSON.parse(JSON.stringify(log.list(sessionID))))
   expect(item.calls).toHaveLength(3)
+  expect(item.calls[0].count).toBe(3)
+  expect(item.calls[2].current).toBe(true)
   expect(item.calls[1].opened).toEqual(ref)
   expect(item.calls[2].failed).toBe(true)
   expect(item.calls[2].opened).toBeUndefined()
@@ -98,7 +100,7 @@ function desktop() {
   runInNewContext(code, {
     module, task: { defer: schedule, spawn: schedule },
     require: (id: string) => id === "@opencode/plugin" ? { defineWindow: (fn: Function) => fn } :
-      { col: node, row: node, text: (value: string) => value },
+      { col: node, row: node, box: node, icon: (name: string) => name, text: (value: string) => value },
   })
   module.exports({
     GetService: (name: keyof typeof services) => services[name],
@@ -129,12 +131,14 @@ test("footer batches summaries, expands suggestions and opens exactly the reques
   expect(row.props.label).toContain("12 ms recall")
   row.props.onPress()
   const rows = gui.footer().children
-  expect(rows[1]).toContain("Gear.md")
-  await rows[2].props.onPress()
+  expect(rows[2].children).toContain("Gear.md")
+  await rows[3].props.onPress()
   expect(gui.requests[1]).toBe("GET:/api/session/s/message/second")
   const text = JSON.stringify(gui.specs.dialog.render())
   expect(text).toContain("boots")
-  expect(text).toContain("hits")
+  expect(text).toContain("No matches")
+  gui.specs.dialog.render().children[2].children[0].children[1].props.onPress()
+  expect(JSON.stringify(gui.specs.dialog.render())).toContain("hits")
   gui.specs.dialog.onDismiss()
   expect(gui.specs.dialog.render()).toBeNull()
   row.props.onPress()
@@ -152,8 +156,8 @@ test("an empty turn stays hidden and a later read appears on completion", async 
   const row = gui.footer().children[0]
   expect(row.props.label).toContain("1 read")
   row.props.onPress()
-  const read = gui.footer().children[1]
-  expect(read.props.label).toContain("Opened")
+  const read = gui.footer().children[2]
+  expect(read.props.label).toContain("Gear.md")
   await read.props.onPress()
   expect(JSON.stringify(gui.specs.dialog.render())).toContain("no longer available")
 })
@@ -181,4 +185,64 @@ test("the message menu spans idle markers and pages without mixing adjacent repl
   expect(rows).toHaveLength(2)
   await rows[1].props.onPress()
   expect(JSON.stringify(gui.specs.dialog.render())).toContain("boots")
+})
+
+test("suggestions reveal the full reference locally and collapse with the footer", async () => {
+  const gui = desktop()
+  const source = "Notes/Winter/Gear.md"
+  gui.set([{ prompt: "u", suggested: [{ ...ref, source, message: "body" }], calls: [] }])
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const suggestion = gui.footer().children[2]
+  expect(suggestion.children).toContain("Gear.md")
+  expect(suggestion.children).not.toContain(source)
+  suggestion.props.onPress()
+  expect(gui.footer().children[3]).toBe(`notes\n${source}\nbody`)
+  gui.footer().children[0].props.onPress()
+  gui.footer().children[0].props.onPress()
+  expect(gui.footer().children).toHaveLength(3)
+  expect(gui.requests).toEqual(["activity:s"])
+})
+
+test("Explore shows context and additional matches without repeating adjacent passages", async () => {
+  const gui = desktop()
+  const passage = (ordinal: number, text: string) => ({ ordinal, text })
+  const after = passage(3, "Correction")
+  const hit = { ...ref, passage: passage(2, "Original"), before: [passage(1, "Earlier")],
+    after: [after], second_match: { passage: after }, other_passage: passage(4, "Related") }
+  const tool = "memory_explore"
+  gui.set([{ prompt: "u", suggested: [], calls: [{ ...call, tool, count: 1 }] }])
+  gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: { ...part.state,
+    content: [{ type: "text", text: JSON.stringify({ hits: [hit] }) }] } }] } })
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const row = gui.footer().children[2]
+  expect(row.children).toContain("1 match")
+  expect(row.children).toContain("View")
+  await row.props.onPress()
+  const details = gui.specs.dialog.render().children[2].children
+  expect(details.slice(1)).toEqual(["notes / Gear.md", "Before", "Earlier", "Match", "Original",
+    "After", "Correction", "Related passage", "Related"])
+  gui.specs.dialog.render().children[1].props.onPress()
+  expect(gui.specs.dialog.render().children).toHaveLength(2)
+})
+
+test("a failed read of the active conversation shows its saved error", async () => {
+  const gui = desktop()
+  const tool = "memory_read"
+  gui.set([{ prompt: "u", suggested: [], calls: [{ ...call, tool, current: true, failed: true }] }])
+  gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: {
+    status: "error", input: { library: "opencode", source: "s" }, error: { message: "Saved failure" },
+  } }] } })
+  gui.footer()
+  await gui.flush()
+  const toggle = gui.footer().children[0]
+  expect(toggle.props.label).toBe("Memory · 1 failed")
+  toggle.props.onPress()
+  const row = gui.footer().children[2]
+  expect(row.children).toContain("This conversation")
+  await row.props.onPress()
+  expect(gui.specs.dialog.render().children[2].children).toContain("Saved failure")
 })

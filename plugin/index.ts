@@ -74,7 +74,8 @@ export default Plugin.define({
     async function run(command: "find" | "explore-all" | "read", args: string[], signal: AbortSignal) {
       const { hits, library: name, source, messages, next } = await lookup(command, args, signal)
       const result = command === "read" ? { library: name, source, messages, next } : { hits }
-      return { content: JSON.stringify({ warning, ...result }) }
+      const content = JSON.stringify({ warning, ...result })
+      return command === "read" ? { content } : { content, metadata: { matches: hits.length } }
     }
 
     await ctx.tool.transform((editor) => {
@@ -101,7 +102,7 @@ export default Plugin.define({
         description: `Read a page using a hit's library and source IDs. Optionally pass a passage part's message_id as message and pass the previous page's next as cursor. Repeat the same message filter across pages. ${warning}`,
         input: read,
         options: { codemode: false },
-        async execute({ library: name, source, message, cursor }, { signal }) {
+        async execute({ library: name, source, message, cursor }, { signal, sessionID }) {
           // A note's source ID can include subdirectories, e.g. Paris/Plan.md.
           if (!validID(name) || !source.split("/").every(validID) || (message !== undefined && !validID(message))) {
             throw new Error("Invalid Harkback identifier.")
@@ -109,7 +110,12 @@ export default Plugin.define({
           const args = [name, source]
           if (message !== undefined) args.push("--message", message)
           if (cursor !== undefined) args.push("--cursor", cursor)
-          return run("read", args, signal)
+          try {
+            return await run("read", args, signal)
+          } catch (error) {
+            if (source !== sessionID || signal.aborted) throw error
+            throw new Error("Could not verify this active conversation. It may have changed since indexing. Check the original message in the current chat.")
+          }
         },
       })
     })

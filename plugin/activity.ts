@@ -2,7 +2,10 @@ import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/ses
 import type { ToolHooks } from "@opencode/plugin/promise/tool"
 
 export type Reference = { library: string; source: string; message?: string }
-type Call = { id: string; messageID: string; tool: string; failed: boolean; opened?: Reference }
+type Call = {
+  id: string; messageID: string; tool: string; failed: boolean
+  opened?: Reference; count?: number; current?: boolean
+}
 type Activity = { prompt: string; suggested: Reference[]; ms?: number; calls: Call[]; omitted: number }
 
 // Only keep pointers. OpenCode already owns the inputs and results. The GUI
@@ -52,11 +55,15 @@ export function activity() {
         item.omitted++
       }
       const call: Call = { id, messageID, tool, failed: event.status === "error" }
-      if (tool === "memory_read" && !call.failed) {
+      if (tool === "memory_read" && event.input) {
         const { library, source } = event.input as Reference
-        if (typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
+        if (source === event.sessionID) call.current = true
+        if (!call.failed && typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
           call.opened = { library, source }
         }
+      } else if (event.status === "completed") {
+        const count = event.result?.metadata?.matches
+        if (Number.isSafeInteger(count) && count >= 0) call.count = count
       }
       item.calls.push(call)
     },
