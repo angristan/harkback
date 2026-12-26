@@ -146,10 +146,11 @@ For an eligible prompt, the agent can receive:
   lookup leaves the model request unchanged.
 
 The plugin looks for all the terms or a configured phrase within 16 words
-on one line. A partial match must contain at least half the terms, including
-a distinctive word. Two nearby terms can suffice in a note or user message.
-Three can support a pointer across up to 96 words in the same message,
-including in an assistant reply. Terms containing digits must match exactly
+on one line. For partial matches, the plugin counts distinctive words and
+at most one exact number. Three or more nearby terms must cover at least half the query.
+Two nearby words can suffice in a note or user message if they cover at
+least two thirds. Across lines, at least three words must cover two thirds
+of the query within 96 words of one message. Terms with digits must match exactly
 within the shorter window. The plugin skips message fragments marked as
 examples with phrases such as “if I mention…” or “for example…”. These heuristics can miss useful
 records and still admit incidental mentions.
@@ -169,8 +170,9 @@ It excludes OpenCode's session check and result processing.
 
 The plugin skips the current conversation, child sessions, cross-session
 prompts marked with `sessionOrigin`, and requests without `memory_read`.
-It matches prompt IDs and text to avoid searching attachments or synthetic
-messages. Prompts over 1,024 UTF-8 bytes or 16 significant terms are skipped.
+It matches the original prompt ID and text, then excludes file mentions
+and generated clipboard labels from the lookup. Prompts over 1,024 UTF-8
+bytes or 16 significant terms are skipped.
 Short acknowledgments usually have too few terms: the minimum is two distinct
 terms after filtering common English and French words, or one alphanumeric
 code such as `AX714`. The plugin skips some common credential patterns

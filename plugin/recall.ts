@@ -46,12 +46,17 @@ const framing = new Set(`all and any but check doing don explain find here make 
 const generic = new Set(`agree already another anything back best better bit continue
   different done else even example first give happens idea ideas last mean
   new next one option other part practice really recommendation result right same second
-  shorter something specific step still sure take thing things time try understand
+  shorter something specific step still take thing things time try understand
   update use way work works
   alors autre chose déjà encore exemple fois idée mieux même peu suite voir`.split(/\s+/))
 
+// Keep qualifiers in the query, especially negation, but don't count them
+// as a subject or let them supply the second word of a weak match.
+const qualifiers = new Set(`actually after before keep maybe never not nothing only
+  pretty quite seems simply sure though while après avant garder jamais peut rien seulement`.split(/\s+/))
+
 function distinctive(term: string) {
-  return !generic.has(term) && !/^\d+$/.test(term)
+  return !generic.has(term) && !qualifiers.has(term) && !/^\d+$/.test(term)
 }
 
 type Alias = { from: string[]; to: string[] }
@@ -59,7 +64,8 @@ type Alias = { from: string[]; to: string[] }
 function topic(text: string, extra: Alias[]) {
   const terms = anchors(text).filter(w => !framing.has(w) || extra.some(a => a.from.includes(w)))
   if (terms.length > 16 || (!extra.length && !terms.some(distinctive))) return
-  if (terms.length < 2 && !terms.some(w => /\d/.test(w) && /\p{L}/u.test(w))) return
+  if (!extra.length && terms.filter(w => !qualifiers.has(w)).length < 2 &&
+      !terms.some(w => /\d/.test(w) && /\p{L}/u.test(w))) return
   return terms
 }
 
@@ -111,6 +117,9 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
   if (illustrative(text)) return 0
   const lines = text.split(/\r?\n/).map(words)
   const numeric = terms.filter(w => /\d/.test(w))
+  // An exact number can support a subject ("HTTP 503"). Several numbers
+  // alone must never pass the partial-match threshold.
+  const numberBonus = numeric.some(w => /^\d+$/.test(w)) ? 1 : 0
 
   // Keep short matches and numeric constraints together on one line.
   // Three or more matching words may also support a pointer across lines
@@ -129,7 +138,11 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
         window.some((w, j) => w === to[0] && to.every((word, k) => window[j + k] === word))) : []
       const matched = terms.filter(w => window.includes(w) || aliases.some(a => a.from.includes(w)))
       if (close && matched.length === terms.length) return 3
-      if (matched.length >= minimum && matched.length * 2 >= terms.length && matched.some(distinctive)) best = 2
+      // Three nearby topic words can support a longer question. Require
+      // tighter coverage for scattered matches or a pair of words.
+      const count = matched.filter(distinctive).length + numberBonus
+      const required = close && count >= 3 ? terms.length / 2 : terms.length * 2 / 3
+      if (count >= minimum && count >= required) best = 2
     }
     return best
   }
@@ -242,8 +255,16 @@ type Turn = {
   session: string
   digest: string
   topic: string
+  mentions: [number, number][]
   result?: Promise<string>
   sources?: Set<string>
+}
+
+// Keep the original text for turn binding, and only offsets in the cache.
+// Ignore generated clipboard labels even if the client omitted file metadata.
+function searchText(text: string, mentions: [number, number][]) {
+  for (const [start, end] of mentions) text = text.slice(0, start) + " " + text.slice(end)
+  return text.replace(/@pasted-(?:image|audio)-\d+\.[a-z0-9]+\b/gi, " ")
 }
 
 export function recall(
@@ -259,13 +280,30 @@ export function recall(
   const turns = new Map<string, Turn>()
   return {
     prompt({ sessionID, messageID, prompt, metadata }: SessionPrompt) {
-      const query = prompt.text
-      if (metadata?.sessionOrigin || !query || query.includes("\0") || Buffer.byteLength(query) > 1024) return
-      if (credential.test(query)) return
+      const text = prompt.text
+      if (metadata?.sessionOrigin || !text || text.includes("\0") || Buffer.byteLength(text) > 1024) return
+      if (credential.test(text)) return
+      const mentions: [number, number][] = []
+      for (const { mention } of prompt.files ?? []) {
+        if (!mention) continue
+        const { start, end, text: label } = mention
+        if (!label || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return
+        if (end <= text.length && text.slice(start, end) === label) {
+          mentions.push([start, end])
+        } else {
+          // The TUI measures terminal cells. Only realign an unambiguous label.
+          const at = text.indexOf(label)
+          if (at < 0 || at !== text.lastIndexOf(label)) return
+          mentions.push([at, at + label.length])
+        }
+      }
+      mentions.sort((a, b) => b[0] - a[0])
+      if (mentions.some(([, end], i) => i > 0 && end > mentions[i - 1][0])) return
+      const query = searchText(text, mentions)
       const terms = topic(query, expand(query))
       if (!terms || turns.has(messageID)) return
       if (turns.size >= 128) turns.delete(turns.keys().next().value!)
-      turns.set(messageID, { session: sessionID, digest: digest(query), topic: digest(terms.join(" ")) })
+      turns.set(messageID, { session: sessionID, digest: digest(text), topic: digest(terms.join(" ")), mentions })
     },
     async context({ sessionID, messages, tools }: SessionContext) {
       if (!tools.memory_read) return
@@ -276,7 +314,7 @@ export function recall(
       if (!turn || turn.session !== sessionID) return
       const part = message.content.find(p => p.type === "text" && p.text.length <= 1024 && digest(p.text) === turn.digest)
       if (part?.type !== "text") return
-      const query = part.text
+      const query = searchText(part.text, turn.mentions)
       const prompt = message.id
       // Tool continuations and retries rebuild the request. Reuse exactly the
       // same result for this turn without running the lookup twice.

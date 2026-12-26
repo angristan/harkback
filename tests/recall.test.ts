@@ -20,8 +20,8 @@ function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true,
     if (fail) throw Error("unavailable")
     return hits
   }, async () => root, aliases, referencesOnly)
-  const prompt = (id = "one", text = question, session = "current") => {
-    hooks.prompt({ messageID: id, sessionID: session, prompt: { text } } as Parameters<typeof hooks.prompt>[0])
+  const prompt = (id = "one", text = question, session = "current", files?: { mention: { start: number; end: number; text: string } }[]) => {
+    hooks.prompt({ messageID: id, sessionID: session, prompt: { text, files } } as Parameters<typeof hooks.prompt>[0])
   }
   async function send(id = "one", text = question, previous: string[] = [], session = "current", allowed = true) {
     const messages = [...previous, id].map(id => ({
@@ -322,4 +322,85 @@ test("configured topics can include deliberately generic phrases", async () => {
   const t = trial([hit("Plan.md", "Deuxième option")], false, [["second option", "deuxième option"]])
   t.prompt("choice", "second option")
   expect(await t.send("choice", "second option")).toEqual([{ library: "notes", source: "Plan.md" }])
+})
+
+test("ignore pasted image and audio markers even without mention metadata", async () => {
+  const t = trial([hit("Images.md", "image 1 png")])
+  for (const text of ["@pasted-image-1.png why not show the query?", "@pasted-audio-2.wav", "Only this @pasted-image-3.jpg", "Hmm, not sure"]) {
+    t.prompt(text, text)
+    expect(await t.send(text, text)).toEqual([])
+  }
+  expect(t.calls).toEqual([])
+  const text = "@pasted-image-1.png check AX714 again"
+  t.prompt("id", text)
+  await t.send("id", text)
+  expect(t.calls).toEqual(["ax714"])
+})
+
+test("remove file mentions before matching aliases but bind to the original prompt", async () => {
+  const t = trial([hit("Gear.md")], false, [["ski boots", "chaussures de ski"]])
+  const text = "🎿 @private document.pdf ski boots @pasted-image-1.png"
+  const files = ["@private document.pdf", "@pasted-image-1.png"].map(name => {
+    const start = text.indexOf(name)
+    return { mention: { text: name, start, end: start + name.length } }
+  })
+  t.prompt("one", text, "current", files)
+  expect(await t.send("one", "🎿 ski boots")).toEqual([])
+  expect((await t.send("one", text))[0].source).toBe("Gear.md")
+  expect(t.calls).toEqual(["ski boots\nchaussures de ski"])
+  t.prompt("two", text, "current", [{ mention: { start: 0, end: 3, text: "bad" } }])
+  expect(await t.send("two", text)).toEqual([])
+  expect(t.calls).toHaveLength(1)
+})
+
+test("TUI mention offsets can count cells instead of string indices", async () => {
+  const t = trial([hit("Gear.md", "AX714")])
+  const text = "漢字 [Image 1] AX714"
+  const files = [{ mention: { start: 5, end: 14, text: "[Image 1]" } }]
+  t.prompt("wide", text, "current", files)
+  expect((await t.send("wide", text))[0]?.source).toBe("Gear.md")
+  const ambiguous = text + " [Image 1]"
+  t.prompt("ambiguous", ambiguous, "current", files)
+  expect(await t.send("ambiguous", ambiguous)).toEqual([])
+  expect(t.calls).toEqual(["ax714"])
+})
+
+test("numbers support a distinctive topic but cannot match by themselves", async () => {
+  const t = trial([hit("Errors.md", "HTTP 503"), hit("Other.md", "HTTP 502"), hit("Codes.md", "503 502")])
+  t.prompt("http", "HTTP 503 troubleshooting")
+  expect((await t.send("http", "HTTP 503 troubleshooting")).map(r => r.source)).toEqual(["Errors.md"])
+  t.prompt("codes", "HTTP 503 502")
+  expect(await t.send("codes", "HTTP 503 502")).toEqual([])
+})
+
+test("weak follow-up fragments do not establish the topic of a partial match", async () => {
+  for (const [q, fragment] of [
+    ["why did I have to approve now and not before? the plugin", "not before"],
+    ["why did I have to approve now and not before? the plugin", "approve the plugin and not the script"],
+    ["can we keep that in the collapsed section?", "keep this section"],
+    ["only the first option for SQLite", "first option SQLite"],
+    ["tu peux garder ça dans la section précédente ?", "garder cette section"],
+    ["what about SQLite backups after changing servers?", "SQLite backups after lunch"],
+    ["restore SQLite backups after changing servers", "Restore SQLite\nBackups"],
+  ]) {
+    const t = trial([hit("Unrelated.md", fragment)])
+    t.prompt("one", q)
+    expect(await t.send("one", q), q).toEqual([])
+  }
+})
+
+test("keep specific short topics, qualified phrases and longer questions with good evidence", async () => {
+  for (const [q, fragment] of [
+    ["what about my back problems?", "My back problems started in June."],
+    ["second mortgage", "A second mortgage came up."],
+    ["before my ski trip", "Before the ski trip"],
+    ["mes chaussures de ski", "Mes chaussures de ski sont là."],
+    ["SQLite backup restore instructions", "SQLite backup and restore"],
+    ["restore SQLite backups after changing servers", "Restore SQLite backups"],
+    ["check AX714 only", "Only AX714 fits"],
+  ]) {
+    const t = trial([hit("Relevant.md", fragment)])
+    t.prompt("one", q)
+    expect((await t.send("one", q))[0]?.source).toBe("Relevant.md")
+  }
 })
