@@ -57,7 +57,7 @@ module.exports = plugin.defineWindow(ctx => {
         if (!res.ok || !res.json || !Array.isArray(res.json.output) || state !== current) return
         const byPrompt = new Map()
         for (const item of res.json.output) byPrompt.set(item.prompt, item)
-        const turns = timeline.Turns(state.id)
+        const turns = byPrompt.size ? timeline.Turns(state.id) : []
         const items = new Map()
         for (let i = 1; i < turns.length; i++) {
           const user = turns[i - 1]
@@ -76,6 +76,13 @@ module.exports = plugin.defineWindow(ctx => {
       }
     })
   }
+
+  server.Connected.Connect(connected => {
+    if (connected && current) {
+      current.version++
+      refresh(current)
+    }
+  })
 
   function show(session, calls, status) {
     reader = { session, calls, status, selected: null, text: "" }
@@ -137,7 +144,8 @@ module.exports = plugin.defineWindow(ctx => {
         if (reader !== view) return
         if (!res.ok || !res.json) throw new Error("Missing history")
         for (const msg of res.json.data) {
-          if (msg.type === "user" || msg.type === "idle") {
+          // A background job may resume the same visible reply after idle.
+          if (msg.type === "user" || msg.type === "shell") {
             if (found) {
               view.calls = calls.reverse()
               view.status = calls.length ? "" : "No saved memory calls in this reply."

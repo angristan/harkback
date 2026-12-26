@@ -212,7 +212,9 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
     for (const { hit, message, note, quote } of ranked) {
       const id = key(hit)
       if (sources.has(id) || recent.has(id) || (diverse && kinds.has(note))) continue
-      const ref = { library: hit.library, source: hit.source, message }
+      // The Desktop RPC accepts only JSON values, including in optional fields.
+      const ref: Reference = { library: hit.library, source: hit.source }
+      if (message !== undefined) ref.message = message
       const date = hit.updated && hit.updated <= Date.now() ? new Date(hit.updated).toISOString().slice(0, 10) : undefined
       const pointer = { ...ref, title: hit.title, date }
       const options = referencesOnly ? [ref] : [unique && quote ? { ...pointer, quote } : pointer, pointer, ref]

@@ -39,7 +39,8 @@ test("only injected pointers and tool identities survive, once across retries an
   const [item] = log.list(sessionID)
   expect(item.prompt).toBe("u")
   expect(item.ms).toBeGreaterThanOrEqual(0)
-  expect(item.suggested).toEqual([ref])
+  expect(item.suggested).toStrictEqual([ref])
+  expect(log.list(sessionID)).toStrictEqual(JSON.parse(JSON.stringify(log.list(sessionID))))
   expect(item.calls).toHaveLength(3)
   expect(item.calls[1].opened).toEqual(ref)
   expect(item.calls[2].failed).toBe(true)
@@ -78,11 +79,12 @@ function desktop() {
     Timeline: { Turns: () => [{ role: "user", messageId: "u" }, { role: "assistant", messageId: "first" }] },
     Dialog: { Open() {} },
     Server: {
+      Connected: { Connect: (f: Function) => specs.connected = f },
       EncodeUri: encodeURIComponent,
       RpcAsync: async (_: string, method: string, input: any, options: any) => {
         expect(options.directory).toBe("/test")
         requests.push(`${method}:${input.sessionID}`)
-        return { ok: true, json: { output: activity } }
+        return { ok: activity !== null, json: { output: activity } }
       },
       RequestAsync: async (method: string, path: string) => {
         requests.push(`${method}:${path}`)
@@ -107,7 +109,7 @@ function desktop() {
   })
   return {
     requests, specs, pages,
-    set: (data: any[]) => { activity = data },
+    set: (data: any[] | null) => { activity = data },
     flush: async () => { while (tasks.length) await tasks.shift()!() },
     footer: (id = "first", completed = true) => specs.slot.render({}, { sessionId: "s", messageId: id, completed }),
   }
@@ -156,9 +158,21 @@ test("an empty turn stays hidden and a later read appears on completion", async 
   expect(JSON.stringify(gui.specs.dialog.render())).toContain("no longer available")
 })
 
-test("the message menu recovers old calls across pages without mixing adjacent replies", async () => {
+test("reconnecting restores a completed reply after a failed RPC", async () => {
   const gui = desktop()
-  gui.pages.push({ data: [saved, { type: "user" }, saved], cursor: { next: "a/b" } },
+  gui.set(null)
+  gui.footer()
+  await gui.flush()
+  expect(gui.footer()).toBeNull()
+  gui.set([{ prompt: "u", suggested: [ref], calls: [] }])
+  gui.specs.connected(true)
+  await gui.flush()
+  expect(gui.footer().children[0].props.label).toContain("1 suggested")
+})
+
+test("the message menu spans idle markers and pages without mixing adjacent replies", async () => {
+  const gui = desktop()
+  gui.pages.push({ data: [saved, { type: "shell" }, saved, { type: "idle" }], cursor: { next: "a/b" } },
     { data: [{ id: "first", type: "assistant", content: [] }, { type: "user" }, saved] })
   gui.specs.menu.run("first", { sessionId: "s", role: "assistant" })
   await gui.flush()
