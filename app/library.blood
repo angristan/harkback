@@ -157,7 +157,10 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         let end = text.len()
         while end > 0 && (text.byte(end - 1) == '?' || text.byte(end - 1) == '!') { end -= 1 }
         if end == 0 { fail tallyho.Error.Invalid }
-        if end < text.len() && text[0..end].trim().len() == end { end = text.len() }
+        if end < text.len() {
+            let before = text.floor_char_boundary(end - 1)
+            if !std.text.is_whitespace(std.text.decode_char(text, before).c) { end = text.len() }
+        }
         request.lexical = tallyho.parse_with_options(text[0..end], tallyho.ParseOptions { punctuation: true })?
     }
     let words = Set.new<str>()
