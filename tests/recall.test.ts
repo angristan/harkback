@@ -418,3 +418,132 @@ test("keep specific short topics, qualified phrases and longer questions with go
     expect((await t.send("one", q))[0]?.source).toBe("Relevant.md")
   }
 })
+
+function experimental(rows: Hit[][]) {
+  const calls: string[] = []
+  const hooks = recall(async q => { calls.push(q); return rows.shift()! }, async () => true, [], true, undefined, true)
+  const messages: { id: string, role: string, content: { type: string, text: string }[] }[] = []
+  async function send(text: string, sessionID = "current") {
+    const messageID = `m${messages.length}`
+    hooks.prompt({ sessionID, messageID, prompt: { text } } as Parameters<typeof hooks.prompt>[0])
+    messages.push({ role: "user", id: messageID, content: [{ type: "text", text }] })
+    const event = { sessionID, messages, tools: { memory_read: {} } } as unknown as Parameters<typeof hooks.context>[0]
+    await hooks.context(event)
+    await hooks.context(event)
+    const parts = messages.at(-1)!.content
+    if (parts.length === 1) return []
+    expect(parts.length).toBe(2)
+    expect(Buffer.byteLength(parts[0].text)).toBeLessThanOrEqual(300)
+    return parts[0].text.trim().split("\n").slice(1).map(s => JSON.parse(s))
+  }
+  return { send, calls }
+}
+
+function semanticHit(id: string, score: number, text = "Avec la menthe, le goût est affreux.") {
+  return { ...hit(id, text, "user"), title: "Mon dentifrice", vector: { ordinal: 0, rank: 1, score } }
+}
+
+test("experimental recall looks up the full prompt once and sends titled pointers without excerpts", async () => {
+  const t = experimental([[semanticHit("old", 0.83), semanticHit("current", 0.95), semanticHit("bad/../id", 1)]])
+  const text = "Which toothpaste should I buy?"
+  expect(await t.send(text)).toEqual([{ library: "chat", source: "old", message: "m1", title: "Mon dentifrice" }])
+  expect(t.calls).toEqual([text])
+})
+
+test("experimental recall keeps codes exact, ignores user-only echoes and omits suspect titles", async () => {
+  const code = { ...hit("Device.md", "Model AX714"), lexical: { ordinal: 0, score: 10, rank: 1 } }
+  const t = experimental([
+    [semanticHit("echo", 0.95, "OK...")],
+    [semanticHit("wrong", 0.95, "Model AX715"), code],
+    [{...semanticHit("one", 0.83), title: "api key: example"}],
+  ])
+  expect(await t.send("ok!")).toEqual([])
+  expect(await t.send("AX714")).toEqual([{ library: "notes", source: "Device.md" }])
+  expect(await t.send("dentifrice")).toEqual([{ library: "chat", source: "one", message: "m1" }])
+  expect(await t.send("token=example")).toEqual([])
+  expect(t.calls).toEqual(["ok!", "AX714", "dentifrice"])
+})
+
+test("previous candidate only gets the second slot on corroboration within one session", async () => {
+  const previous = semanticHit("prior", 0.81)
+  const latest = [semanticHit("new", 0.89), semanticHit("another", 0.84), previous]
+  const t = experimental([[previous], latest, [previous], latest, [semanticHit("unrelated", 0.8)]])
+  await t.send("dentifrice")
+  const next = await t.send("Which flavour?")
+  expect(next.map(r => r.source)).toEqual(["new", "prior"])
+  expect(await t.send("dentifrice")).toEqual([])
+  expect((await t.send("Which flavour?", "elsewhere")).map(r => r.source)).toEqual(["new", "another"])
+  expect((await t.send("Mirror lease", "elsewhere")).map(r => r.source)).toEqual(["unrelated"])
+})
+
+test("hybrid titles share the byte budget without displacing either localized reference", async () => {
+  const hits = ["a", "b"].map(c => {
+    const h = semanticHit(c.repeat(30), 0.8)
+    h.library = "opencode"
+    h.title = "Fête ".repeat(20)
+    return h
+  })
+  const refs = await experimental([hits]).send("Quelle soirée ?")
+  expect(refs.map(r => r.source)).toEqual(hits.map(h => h.source))
+  for (const ref of refs) {
+    expect(ref.title).toEndWith("…")
+    expect(ref.message).toBe("m1")
+  }
+})
+
+test("hybrid declines weak matches, scattered words, short acknowledgments and split identifiers", async () => {
+  const scattered = {
+    ...semanticHit("old", 0.765, "Oh btw I moved the local files under another name last night"),
+    lexical: { ordinal: 0, rank: 1, score: 9 },
+  }
+  const split = { ...scattered, passage: hit("old", "AX714\nserial 413", "user").passage }
+  const t = experimental([
+    [scattered, { ...semanticHit("second", 0.744), vector: { ordinal: 0, rank: 2, score: 0.744 } }],
+    [scattered], [semanticHit("old", 0.95, "Go.")], [split], [split],
+  ])
+  expect(await t.send("btw about the name...")).toEqual([])
+  expect(await t.send("btw name")).toEqual([])
+  expect(await t.send("yes")).toEqual([])
+  expect(await t.send("AX714 413")).toEqual([])
+  expect((await t.send("What about AX714?"))[0].source).toBe("old")
+})
+
+test("hybrid never joins lexical and vector evidence from different passages", async () => {
+  const h = {
+    ...semanticHit("old", 0.86, "An unrelated model"),
+    lexical: { ordinal: 0, rank: 1, score: 7 },
+    other_passage: { ...hit("old", "Model AX714", "assistant").passage, ordinal: 1 },
+  }
+  const t = experimental([[h], [{ ...h, lexical: { ...h.lexical, ordinal: 1 } }]])
+  expect(await t.send("AX714")).toEqual([])
+  expect((await t.send("AX714"))[0].source).toBe("old")
+})
+
+test("hybrid promotes only an emitted winner", async () => {
+  const unseen = semanticHit("x".repeat(301), 0.92)
+  const shown = semanticHit("shown", 0.84)
+  const t = experimental([[unseen, shown], [semanticHit("a", 0.91), semanticHit("b", 0.89), shown]])
+  expect((await t.send("Ferry boat")).map(r => r.source)).toEqual(["shown"])
+  expect((await t.send("Next crossing?")).map(r => r.source)).toEqual(["a", "shown"])
+})
+
+test("a weaker first-place follow-up needs a previously shown source from the same chat", async () => {
+  const prior = semanticHit("prior", 0.83)
+  const weaker = semanticHit("prior", 0.72)
+  const lower = { ...weaker, vector: { ...weaker.vector, rank: 2 } }
+  const t = experimental([[prior], [weaker], [lower], [weaker], [prior], [weaker]])
+  expect(await t.send("dentifrice")).toHaveLength(1)
+  expect(await t.send("What flavour did I like?")).toHaveLength(1)
+  expect(await t.send("Which brand?")).toEqual([])
+  expect(await t.send("What colour?")).toEqual([])
+  expect(await t.send("toothpaste")).toHaveLength(1)
+  expect(await t.send("What flavour did I like?", "elsewhere")).toEqual([])
+})
+
+test("a brand can support a one-off match without promoting a shared filler word", async () => {
+  const t = experimental([[
+    semanticHit("loft", 0.70, "My UniFi access point uses a timer."),
+    semanticHit("files", 0.70, "I moved files under another name."),
+  ]])
+  expect((await t.send("Got another UniFi alert.")).map(r => r.source)).toEqual(["loft"])
+})

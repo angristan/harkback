@@ -41,14 +41,22 @@ priv fn project(values: Vec<f64>) -> Vec<f64> fails { EncoderError } {
     move result
 }
 
-priv fn encode_raw(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
+priv fn encode_raw(port: u64, move texts: Vec<str>, deadline: u64 = std.u64.MAX) -> Vec<Vec<f64>>
     needs { http.Client } fails { EncoderError } {
     let count = texts.len()
     let request = http.ClientRequest.post("http://127.0.0.1:$port/v1/embeddings")
         .with_json(Request { model: PROVIDER, input: move texts })
         .with_max_response_bytes(524_288)
-        .with_timeout(http.ClientTimeout { connect_ms: 500, total_ms: 10_000 })
+    let ms: u64 = 10_000
+    if deadline != std.u64.MAX {
+        let now = std.perf.now_ns()
+        // A zero timeout disables the HTTP client's limit.
+        if now >= deadline || deadline - now < 1_000_000 { fail EncoderError {} }
+        ms = std.num.min(ms, (deadline - now) / 1_000_000)
+    }
+    request.timeout = http.ClientTimeout { connect_ms: std.num.min(500u64, ms), total_ms: ms }
     let response = http.Client.execute(request) catch { _ => fail EncoderError {} }
+    if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail EncoderError {} }
     if response.status != 200 { fail EncoderError {} }
     let body = response.json<Response>() catch { _ => fail EncoderError {} }
     if body.model != PROVIDER || body.data.len() != count { fail EncoderError {} }
@@ -60,10 +68,10 @@ priv fn encode_raw(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
     move vectors
 }
 
-priv fn encode(port: u64, move texts: Vec<str>) -> Vec<Vec<f64>>
+priv fn encode(port: u64, move texts: Vec<str>, deadline: u64 = std.u64.MAX) -> Vec<Vec<f64>>
     needs { http.Client } fails { EncoderError } {
     let vectors: Vec<Vec<f64>> = []
-    for row in encode_raw(port, move texts)? { vectors.push(project(row)?) }
+    for row in encode_raw(port, move texts, deadline)? { vectors.push(project(row)?) }
     move vectors
 }
 
@@ -82,8 +90,8 @@ priv fn documents(port: u64, plan: tallyho.PassagePlan) -> Vec<Vec<f64>>
     move vectors
 }
 
-priv fn query_embedding(port: u64, query: str) -> tallyho.Embedding
+priv fn query_embedding(port: u64, query: str, deadline: u64 = std.u64.MAX) -> tallyho.Embedding
     needs { http.Client } fails { EncoderError } {
-    let vectors = encode(port, ["task: search result | query: $query"])?
+    let vectors = encode(port, ["task: search result | query: $query"], deadline)?
     tallyho.Embedding { field: "dense", model: SPACE, values: vectors.take(0) catch { _ => fail EncoderError {} } }
 }

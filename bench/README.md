@@ -317,3 +317,53 @@ by library then source, both in ascending UTF-8 byte order. Preserve the
 order of passages within each source. These are individual passages
 from a single combined corpus, before grouping or fusion. Keep the
 rankings with the exact snapshot that produced them.
+
+## Experimental automatic suggestions
+
+Keep [hybrid recall](../plugin/README.md#experimental-hybrid-recall)
+opt-in. In a separate synthetic trial, it recovered many paraphrases
+but also suggested the wrong context for a rental question. The user
+asked about hanging a mirror in a flat. The suggestion described
+drilling into a workshop wall. Only a follow-up search found the lease.
+
+The trial put 39 fictional conversations (87 passages) in one OpenCode
+collection. It combined the sources in `recall.json` and `fusion.json`
+with 19 extra conversations, including similar stories about other
+people and places. We used the plugin's prompt and context hooks,
+socket client, a release daemon built with Blood 0.0.24 and a warm
+EmbeddingGemma 2 encoder on the local Intel NPU. The root-session
+check was a stub. This was a one-off experiment outside the CLI replay
+above. We used the extra examples to tune the selection rules.
+
+Each cell counts prompts where the plugin suggested the labeled source.
+The first column uses the plugin's lexical `references` mode. The other
+columns give the library's lexical-to-vector weight ratio.
+
+| Prompts | Lexical | 1:1 | 1:8 | 1:100 |
+| --- | ---: | ---: | ---: | ---: |
+| Identifiers | 12/12 | 12/12 | 12/12 | 12/12 |
+| Paraphrases | 1/20 | 17/20 | 19/20 | 19/20 |
+| Decisions | 3/12 | 8/12 | 8/12 | 8/12 |
+| Everyday questions | 0/8 | 1/8 | 2/8 | 3/8 |
+| Dependent follow-ups | 0/8 | 0/8 | 0/8 | 1/8 |
+| Short toothpaste and UniFi prompts | 0/4 | 4/4 | 4/4 | 4/4 |
+
+All modes stayed silent on 16 generic or unrelated prompts. On eight
+questions where the current prompt supplied different circumstances,
+the four modes suggested history 0, 3, 3 and 5 times respectively.
+For eight topical questions with no recorded answer, the counts were
+1, 3, 3 and 3. A source hit alone says little about answer quality.
+
+Four fresh assistant sessions answered the same eight everyday questions
+and eight changed-circumstance prompts, split across two sessions per
+mode. With manual keyword search and reads available, both lexical and
+1:100 hybrid runs handled all 16 cases correctly. The assistants made
+47 manual calls with lexical hints and 40 with hybrid hints. Each case
+was answered once per mode, so the difference could reflect run variation.
+
+Across four runs of 112 hybrid lookups (two at 1:100), the median was
+28 ms, p95 was 51 ms and the slowest was 90 ms. All completed within
+100 ms. This measures a small synthetic library and excludes Desktop,
+the live session lookup and model generation. A separate test paused
+the encoder: hybrid timed out, lexical requests finished in under 10 ms
+and the next hybrid request succeeded after the encoder resumed.

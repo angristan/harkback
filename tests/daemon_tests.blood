@@ -109,6 +109,7 @@ test "serve routes queries across collections and keeps serving after errors and
             assert found[1 - i].library == "west" && found[1 - i].passage.text.contains("Cork")
         }
 
+        assert invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"ferry", 1)?.is_empty()
         reject_query(socket, ["unknown", "ferry"])?
         reject_query(socket, ["find"])?
         reject_query(socket, ["read", "east", "route.md", "--message"])?
@@ -135,5 +136,37 @@ test "serve routes queries across collections and keeps serving after errors and
         let updated = invoke(["query", socket.clone(), "read", "east", "route.md", "--message", "body"], 0)?
         let messages = std.json.decode<Reading>(updated)?.messages
         assert messages.len() == 1 && messages[0].text == "Train to Calais"
+    }
+}
+
+test "serve validates a fixed embedding port and starts the watcher with vector and lexical caches" {
+    provide { std.sys.Host } {
+        let vector = vault("daemon-vector")?
+        let notes = vault("daemon-lexical")?
+        write("${notes.source}/route.md", "Ferry to Dover")?
+        let config = "${vector.root}/library.json"
+        let lexical = link(notes, "notes")?
+        lexical.lexical_only = .Some(true)
+        write(config, std.json.encode(Catalog { sources: [link(vector, "vector")?, move lexical] }))?
+        let socket = std.sys.Fs.resolve("${vector.root}/s")?
+        for port in ["0", "65536", "127.0.0.1:1234"] {
+            reject(["serve", config.clone(), socket.clone(), "300", "--embed", port.clone()])?
+            assert !std.sys.Fs.exists(socket)?
+        }
+        // No document or query needs HTTP while the vector collection is empty.
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", config.clone(), socket.clone(), "300", "--embed", "1234"]
+        std.sys.timeout(mut cmd, 20_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        assert next_report(mut child, mut pending)?.library == "vector"
+        assert next_report(mut child, mut pending)?.library == "notes"
+        assert !std.json.decode<State>(read(vector.state)?)?.encoder.is_empty()
+        assert std.json.decode<State>(read(notes.state)?)?.encoder.is_empty()
+        for result in query_both(socket, "dover")? { assert result.hits.len() == 1 }
+        let raw = invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"absent", 0)?
+        assert std.json.decode<Results>(raw)?.hits.is_empty()
+        reject_query(socket, ["suggest-hybrid", "1234"])?
     }
 }

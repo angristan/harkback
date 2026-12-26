@@ -12,11 +12,14 @@ and [opt-in automatic recall](plugin/README.md#automatic-recall-opt-in).
 
 ## Build and test
 
-[blood.nix](blood.nix) pins [blood-nix v0.4.1](https://github.com/grisetio/blood-nix/releases/tag/v0.4.1)
-for [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
+[blood.nix](blood.nix) pins [blood-nix](https://github.com/grisetio/blood-nix/commit/bfb3b3e71ab768b0f80c9793b90841161c3dd7bf)
+for [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24).
 Nix supplies the compiler and matching packages to the build. The target is
 Linux x86-64. Tallyho's library directory is pinned by content at
-`24b1dac0b150db1a98844a642a8bd817570979b2` (0.10).
+`24b1dac0b150db1a98844a642a8bd817570979b2` (0.10). After checking that
+pin, the build applies a [compatibility patch](tallyho-0.10-blood-0.0.24.patch)
+for Blood's borrow checker. Three helpers take a mutable slice element
+and update its nested map. The original checkout stays untouched.
 
 Before upgrading, stop all writers and back up each cache directory,
 including `state.json` and `index/` together. Tallyho can update older
@@ -160,6 +163,32 @@ Each thread opens a collection on first use and checks for changes before
 every subsequent search. If the index and saved state disagree, the daemon
 retries once and returns no hits from the stale snapshot. Keeping readers
 open trades some additional memory for faster repeat searches.
+
+To experiment with automatic hybrid suggestions, use a separate library
+with fresh cache paths and a [local encoder](#local-semantic-and-hybrid-search):
+
+```sh
+"$h" sync-all trial.json --embed 9932
+"$h" serve trial.json "$dir/trial.sock" 21600 --embed 9932
+```
+
+After the initial sync, try this in another terminal with the same `dir`:
+
+```sh
+printf '%s' 'Quel dentifrice ?' | "$h" query "$dir/trial.sock" suggest-hybrid
+```
+
+Only the process starting the daemon chooses the loopback port. This
+enables vector indexing and the socket request
+`["suggest-hybrid","Which toothpaste should I buy?"]`. The reply can
+include `lexical` and `vector` evidence for different passage ordinals.
+The [experimental plugin mode](plugin/README.md#experimental-hybrid-recall)
+uses this request. The hybrid worker has its own queue and readers.
+Ordinary socket searches and `suggest` stay lexical.
+Keep the encoder and its loopback interface isolated from other users.
+The daemon sends it text from vector-enabled collections and incoming
+hybrid prompts. Stop the trial and switch back to the original socket
+to resume using the original caches.
 
 Anyone who can connect can read the entire configured library. Keep the
 socket in a private directory. Harkback creates it with mode 0600 and

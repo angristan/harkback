@@ -43,6 +43,9 @@ priv fn bound_state(item: Collection) -> State needs { std.sys.Fs } fails { tall
     move state
 }
 
+@derive(std.Json, Copy)
+priv struct LexicalEvidence { rank: u64, score: f64, ordinal: u64 }
+
 @derive(std.Json)
 priv struct Match {
     library: str
@@ -53,6 +56,7 @@ priv struct Match {
     @std.Json(omit_empty: true) matched_methods: Option<u64>
     @std.Json(omit_empty: true) title: Option<str> = .None
     @std.Json(omit_empty: true) updated: Option<u64> = .None
+    @std.Json(omit_empty: true) lexical: Option<LexicalEvidence> = .None
     @std.Json(omit_empty: true) vector: Option<tallyho.PassageEvidence> = .None
     passage: tallyho.PassageChunk
     @std.Json(omit_empty: true) other_passage: Option<tallyho.PassageChunk>
@@ -121,17 +125,25 @@ priv fn suggest(lib: Library, query: str, port: u64) -> Results
     find_all(lib, query, port, false, false, parse_weights(lib.weights)?, true)?
 }
 
+// Owned by one request, including its single retry on a generation change.
+priv struct SearchContext {
+    deadline: u64 = std.u64.MAX
+    embedding: Option<tallyho.Embedding> = .None
+    lexical_evidence: bool = false
+}
+
 priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool,
                  weights: Weights = Weights {}, suggesting: bool = false) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let readers = Vec.new_linear<Reader>()
     defer readers.drain_with(close_reader)
-    search_library(lib, mut readers, false, query, port, semantic, explore, weights, suggesting, std.u64.MAX)?
+    let context = SearchContext {}
+    search_library(lib, mut readers, false, query, port, semantic, explore, weights, suggesting, mut context)?
 }
 
 priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, query: str,
                        port: u64, semantic: bool, explore: bool, weights: Weights,
-                       suggesting: bool, deadline: u64) -> Results
+                       suggesting: bool, mut context: SearchContext) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let mixed = port != 0 && (lib.sources.any { s => s.lexical_only })
@@ -157,15 +169,18 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     lexical.second_match = true
     let results = Results {}
     for item in lib.sources {
-        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail tallyho.Error.Limit }
+        if context.deadline != std.u64.MAX && std.perf.now_ns() >= context.deadline { fail tallyho.Error.Limit }
         let state = bound_state(item)?
         let use_vector = port != 0 && !item.lexical_only
         if use_vector && state.encoder != SPACE { fail tallyho.Error.Invalid }
         if state.generation == 0 && state.sources.is_empty() { continue }
         if use_vector && request.embedding.is_none() {
-            request.embedding = .Some(query_embedding(port, query)?)
+            if context.embedding.is_none() {
+                context.embedding = .Some(query_embedding(port, query, context.deadline)?)
+            }
+            request.embedding = context.embedding.clone()
         }
-        let page = if mixed && item.lexical_only { lookup(item.cache, state, lexical)? }
+        let page = if mixed && item.lexical_only { library_lookup(mut readers, reuse, item.cache, state, lexical)? }
                    else { library_lookup(mut readers, reuse, item.cache, state, request)? }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
@@ -180,6 +195,9 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
                 vector: if suggesting { hit.vector } else { .None },
                 passage: hit.passage.clone(), before: hit.before.clone(), after: hit.after.clone(),
                 second_match: hit.second_match.clone(), other_passage: hit.other_passage.clone()
+            }
+            if context.lexical_evidence && hit.lexical is .Some(l) {
+                candidate.lexical = .Some(LexicalEvidence { rank: l.rank, score: l.score, ordinal: l.ordinal })
             }
             if suggesting && !state.directory {
                 let mark = member(state.sources, hit.source)?

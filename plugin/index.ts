@@ -22,6 +22,7 @@ const passage = Schema.Struct({
     end: Schema.Int,
   })),
 })
+const evidence = Schema.Struct({ ordinal: Schema.Int, score: Schema.Finite, rank: Schema.Int })
 const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
   hits: Schema.Array(Schema.Struct({
     library: Schema.NonEmptyString,
@@ -31,7 +32,8 @@ const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
     passage,
     other_passage: Schema.optionalKey(passage),
     second_match: Schema.optionalKey(Schema.Struct({ passage })),
-    vector: Schema.optionalKey(Schema.Struct({ ordinal: Schema.Int, score: Schema.Finite, rank: Schema.Int })),
+    vector: Schema.optionalKey(evidence),
+    lexical: Schema.optionalKey(evidence),
   })),
 }))
 
@@ -45,8 +47,12 @@ export default Plugin.define({
       mode: Schema.optionalKey(Schema.Literals(ctx.options.socket === undefined
         ? ["lexical", "semantic", "hybrid"] : ["lexical"])),
     })
-    if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references") {
-      throw new Error('Harkback autoRecall must be a boolean or "references".')
+    const hybrid = autoRecall === "experimental-hybrid"
+    if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
+      throw new Error('Harkback autoRecall must be a boolean, "references" or "experimental-hybrid".')
+    }
+    if (hybrid && (ctx.options.socket === undefined || ctx.options.recallAliases !== undefined)) {
+      throw new Error("Experimental hybrid recall requires a socket and does not use recallAliases.")
     }
     const history = activity()
     await ctx.rpc.register({
@@ -61,11 +67,12 @@ export default Plugin.define({
     await ctx.tool.hook("execute.after", history.after)
     if (autoRecall) {
       const hooks = recall(
-        async query => decodeSuggestions(await lookup("suggest", [query])).hits,
+        async query => decodeSuggestions(await lookup(hybrid ? "suggest-hybrid" : "suggest", [query])).hits,
         async sessionID => !(await ctx.session.get({ sessionID })).parentID,
         ctx.options.recallAliases,
         autoRecall === "references",
         history.suggested,
+        hybrid,
       )
       await ctx.session.hook("prompt", hooks.prompt)
       await ctx.session.hook("context", hooks.context)

@@ -313,3 +313,85 @@ test "mixed lookup balances ranks by distinct term coverage regardless of collec
         assert candidates.hits[1].library == "threads" && candidates.hits[1].vector.is_some()
     }
 }
+
+test "hybrid socket requests use one full prompt across mixed readers and a generation retry" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-hybrid")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/file.lua", std.bytes.of_str(FILE_ADAPTER))?
+        let lib = Library { sources: [], weights: "2:1" }
+        for i in 0..3 {
+            let item = Collection { name: "c$i", source: "$root/v$i", cache: "$root/c$i",
+                                    adapter: "$root/file.lua", lexical_only: i == 1 }
+            std.sys.Fs.create_dir(item.source)?
+            let text = if i == 2 { "train" } else { "blue tram" }
+            std.sys.Fs.write("${item.source}/note.md", std.bytes.of_str(text))?
+            lib.sources.push(move item)
+        }
+        reply([unit_row(0, 0)])
+        assert refresh(lib, false, 1234)?
+        assert http.ClientStubCtrl.request_count() == 2
+        http.ClientStubCtrl.clear_requests()
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        let prompt = "blue\n-boat or \"tram\"?"
+        let args: Vec<str> = ["suggest-hybrid", prompt.clone()]
+        let disabled = SearchContext {}
+        assert (try answer(lib, mut readers, args, 0, mut disabled)).ok().is_none()
+        let only = Library { sources: [lib.sources[1].clone()] }
+        assert (try answer(only, mut readers, args, 1234, mut disabled)).ok().is_none()
+        assert (try answer(lib, mut readers, ["suggest-hybrid", "blue", "1234"], 1234, mut disabled)).ok().is_none()
+        let expired = SearchContext { deadline: std.perf.now_ns() }
+        assert (try answer(lib, mut readers, args, 1234, mut expired)).ok().is_none()
+        assert (try query_embedding(1234, prompt, std.perf.now_ns())).ok().is_none()
+        for verb in ["suggest", "find", "explore-all"] {
+            let context = SearchContext {}
+            let lexical = Vec.new_linear<Reader>()
+            defer lexical.drain_with(close_reader)
+            let raw = answer(lib, mut lexical, [verb.clone(), "blue"], 1234, mut context)?
+            assert raw.contains("note.md") && !raw.contains("\"vector\":") && !raw.contains("\"lexical\":")
+        }
+        assert readers.is_empty() && http.ClientStubCtrl.request_count() == 0
+
+        // Fail after the first vector search, then restore the last collection.
+        let state = saved(lib.sources[2].cache)?
+        let stale = state.clone()
+        stale.generation += 1
+        save("$root/c2/state.json", stale)?
+        let context = SearchContext { deadline: std.perf.now_ns() + 5_000_000_000 }
+        assert (try answer(lib, mut readers, args, 1234, mut context)).ok().is_none()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
+        let query = Request { model: PROVIDER, input: ["task: search result | query: $prompt"] }
+        assert sent[0].body == http.ClientBody.Json { data: std.json.encode(query) }
+        assert sent[0].timeout.total_ms > 0 && sent[0].timeout.total_ms <= 5000
+        assert sent[0].timeout.connect_ms <= 500
+        save("$root/c2/state.json", state)?
+        let raw = answer(lib, mut readers, args, 1234, mut context)?
+        assert readers.len() == 3 && http.ClientStubCtrl.request_count() == 1
+        let hits = std.json.decode<Results>(raw)?.hits
+        assert hits.len() == 3
+        for hit in hits {
+            if hit.library == "c2" { assert hit.lexical.is_none() }
+            else { assert hit.lexical is .Some(l) && l.rank == 1 && l.score > 0.0 && l.ordinal == 0 }
+            if hit.library == "c1" { assert hit.vector.is_none() }
+            else { assert hit.vector is .Some(v) && v.score > 0.99 && v.ordinal == 0 }
+            if hit.library == "c0" {
+                // Rank one in each branch, using the library's 2:1 weights.
+                assert hit.local_score > 0.049 && hit.local_score < 0.050
+            }
+        }
+        http.ClientStubCtrl.clear_routes()
+        let next = SearchContext {}
+        // A lexical match from the first collection must not escape on encoder failure.
+        let reversed = Library { sources: [lib.sources[1].clone(), lib.sources[0].clone()] }
+        assert (try answer(reversed, mut readers, args, 1234, mut next)).ok().is_none()
+        assert http.ClientStubCtrl.request_count() == 2
+        reply([unit_row(0, 0)])
+        let _ = query_embedding(1234, prompt, std.perf.now_ns() + 100_000_000)?
+        let last = http.ClientStubCtrl.requests()[2]
+        assert last.timeout.total_ms > 0 && last.timeout.total_ms <= 100
+        assert last.timeout.connect_ms == last.timeout.total_ms
+    }
+}

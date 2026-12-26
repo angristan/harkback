@@ -1,0 +1,60 @@
+--- a/columns.blood
++++ b/columns.blood
+@@ -117,6 +117,11 @@
+     col.ordinals.push(ordinal.to_u32())
+ }
+
++priv fn append_owned_tag(mut col: TagColumn, row: u64, move value: str) {
++    let ordinal = col.dictionary.ensure(move value, std.u64.MAX)
++    append_ordinal(mut col, row, ordinal)
++}
++
+ priv fn empty_columns() -> Columns {
+     Columns { numbers: Map.new(), tags: Map.new() }
+ }
+@@ -137,8 +142,7 @@
+             if !names.contains(tag.name) { continue }
+             let .Some(slot) = columns.tags.index_of_str_opt(tag.name) else { fail .Corrupt }
+             let col = columns.tags.values_view_mut()
+-            let ordinal = col[slot].dictionary.ensure(std.mem.take(mut tag.value), std.u64.MAX)
+-            append_ordinal(mut col[slot], i, ordinal)
++            append_owned_tag(mut col[slot], i, std.mem.take(mut tag.value))
+         }
+     }
+     move columns
+--- a/exact_score.blood
++++ b/exact_score.blood
+@@ -101,10 +101,14 @@
+                 if matched { df += 1 }
+             }
+         }
+-        stats[slot].frequency.insert("", df)
++        set_exact_frequency(mut stats[slot], df)
+     }
+ }
+
++priv fn set_exact_frequency(mut stats: FieldStats, df: u64) {
++    stats.frequency.insert("", df)
++}
++
+ priv fn exact_weight(fields: Map<str, FieldStats>, clause: SearchClause) -> Weight fails { Error } {
+     if clause.boost == 0.0 { return Weight {} }
+     let .Some(stats) = fields.get_view(clause.exact_slot) else { fail .Corrupt }
+--- a/json_scoring.blood
++++ b/json_scoring.blood
+@@ -46,10 +46,14 @@
+         let words = json_scoring_words(json)
+         for word in words { json_charge(mut work, 1 + word.len())? }
+         let weight = if stats[slot].documents == 0 { Weight {} } else { stats_weight(stats[slot], words)? }
+-        stats[slot].json_weights.insert(clause.json_ordinal, weight)
++        set_json_weight(mut stats[slot], clause.json_ordinal, weight)
+     }
+ }
+
++priv fn set_json_weight(mut stats: FieldStats, ordinal: u64, weight: Weight) {
++    stats.json_weights.insert(ordinal, weight)
++}
++
+ priv fn json_scoring_words(json: JsonPlan) -> [str] {
+     if !json.phrase_words.is_empty() { return json.phrase_words.view_of() }
+     json.words.view_of()

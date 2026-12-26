@@ -23,6 +23,9 @@ pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "hark
   cd src
   cp -r ${blood.source}/pkg/{walk,watch,bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
   cp -r ${tallyho} tallyho
+  # Pass a mutable slice element to helpers before mutating nested maps.
+  chmod u+w tallyho
+  patch -d tallyho -p1 --fuzz=0 < ${./tallyho-0.10-blood-0.0.24.patch}
   cp -r ${./app} app
   chmod u+w app
   substituteInPlace app/json_input.blood --replace-fail "@zstd@" "${pkgs.lib.getExe pkgs.zstd}"

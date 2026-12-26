@@ -188,5 +188,40 @@ selected evidence. A retry or tool continuation reuses the turn's lookup.
 The same source is suppressed for the same topic over the previous three
 user messages. Restarting the plugin clears that history.
 
+## Experimental hybrid recall
+
+Start a [separate daemon with vector indexing](../README.md#serve-a-library-over-a-unix-socket).
+Point the plugin at its socket:
+
+```jsonc
+"options": {
+  "socket": "/absolute/path/to/trial.sock",
+  "autoRecall": "experimental-hybrid"
+}
+```
+
+Omit `port` and `recallAliases`. Each eligible turn sends the latest
+prompt, minus file mentions, to the daemon's local encoder. This mode
+skips the conversational word lists. The same credential checks, session
+checks, 1,024-byte prompt limit and 100 ms lookup timeout still apply.
+The plugin leaves the prompt alone if the lookup fails.
+
+**The model provider can receive up to two source references, including
+note paths and short conversation titles, within 300 UTF-8 bytes.**
+Passage text stays local until a tool retrieves it. Titles are untrusted
+historical data. A topical match can still be irrelevant or out of date.
+
+An exact alphanumeric code takes priority. Numbers in a prompt must
+occur together on a single line. Otherwise the plugin ranks passages
+by cosine similarity with a bonus for an exact phrase. Weaker matches
+need support from a shared long or mixed-case word, or a clear lead
+over the next result. The plugin discards user-only passages containing
+one word or a copy of the prompt. The previous turn's first suggestion
+can qualify at a lower threshold if it wins the new vector search in its
+collection. It can also take the second slot if it still qualifies on its
+own. Previous turns stay out of the encoder input.
+
+## Testing
+
 Run `bun test tests/*.test.ts` from the repository
 root to test both lookup modes, selection and hooks with synthetic data.

@@ -59,12 +59,14 @@ test("one Unix connection per query, including multiline suggestions and paged r
     expect(await lookup("find", ['été "bleu"'])).toEqual(hits)
     expect(await lookup("explore-all", ["ski boots"])).toEqual(hits)
     expect(await lookup("suggest", ["ski boots\nchaussures de ski"])).toEqual(hits)
+    expect(await lookup("suggest-hybrid", ["Quel dentifrice ?"])).toEqual(hits)
     const args = ["notes", "Paris/Plan.md", "--message", "body", "--cursor", "one"]
     expect(await lookup("read", args)).toEqual(page)
     expect(requests).toEqual([
       '["find","été \\"bleu\\""]\n',
       '["explore-all","ski boots"]\n',
       '["suggest","ski boots\\nchaussures de ski"]\n',
+      '["suggest-hybrid","Quel dentifrice ?"]\n',
       JSON.stringify(["read", ...args]) + "\n",
     ])
   })
@@ -134,7 +136,8 @@ test("suggestions time out after 100 ms even with a complete line or a busy peer
       }
     }, async socket => {
       const start = performance.now()
-      await expect(createLookup({ socket })("suggest", ["ski boots"])).rejects.toThrow(failure)
+      const command = complete ? "suggest-hybrid" : "suggest"
+      await expect(createLookup({ socket })(command, ["ski boots"])).rejects.toThrow(failure)
       const elapsed = performance.now() - start
       expect(elapsed).toBeGreaterThanOrEqual(80)
       expect(elapsed).toBeLessThan(1000)

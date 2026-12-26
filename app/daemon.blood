@@ -47,13 +47,13 @@ priv fn receive_line(fd: std.os.Fd, limit: u64, budget: u64) -> str
     fail .Limit
 }
 
-priv fn send_line(fd: std.os.Fd, text: str, limit: u64)
+priv fn send_line(fd: std.os.Fd, text: str, limit: u64, budget: u64 = 250_000_000)
     needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
     if text.len() >= limit { fail .Limit }
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(text)
     bytes.push_byte('\n')
-    let deadline = std.sys.Clock.now() + 250_000_000
+    let deadline = std.sys.Clock.now() + budget
     let offset: u64 = 0
     while offset < bytes.len() {
         wait_socket(fd, std.os.POLLOUT, deadline)?
@@ -68,14 +68,19 @@ priv fn send_line(fd: std.os.Fd, text: str, limit: u64)
     }
 }
 
-priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, deadline: u64) -> str
+priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, port: u64,
+               mut context: SearchContext) -> str
     needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
     if (args.any { arg => arg.contains("\u{0000}") }) { fail tallyho.Error.Invalid }
     if args.len() == 2 {
-        let suggesting = args[0] == "suggest"
+        let hybrid = args[0] == "suggest-hybrid"
+        if hybrid && port == 0 { fail tallyho.Error.Invalid }
+        let suggesting = hybrid || args[0] == "suggest"
         if suggesting || args[0] == "find" || args[0] == "explore-all" {
-            return std.json.encode(search_library(lib, mut readers, true, args[1], 0, false,
-                                                  args[0] == "explore-all", Weights {}, suggesting, deadline)?)
+            let weights = if hybrid { parse_weights(lib.weights)? } else { Weights {} }
+            context.lexical_evidence = hybrid
+            return std.json.encode(search_library(lib, mut readers, true, args[1], if hybrid { port } else { 0 },
+                                                  false, args[0] == "explore-all", weights, suggesting, mut context)?)
         }
     }
     if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
@@ -103,40 +108,46 @@ priv fn pending(job: RequestJob) -> bool needs { std.os.Libc } {
     (std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0) ?? -1) == 0
 }
 
-priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob)
+priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob, port: u64)
     needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client } {
     defer discard_job(move job)
     if !pending(job) { return }
     // A generation can change between loading the state and opening the
     // index. Retry once without emitting a partial cross-library response.
-    let result = answer(lib, mut readers, job.args, job.deadline) catch {
+    let context = SearchContext { deadline: job.deadline }
+    let result = answer(lib, mut readers, job.args, port, mut context) catch {
         tallyho.Error.Invalid => LOOKUP_ERROR,
         EncoderError {} => LOOKUP_ERROR,
         e => {
             if e is .Limit || e is .Unsupported || !pending(job) { return }
             std.sys.Clock.sleep(std.time.millis(5))
             if !pending(job) { return }
-            answer(lib, mut readers, job.args, job.deadline) ?? LOOKUP_ERROR
+            answer(lib, mut readers, job.args, port, mut context) ?? LOOKUP_ERROR
         }
     }
-    if pending(job) { send_line(job.client, result, RESPONSE_LIMIT) ?? () }
+    if !pending(job) { return }
+    let now = std.perf.now_ns()
+    if now >= job.deadline { return }
+    send_line(job.client, result, RESPONSE_LIMIT, std.num.min(job.deadline - now, 250_000_000u64)) ?? ()
 }
 
-priv linear struct Manual {
+priv linear struct QueryJob {
     lib: Library
+    port: u64
     queue: std.sync.Channel<RequestJob>
 }
 
-priv fn manual_thread(move work: Manual)
+priv fn query_thread(move work: QueryJob)
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
             std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    let Manual { lib, queue } = move work
+    let QueryJob { lib, queue, port } = move work
     let readers = Vec.new_linear<Reader>()
     defer readers.drain_with(close_reader)
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+    let config = http.ClientFetchConfig { allow_http: port != 0, allow_private_ips: port != 0 }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
         loop {
             let item = queue.recv() catch { std.sync.ChannelClosed => break }
-            respond(lib, mut readers, move item)
+            respond(lib, mut readers, move item, port)
         }
     }
     std.sync.Channel.close_drain(move queue, discard_job)
@@ -149,20 +160,50 @@ priv fn incoming(fd: std.os.Fd) -> Vec<str>
     std.json.decode<Vec<str>>(line) catch { _ => fail tallyho.Error.Invalid }
 }
 
-priv struct WatchJob { lib: Library, seconds: u64 }
+priv struct WatchJob { lib: Library, seconds: u64, port: u64 }
 
 priv fn index_thread(move job: WatchJob)
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net,
             std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        watch_library(job.lib, job.seconds, 0) ?? ()
+    let port = job.port
+    let config = http.ClientFetchConfig { allow_http: port != 0, allow_private_ips: port != 0 }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        watch_library(job.lib, job.seconds, port) ?? ()
         // Never leave a healthy-looking query endpoint with a dead indexer.
         std.sys.Stdio.eprintln("harkback: indexer stopped")
         std.os.exit(1)
     }
 }
 
-priv fn serve(lib: Library, path: str, seconds: u64)
+priv linear struct QueryWorker {
+    sender: std.sync.Sink<RequestJob>
+    thread: std.sys.Thread<()>
+}
+
+priv fn stop_worker(move worker: QueryWorker) {
+    let QueryWorker { sender, thread } = move worker
+    std.sync.Sink.release(move sender)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn start_worker(lib: Library, port: u64) -> QueryWorker
+    needs { std.sys.Threads, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
+            std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { tallyho.Error } {
+    let job = QueryJob { lib: lib.clone(), port, queue: std.sync.Channel.new<RequestJob>(8) }
+    let sender = job.queue.sink()
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, query_thread) {
+        .Ok(thread) => QueryWorker { sender: move sender, thread: move thread },
+        .Err(err) => {
+            std.sync.Sink.release(move sender)
+            let std.sys.Thread.SpawnError { arg, error: _ } = move err
+            let QueryJob { queue, .. } = move arg
+            std.sync.Channel.close_drain(move queue, discard_job)
+            fail tallyho.Error.Io
+        }
+    }
+}
+
+priv fn serve(lib: Library, path: str, seconds: u64, port: u64)
     needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process,
             http.Client, std.sys.Stdio, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { tallyho.Error } {
@@ -172,21 +213,13 @@ priv fn serve(lib: Library, path: str, seconds: u64)
     defer { std.sys.Fs.remove(path) ?? () }
     // Keep source reads and manual searches off the prompt path. Bound
     // the queue and release disconnected clients before opening any data.
-    let manual = Manual { lib: lib.clone(), queue: std.sync.Channel.new<RequestJob>(8) }
-    let sender = manual.queue.sink()
-    let reader = match std.sys.Thread.spawn(move manual, std.sys.Thread.Options {}, manual_thread) {
-        .Ok(thread) => thread,
-        .Err(err) => {
-            std.sync.Sink.release(move sender)
-            let std.sys.Thread.SpawnError { arg, error: _ } = move err
-            let Manual { lib: _, queue } = move arg
-            std.sync.Channel.close_drain(move queue, discard_job)
-            fail tallyho.Error.Io
-        }
-    }
-    defer { std.sys.Thread.join(move reader) }
-    defer { std.sync.Sink.release(move sender) }
-    let job = WatchJob { lib: lib.clone(), seconds }
+    // Only the optional hybrid worker can wait on an encoder. Its own
+    // queue and snapshots keep both lexical paths independent of HTTP.
+    let workers = Vec.new_linear<QueryWorker>()
+    defer workers.drain_with(stop_worker)
+    workers.push_linear(start_worker(lib, 0)?)
+    if port != 0 { workers.push_linear(start_worker(lib, port)?) }
+    let job = WatchJob { lib: lib.clone(), seconds, port }
     let worker = match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, index_thread) {
         .Ok(thread) => thread,
         .Err(_) => fail tallyho.Error.Io,
@@ -209,13 +242,15 @@ priv fn serve(lib: Library, path: str, seconds: u64)
                 continue
             }
         }
-        let automatic = args.len() == 2 && args[0] == "suggest"
+        let hybrid = args.len() == 2 && args[0] == "suggest-hybrid"
+        let automatic = hybrid || (args.len() == 2 && args[0] == "suggest")
         let deadline = std.perf.now_ns() + (if automatic { 100_000_000u64 } else { 3 * SECOND })
         let request = RequestJob { client: move client, args: move args, deadline }
-        if automatic {
-            respond(lib, mut readers, move request)
+        if automatic && (!hybrid || port == 0) {
+            respond(lib, mut readers, move request, 0)
         } else {
-            match sender.try_send(move request) {
+            let slot: u64 = if hybrid { 1 } else { 0 }
+            match workers[slot].sender.try_send(move request) {
                 .Ok(_) => (),
                 .Err(err) => match move err {
                     .Full { item } | .Closed { item } => discard_job(move item),
@@ -228,7 +263,7 @@ priv fn serve(lib: Library, path: str, seconds: u64)
 priv fn query_socket(args: Vec<str>) -> str
     needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { tallyho.Error } {
     let request = args.slice(2, args.len())
-    if request[0] == "suggest" {
+    if request[0] == "suggest" || request[0] == "suggest-hybrid" {
         if request.len() != 1 { fail .Invalid }
         let bytes = std.sys.Stdio.read_all_bytes(4096) catch { _ => fail tallyho.Error.Invalid }
         request.push(std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid })

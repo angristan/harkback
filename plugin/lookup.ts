@@ -7,7 +7,7 @@ import { promisify } from "node:util"
 const exec = promisify(execFile)
 const maxRequest = 32768
 const maxBuffer = 1024 * 1024
-type Command = "find" | "explore-all" | "read" | "suggest"
+type Command = "find" | "explore-all" | "read" | "suggest" | "suggest-hybrid"
 
 function absolute(path: unknown): path is string {
   return typeof path === "string" && isAbsolute(path) && !path.includes("\0")
@@ -70,13 +70,14 @@ export function createLookup(options: Record<string, unknown>) {
     let rejectedRead = false
     try {
       signal?.throwIfAborted()
-      const suggest = command === "suggest"
+      const suggest = command === "suggest" || command === "suggest-hybrid"
       const timeout = suggest ? 100 : 30_000
       let stdout: string
       if (config.socket !== undefined) {
         if (command !== "read" && args.length !== 1) throw new Error()
         stdout = await exchange(config.socket, [command, ...args], timeout, signal)
       } else {
+        if (command === "suggest-hybrid") throw new Error()
         const { binary, library, port } = config
         const flags = suggest ? (port === undefined ? [] : ["--hybrid", String(port)]) : args
         const pending = exec(binary, [command, library, ...flags], {

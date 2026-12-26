@@ -1,7 +1,10 @@
 namespace integration
 
 @derive(std.Json)
-priv struct Link { name: str, cache: str, source: str, adapter: str }
+priv struct Link {
+    name: str, cache: str, source: str, adapter: str
+    @std.Json(omit_empty: true) lexical_only: Option<bool> = .None
+}
 @derive(std.Json)
 priv struct Catalog { sources: Vec<Link> }
 @derive(std.Json)
@@ -62,6 +65,23 @@ test "unified lookup follows citations to authoritative notes and individual mes
             name: "wrong", source: notes.source.clone(), cache: chat.cache.clone(), adapter: notes.adapter.clone()
         }] }))?
         reject(["find", config.clone(), "montmartre"])?
+    }
+}
+
+test "an unrelated edit in a cited conversation blocks reads only until the next sync" {
+    provide { std.sys.Host } {
+        let f = opencode("busy-source")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = sync(f)?
+        let args: Vec<str> = ["read", config.clone(), "chat", "a", "--message", "m2"]
+        let original = invoke(args, 0)?
+        let _ = db.exec("UPDATE session_message SET time_updated=time_updated+1 WHERE id='m1'")?
+        reject(args)?
+        let _ = sync(f)?
+        assert invoke(args, 0)? == original
     }
 }
 
@@ -190,8 +210,9 @@ test "library preferences reject invalid weights and skip embeddings for keyword
     provide { std.sys.Host } {
         let v = vault("keyword-only")?
         let config = "${v.root}/library.json"
-        let entry = std.json.encode(link(v, "notes")?)
-        let source = "{\"lexical_only\":true,${entry[1..]}"
+        let entry = link(v, "notes")?
+        entry.lexical_only = .Some(true)
+        let source = std.json.encode(entry)
         write("${v.source}/dock.md", "ferry")?
         write(config, "{\"weights\":\"0:1\",\"sources\":[$source]}")?
         reject(["sync-all", config.clone()])?
