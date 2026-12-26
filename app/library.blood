@@ -194,19 +194,3 @@ priv fn refresh(lib: Library, full: bool, port: u64) -> bool
     }
     ok
 }
-
-priv fn watch(lib: Library, seconds: u64, port: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } fails { tallyho.Error } {
-    if seconds < 5 || seconds > 86400 { fail .Invalid }
-    let last = Vec.filled<u64>(lib.sources.len(), std.sys.Clock.now())
-    while true {
-        for i in 0..lib.sources.len() {
-            let full = std.sys.Clock.now() - last[i] >= 86_400_000_000_000
-            let ok = refresh_one(lib.sources[i], full, port)?
-            if full && ok {
-                last.set(i, std.sys.Clock.now()) catch { _ => fail tallyho.Error.Invalid }
-            }
-        }
-        std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
-    }
-}

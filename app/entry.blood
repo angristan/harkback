@@ -2,7 +2,7 @@ namespace harkback
 
 pub fn main() -> u8 {
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
+    provide { std.os.Libc, std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
         run(std.os.args()) catch {
             EncoderError {} => {
                 std.sys.Stdio.eprintln("harkback: local embedding service unavailable or invalid response")

@@ -208,7 +208,7 @@ priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery)
     lookup(root, state, q)?
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, http.Client }
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client }
     fails { tallyho.Error, EncoderError } {
     let result = ""
     if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
@@ -248,7 +248,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--embed")) && args[0] == "watch" {
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
         let seconds = std.text.parse_u64(args[2]) catch { _ => fail tallyho.Error.Invalid }
-        watch(library(args[1])?, seconds, port)?
+        watch_library(library(args[1])?, seconds, port)?
         return
     } else {
         std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed PORT]")

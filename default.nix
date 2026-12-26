@@ -21,7 +21,7 @@ pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "hark
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" src/pkg
   cd src
-  cp -r ${blood.source}/pkg/{bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
+  cp -r ${blood.source}/pkg/{walk,watch,bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
   cp -r ${tallyho} tallyho
   cp -r ${./app} app
   chmod u+w app
@@ -40,6 +40,7 @@ pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "hark
   blood build --release --opt 3 harkback.main -o "$out/bin/capture"
 '' else if unitTests then ''
   cp ${./tests/embedding.blood} app/embedding_tests.blood
+  cp ${./tests/watch.blood} app/watch_tests.blood
   blood test --engine native --timeout 60 harkback
   touch "$out"
 '' else ''

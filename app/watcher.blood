@@ -1,0 +1,181 @@
+namespace harkback
+
+// Each event invalidates a collection, never an individual record. Only
+// discover() knows about companions, filters and revisions inside SQLite.
+priv const SECOND: u64 = 1_000_000_000
+
+priv struct Target {
+    path: str
+    adapter: str
+    directory: bool
+    // Linux reports CLOSE_WRITE even on a read-only scan when the reader
+    // closes its read-write handle to the main database.
+    previous: Option<std.sys.Stat> = .None
+    retrying: bool = false
+    due: u64 = 0
+    limit: u64 = std.u64.MAX
+}
+
+priv fn changed(mut target: Target, path: str, now: u64) {
+    let source = target.path
+    let script = path == target.adapter
+    if script {
+        target.previous = .None
+    } else if target.directory {
+        if path != source && !path.starts_with("$source/") { return }
+    } else if path == source {
+        // A failed reader's own close must not shorten the retry delay.
+        if target.retrying { return }
+    } else if path == "$source-wal" || path == "$source-journal" {
+        // Always inventory on journal events: metadata alone cannot tell
+        // when a WAL frame became visible to readers.
+        target.previous = .None
+    } else {
+        return
+    }
+    let delay = if script || target.directory { 2u64 } else { 12u64 }
+    // A continuous stream must still publish. Bound the debounce window
+    // from the first write, even if a chat never goes quiet.
+    target.limit = std.num.min(target.limit, now + 30 * SECOND)
+    target.due = std.num.min(target.limit, now + delay * SECOND)
+}
+
+priv fn attach_once(mut w: watch.Watch, mut roots: Set<str>, path: str) -> bool needs { std.sys.Fs } {
+    if roots.contains(path) { return true }
+    if w.attach(path).is_none() { return false }
+    let _ = roots.insert_str_view(path)
+    true
+}
+
+// Keep the full-rescan deadline across watcher rebuilds and timed fallback.
+// Return the next incremental retry deadline, if one is needed.
+priv fn refresh_due(item: Collection, port: u64, mut full_at: u64) -> u64
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client, std.sys.Clock } fails { tallyho.Error } {
+    let full = std.sys.Clock.now() >= full_at
+    let ok = refresh_one(item, full, port)?
+    let done = std.sys.Clock.now()
+    if full { full_at = done + (if ok { 86_400u64 } else { 60u64 }) * SECOND }
+    if ok { std.u64.MAX } else { done + 60 * SECOND }
+}
+
+// True when coverage was lost and roots need a moment to settle.
+priv fn listen(lib: Library, seconds: u64, port: u64, mut full_at: Vec<u64>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, http.Client }
+    fails { tallyho.Error, std.sys.IoError } {
+    // Separate recursive source trees from shallow parent watches. Watching
+    // the parent survives atomic replacement and WAL creation/removal.
+    let tree_cfg = watch.Config.new()
+    tree_cfg.ignore = [".*"]
+    let trees = watch.Watch.open(move tree_cfg)?
+    defer watch.Watch.close(move trees)
+    let flat_cfg = watch.Config.new()
+    flat_cfg.ignore = ["*/"]
+    flat_cfg.coalesce_ms = 0
+    let flat = watch.Watch.open(move flat_cfg)?
+    defer watch.Watch.close(move flat)
+    let dirs = Set.new<str>()
+    let parents = Set.new<str>()
+    let targets: Vec<Target> = []
+    let interval = seconds
+    for item in lib.sources {
+        let path = (try std.sys.Fs.resolve(item.source)).ok() ?? item.source.clone()
+        let adapter = (try std.sys.Fs.resolve(item.adapter)).ok() ?? item.adapter.clone()
+        let stat = (try std.sys.Fs.stat(path)).ok()
+        let directory = if stat is .Some(info) { info.kind is .Dir } else { false }
+        if path == "/" { fail tallyho.Error.Invalid }
+        if stat.is_none() { interval = std.num.min(interval, 60u64) }
+        let source_ok = if directory {
+            attach_once(mut trees, mut dirs, path)
+        } else {
+            attach_once(mut flat, mut parents, std.path.parent(path) catch { _ => fail tallyho.Error.Invalid })
+        }
+        let script_ok = attach_once(mut flat, mut parents, std.path.parent(adapter) catch { _ => fail tallyho.Error.Invalid })
+        if !source_ok || !script_ok {
+            std.sys.Stdio.eprintln("harkback: watch unavailable for ${item.name}; retrying")
+            interval = std.num.min(interval, 300u64)
+        }
+        targets.push(Target { path: move path, adapter: move adapter, directory })
+    }
+    let errors = trees.watch_errors() + flat.watch_errors()
+    if errors > 0 { interval = std.num.min(interval, 300u64) }
+    let until = std.u64.MAX
+    let events: Vec<watch.Event> = []
+    let lost: Vec<watch.Overflow> = []
+    // Attach before the initial inventory so writes during a scan queue
+    // another pass. Reattach on reconciliation to follow replaced roots.
+    while std.sys.Clock.now() < until {
+        let wake = until
+        for i in 0..targets.len() {
+            let now = std.sys.Clock.now()
+            if now >= targets[i].due || now >= full_at[i] {
+                // Take the stamp before reading. A concurrent commit must
+                // remain visible to the next queued event, even mid-scan.
+                let stamp: Option<std.sys.Stat> = if targets[i].directory { .None } else {
+                    (try std.sys.Fs.stat(targets[i].path)).ok()
+                }
+                if now >= full_at[i] || stamp.is_none() || stamp != targets[i].previous {
+                    targets[i].due = refresh_due(lib.sources[i], port, mut full_at[i])?
+                    targets[i].retrying = targets[i].due != std.u64.MAX
+                    targets[i].previous = if targets[i].retrying { .None } else { stamp }
+                } else {
+                    targets[i].due = std.u64.MAX
+                }
+                targets[i].limit = targets[i].due
+            }
+            wake = std.num.min(wake, std.num.min(targets[i].due, full_at[i]))
+        }
+        let now = std.sys.Clock.now()
+        if until == std.u64.MAX {
+            until = now + interval * SECOND
+            wake = std.num.min(wake, until)
+        }
+        if now >= wake { continue }
+        let wait = (wake - now + 999_999) / 1_000_000
+        // Both queues sleep in the kernel. In a mixed library drain the
+        // shallow queue at least once per second without scanning sources.
+        if !dirs.is_empty() {
+            let _ = trees.next_batch(mut events, std.num.min(wait, 1000u64))?
+        }
+        let _ = flat.next_batch(mut events, if dirs.is_empty() { wait } else { 0 })?
+        let _ = trees.take_overflow(mut lost)
+        let _ = flat.take_overflow(mut lost)
+        if !lost.is_empty() || trees.watch_errors() + flat.watch_errors() > errors {
+            std.sys.Stdio.eprintln("harkback: lost watch coverage; reconciling")
+            return true
+        }
+        let stamp = std.sys.Clock.now()
+        for event in events {
+            // A deleted watch root is retired without an overflow. Rebuild
+            // even for parent directories that don't match a source path.
+            if event.kind == watch.Kind.Delete && (dirs.contains(event.path) || parents.contains(event.path)) {
+                return true
+            }
+            for target in mut targets { changed(mut target, event.path, stamp) }
+        }
+        events.clear()
+    }
+    false
+}
+
+priv fn watch_library(lib: Library, seconds: u64, port: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, http.Client } fails { tallyho.Error } {
+    if seconds < 5 || seconds > 86400 { fail .Invalid }
+    let full_at = Vec.filled<u64>(lib.sources.len(), std.sys.Clock.now() + 86_400 * SECOND)
+    while true {
+        let lost = listen(lib, seconds, port, mut full_at) catch {
+            std.sys.IoError {} => {
+                std.sys.Stdio.eprintln("harkback: filesystem watcher unavailable; falling back to timed sync")
+                let retry = std.num.min(seconds, 300u64)
+                for i in 0..lib.sources.len() {
+                    if refresh_due(lib.sources[i], port, mut full_at[i])? != std.u64.MAX {
+                        retry = std.num.min(retry, 60u64)
+                    }
+                }
+                std.sys.Clock.sleep(std.time.seconds(retry.to_i64()))
+                false
+            },
+            e => fail e,
+        }
+        if lost { std.sys.Clock.sleep(std.time.seconds(1)) }
+    }
+}

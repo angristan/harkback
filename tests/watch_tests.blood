@@ -1,0 +1,110 @@
+namespace integration
+
+@derive(std.Json)
+priv struct WatchReport { library: str, report: Report }
+
+// A pipe read can split a line or return several startup reports together.
+priv fn next_report(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, timeout_ns: u64 = 8_000_000_000)
+    -> WatchReport fails { std.sys.IoError, std.json.Bad } {
+    loop {
+        let newline = std.bytes.find_byte(pending.view_of(), 0, pending.len(), '\n')
+        if newline < pending.len() {
+            let item = std.json.decode_bytes<WatchReport>(pending.view_of()[0..newline])?
+            pending.consume(newline + 1)
+            return move item
+        }
+        if child.read_stdout_within(mut pending, timeout_ns)? == 0 {
+            fail std.sys.io(.UnexpectedEof, "harkback watch")
+        }
+    }
+}
+
+test "watch refreshes only the collection whose nested file, adapter or SQLite WAL changed" {
+    provide { std.sys.Host } {
+        let files = vault("watch-files")?
+        let script = """
+            function discover(rows) return {complete=true, items=rows} end
+            function read(file)
+                return {complete=true, items={{id='body',role='note',text='Ferry '..file.text}}}
+            end
+            return {input='files'}
+        """
+        write(files.adapter, script)?
+        std.sys.Fs.create_dir("${files.source}/trips")?
+        let path = "${files.source}/trips/weekend.route"
+        write(path, "Dover")?
+        let chat = opencode("watch-chat")?
+        let db = seed(chat)?
+        defer bsqlite.Database.close(move db)
+        // A read-only scan can emit CLOSE_WRITE when the last connection
+        // closes. This idle DB must stay quiet past the debounce deadline.
+        let idle = opencode("watch-idle")?
+        let writer = seed(idle)?
+        bsqlite.Database.close(move writer)
+        let config = "${files.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [
+            link(files, "files")?, link(chat, "chat")?, link(idle, "idle")?
+        ] }))?
+
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["watch", config.clone(), "300"]
+        std.sys.timeout(mut cmd, 40_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        for label in ["files", "chat", "idle"] {
+            assert next_report(mut child, mut pending)?.library == label
+        }
+        assert hits(files, "dover")?.len() == 1
+        assert hits(chat, "montmartre")?.len() == 1
+
+        // Check the next report each time so unrelated refreshes cannot pass unnoticed.
+        write(path, "Calais")?
+        let edited = next_report(mut child, mut pending)?
+        assert edited.library == "files" && edited.report.extracted == 1
+        let found = hits(files, "calais")?
+        assert found.len() == 1 && found[0].source == "trips/weekend.route"
+        assert hits(files, "dover")?.is_empty()
+
+        write(files.adapter, script.replace("Ferry", "Train"))?
+        let changed = next_report(mut child, mut pending)?
+        assert changed.library == "files" && changed.report.extracted == 1
+        assert hits(files, "train")?.len() == 1
+        assert hits(files, "ferry")?.is_empty()
+
+        let _ = db.exec("""
+            UPDATE session_part SET data='{"text":"Lyon"}', time_updated=2
+            WHERE message_id='m2' AND ordinal=3
+        """)?
+        let committed = next_report(mut child, mut pending, 24_000_000_000)?
+        assert committed.library == "chat" && committed.report.extracted == 1
+        assert hits(chat, "lyon")?.len() == 1
+        assert hits(chat, "montmartre")?.is_empty()
+
+        std.sys.Fs.remove(path)?
+        let deleted = next_report(mut child, mut pending)?
+        assert deleted.library == "files" && deleted.report.removed == 1
+        assert hits(files, "calais")?.is_empty()
+    }
+}
+
+test "watch reattaches to a deleted and recreated source tree" {
+    provide { std.sys.Host } {
+        let files = vault("watch-replace")?
+        let config = "${files.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(files, "notes")?] }))?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["watch", config.clone(), "300"]
+        std.sys.timeout(mut cmd, 25_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        let _ = next_report(mut child, mut pending)?
+        std.sys.Fs.remove_tree(files.source)?
+        std.sys.Fs.create_dir(files.source)?
+        let _ = next_report(mut child, mut pending)?
+        write("${files.source}/new.md", "Marseille")?
+        assert next_report(mut child, mut pending)?.report.extracted == 1
+        assert hits(files, "marseille")?.len() == 1
+    }
+}

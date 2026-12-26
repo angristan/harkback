@@ -123,16 +123,31 @@ either setting, hybrid weights are `1:1`.
 ### Background indexing
 
 ```sh
-"$h" watch library.json 300
+"$h" watch library.json 21600
 ```
 
-`watch` runs in the foreground for a supervisor or terminal. It syncs on
-startup, waits 5–86,400 seconds between passes and forces a rescan of each
-collection after 24 hours of uptime. It loads the library once and reloads
-the scripts on each pass. Restart after changing `library.json`. A failed
-sync reports the collection name on stderr and retries on the next pass.
-Healthy collections keep updating. A unified lookup fails if any cache is
-unavailable or bound to a different source or adapter.
+`watch` runs in the foreground. It starts listening before the first sync.
+After that, a filesystem change schedules an incremental sync for the
+affected collection. The last argument (5–86,400 seconds) sets the safety
+interval for checking all collections and reattaching watches. The example
+uses six hours. Harkback also forces a full rescan after 24 hours of uptime.
+
+* **Directories:** watch visible entries recursively. After two quiet
+  seconds, run the Lua adapter's `discover` on the inventory as usual.
+  Any file extension can matter, including a companion file.
+* **SQLite:** watch the database and its `-wal` and `-journal` siblings
+  through their parent directory. Ignore `-shm` reader activity. Allow
+  twelve quiet seconds for a batch of writes. A continuous stream of
+  changes can defer either kind of sync for up to thirty seconds.
+* **Adapters:** saving or replacing the Lua script schedules a sync for
+  each collection that uses it. No watch callback is required. Restart
+  after editing `library.json` or retargeting a symlink.
+
+Lost events trigger reconciliation. If watching is unavailable, Harkback
+uses timed syncs and retries attachment. A failed sync reports the collection
+name on stderr and retries within a minute. Healthy collections keep
+updating. A unified lookup fails if any cache is unavailable or bound to
+a different source or adapter.
 
 Use `sync-all` for one incremental pass or `rescan-all` for a full pass.
 Both print one JSON report per success and exit nonzero if any sync failed.
