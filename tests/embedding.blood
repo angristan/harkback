@@ -314,6 +314,51 @@ test "mixed lookup balances ranks by distinct term coverage regardless of collec
     }
 }
 
+test "manual hybrid socket searches match weighted mixed lookup and reuse the query vector on retry" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-manual")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/file.lua", std.bytes.of_str(FILE_ADAPTER))?
+        let rides = Collection { name: "rides", source: "$root/rides", cache: "$root/c1", adapter: "$root/file.lua" }
+        let notes = Collection { name: "notes", source: "$root/notes", cache: "$root/c2", adapter: "$root/file.lua",
+                                 lexical_only: true }
+        std.sys.Fs.create_dir(rides.source)?
+        std.sys.Fs.create_dir(notes.source)?
+        let first = "bicycle ${std.text.repeat("x ", 764)}"
+        std.sys.Fs.write("${rides.source}/ride.md", std.bytes.of_str("${first}tramway"))?
+        std.sys.Fs.write("${notes.source}/note.md", std.bytes.of_str("blue bicycle"))?
+        let lib = Library { sources: [rides.clone(), notes.clone()], weights: "2:1" }
+        reply([unit_row(0, 0), unit_row(1, 1)])
+        assert refresh(lib, false, 1234)?
+        reply([unit_row(0, 1)])
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        let state = saved(notes.cache)?
+        let stale = state.clone()
+        stale.generation += 1
+        for verb in ["find-hybrid", "explore-hybrid"] {
+            let explore = verb == "explore-hybrid"
+            let expected = find_all(lib, "bicycle", 1234, false, explore, parse_weights(lib.weights)?)?
+            assert expected.hits.len() == 2 && expected.hits[0].library == "rides"
+            assert expected.hits[0].passage.ordinal == 0 && expected.hits[0].other_passage.is_some()
+            assert expected.hits[0].after.is_empty() == !explore
+            http.ClientStubCtrl.clear_requests()
+            let args: Vec<str> = [verb.clone(), "bicycle"]
+            let context = SearchContext { deadline: std.perf.now_ns() + 3 * SECOND }
+            save("$root/c2/state.json", stale)?
+            assert (try answer(lib, mut readers, args, 1234, mut context)).ok().is_none()
+            assert http.ClientStubCtrl.request_count() == 1
+            save("$root/c2/state.json", state)?
+            let raw = answer(lib, mut readers, args, 1234, mut context)?
+            assert raw == std.json.encode(expected)
+            let sent = http.ClientStubCtrl.requests()
+            assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
+            assert sent[0].timeout.total_ms > 0 && sent[0].timeout.total_ms <= 3000
+        }
+    }
+}
+
 test "hybrid socket requests use one full prompt across mixed readers and a generation retry" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
         let dir = std.r#test.TempDir.with_prefix("harkback-hybrid")?

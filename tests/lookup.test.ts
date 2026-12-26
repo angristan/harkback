@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import { once } from "node:events"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { createLookup } from "../plugin/lookup"
 
 const failure = "Harkback lookup failed."
@@ -37,7 +37,9 @@ async function daemon(reply: (peer: Socket, request: string) => void, run: (path
 test("socket paths are absolute and fit sockaddr_un; port is CLI-only", () => {
   for (const socket of [null, 123, "", "relative", "/bad\0path", "/bad\ud800", "/" + "é".repeat(54)]) {
     expect(() => createLookup({ socket })).toThrow()
+    expect(() => createLookup({ socket: "/run/test.sock", hybridSocket: socket })).toThrow()
   }
+  expect(() => createLookup({ binary: "/bin/test", library: "/index", hybridSocket: "/run/trial.sock" })).toThrow()
   expect(() => createLookup({ socket: "/run/test.sock", port: 9932 })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "relative" })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "/index", port: 0 })).toThrow()
@@ -69,6 +71,64 @@ test("one Unix connection per query, including multiline suggestions and paged r
       '["suggest-hybrid","Quel dentifrice ?"]\n',
       JSON.stringify(["read", ...args]) + "\n",
     ])
+  })
+})
+
+test("only explicit manual hybrid searches use the second socket", async () => {
+  const primary: string[][] = []
+  const hybrid: string[][] = []
+  await daemon((peer, request) => {
+    const args = JSON.parse(request)
+    primary.push(args)
+    peer.end(args[0] === "read" ? '{"messages":[]}\n' : '{"hits":[]}\n')
+  }, async socket => {
+    await daemon((peer, request) => {
+      hybrid.push(JSON.parse(request))
+      peer.end('{"hits":[{"title":"hybrid"}]}\n')
+    }, async hybridSocket => {
+      const lookup = createLookup({ socket, hybridSocket })
+      const query = 'été\n"bleu"'
+      for (const command of ["find-hybrid", "explore-hybrid"] as const) {
+        expect(await lookup(command, [query])).toEqual({ hits: [{ title: "hybrid" }] })
+        await expect(lookup(command, [query, "--hybrid", "9932"])).rejects.toThrow(failure)
+        await expect(createLookup({ socket })(command, [query])).rejects.toThrow(failure)
+      }
+      for (const command of ["find", "explore-all", "suggest", "suggest-hybrid"] as const) {
+        expect(await lookup(command, [query])).toEqual({ hits: [] })
+      }
+      expect(await lookup("read", ["notes", "Plan.md"])).toEqual({ messages: [] })
+      expect(hybrid).toEqual([["find-hybrid", query], ["explore-hybrid", query]])
+      expect(primary).toEqual([
+        ["find", query], ["explore-all", query], ["suggest", query], ["suggest-hybrid", query],
+        ["read", "notes", "Plan.md"],
+      ])
+    })
+  })
+})
+
+test("hybrid failures are private and never retry on the primary socket", async () => {
+  let primary = 0
+  let hybrid = 0
+  await daemon(peer => {
+    primary++
+    peer.end('{"hits":[]}\n')
+  }, async socket => {
+    await daemon(peer => {
+      hybrid++
+      peer.end('{"error":"private query"}\n')
+    }, async hybridSocket => {
+      const lookup = createLookup({ socket, hybridSocket })
+      const query = ["private query"]
+      await expect(lookup("find-hybrid", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
+      await chmod(dirname(hybridSocket), 0o710)
+      await expect(lookup("explore-hybrid", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
+      await chmod(dirname(hybridSocket), 0o700)
+      expect(hybrid).toBe(1)
+      const offline = createLookup({ socket, hybridSocket: hybridSocket + ".missing" })
+      await expect(offline("find-hybrid", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
+      expect(primary).toBe(0)
+      expect(await offline("find", ["tram"])).toEqual({ hits: [] })
+    })
   })
 })
 
@@ -152,7 +212,7 @@ test("standalone mode keeps the library argument, hybrid flags and suggestion st
     await writeFile(binary, `#!/bin/sh
 case "$*" in
   "suggest /index --hybrid 9932") read -r line || :; [ "$line" = "ski boots" ] || exit 1 ;;
-  "find /index tram --semantic 9932"|"find /index tram") ;;
+  "find /index tram --semantic 9932"|"find /index tram --hybrid 9932"|"find /index tram"|"find-hybrid /index tram") ;;
   *) exit 1 ;;
 esac
 echo '{"hits":[]}'
@@ -161,6 +221,8 @@ echo '{"hits":[]}'
     const lookup = createLookup(options)
     expect(await lookup("suggest", ["ski boots"])).toEqual({ hits: [] })
     expect(await lookup("find", ["tram", "--semantic", "9932"])).toEqual({ hits: [] })
+    expect(await lookup("find", ["tram", "--hybrid", "9932"])).toEqual({ hits: [] })
+    await expect(lookup("find-hybrid", ["tram"])).rejects.toThrow(failure)
     const offline = createLookup({ binary, library: "/index", socket: join(dir, "missing") })
     await expect(offline("find", ["tram"])).rejects.toThrow(failure)
   } finally {

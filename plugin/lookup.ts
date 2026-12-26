@@ -1,13 +1,15 @@
 import { Buffer } from "node:buffer"
 import { execFile } from "node:child_process"
+import { lstat } from "node:fs/promises"
 import { createConnection } from "node:net"
-import { isAbsolute } from "node:path"
+import { dirname, isAbsolute } from "node:path"
 import { promisify } from "node:util"
 
 const exec = promisify(execFile)
 const maxRequest = 32768
 const maxBuffer = 1024 * 1024
-type Command = "find" | "explore-all" | "read" | "suggest" | "suggest-hybrid"
+export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "read"
+type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
 function absolute(path: unknown): path is string {
   return typeof path === "string" && isAbsolute(path) && !path.includes("\0")
@@ -45,16 +47,24 @@ async function exchange(path: string, args: string[], timeout: number, signal?: 
   }
 }
 
-function configure({ socket, binary, library, port }: Record<string, unknown>) {
-  if (socket !== undefined) {
-    // Unix socket paths may be silently truncated by the runtime.
-    const maxPath = process.platform === "linux" ? 107 : 103
-    if (!absolute(socket) || Buffer.byteLength(socket) > maxPath || Buffer.from(socket).toString() !== socket) {
-      throw new Error("Invalid Harkback socket path.")
-    }
-    if (port !== undefined) throw new Error("Harkback socket mode does not support an embedding port.")
-    return { socket }
+function socketPath(path: unknown) {
+  // Unix socket paths may be silently truncated by the runtime.
+  const maxPath = process.platform === "linux" ? 107 : 103
+  if (!absolute(path) || Buffer.byteLength(path) > maxPath || Buffer.from(path).toString() !== path) {
+    throw new Error("Invalid Harkback socket path.")
   }
+  return path
+}
+
+function configure({ socket, hybridSocket, binary, library, port }: Record<string, unknown>) {
+  if (socket !== undefined) {
+    if (port !== undefined) throw new Error("Harkback socket mode does not support an embedding port.")
+    return {
+      socket: socketPath(socket),
+      hybridSocket: hybridSocket === undefined ? undefined : socketPath(hybridSocket),
+    }
+  }
+  if (hybridSocket !== undefined) throw new Error("Harkback hybridSocket requires socket.")
   if (!absolute(binary) || !absolute(library)) {
     throw new Error("Harkback requires absolute binary and library paths.")
   }
@@ -71,9 +81,20 @@ export function createLookup(options: Record<string, unknown>) {
     try {
       signal?.throwIfAborted()
       const suggest = command === "suggest" || command === "suggest-hybrid"
+      const manualHybrid = command === "find-hybrid" || command === "explore-hybrid"
       const timeout = suggest ? 100 : 30_000
       let stdout: string
-      if (config.socket !== undefined) {
+      if (manualHybrid) {
+        const path = config.hybridSocket
+        if (path === undefined || args.length !== 1) throw new Error()
+        // Check at use time so an offline hybrid daemon never blocks lexical lookups.
+        const [dir, socket] = await Promise.all([lstat(dirname(path)), lstat(path)])
+        const uid = process.getuid?.()
+        if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) throw new Error()
+        if (!socket.isSocket() || socket.uid !== uid) throw new Error()
+        signal?.throwIfAborted()
+        stdout = await exchange(path, [command, ...args], timeout, signal)
+      } else if (config.socket !== undefined) {
         if (command !== "read" && args.length !== 1) throw new Error()
         stdout = await exchange(config.socket, [command, ...args], timeout, signal)
       } else {

@@ -110,6 +110,9 @@ test "serve routes queries across collections and keeps serving after errors and
         }
 
         assert invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"ferry", 1)?.is_empty()
+        for verb in ["find-hybrid", "explore-hybrid"] {
+            reject_query(socket, [verb.clone(), "ferry"])?
+        }
         reject_query(socket, ["unknown", "ferry"])?
         reject_query(socket, ["find"])?
         reject_query(socket, ["read", "east", "route.md", "--message"])?
@@ -165,6 +168,17 @@ test "serve validates a fixed embedding port and starts the watcher with vector 
         assert !std.json.decode<State>(read(vector.state)?)?.encoder.is_empty()
         assert std.json.decode<State>(read(notes.state)?)?.encoder.is_empty()
         for result in query_both(socket, "dover")? { assert result.hits.len() == 1 }
+        for verb in ["find-hybrid", "explore-hybrid"] {
+            reject_query(socket, [verb.clone()])?
+            reject_query(socket, [verb.clone(), "dover", "9932"])?
+            reject_query(socket, [verb.clone(), "dover", "--hybrid", "9932"])?
+            let page = invoke(["query", socket.clone(), verb.clone(), "dover"], 0)?
+            let hits = std.json.decode<Results>(page)?.hits
+            assert hits.len() == 1 && hits[0].library == "notes" && hits[0].source == "route.md"
+            assert page.contains("\"matched_methods\":1")
+        }
+        reject_query(socket, ["find", "dover", "--hybrid", "9932"])?
+        reject_query(socket, ["explore-all-hybrid", "dover"])?
         let raw = invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"absent", 0)?
         assert std.json.decode<Results>(raw)?.hits.is_empty()
         reject_query(socket, ["suggest-hybrid", "1234"])?

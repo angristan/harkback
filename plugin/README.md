@@ -56,6 +56,29 @@ Socket requests can be at most 32,768 UTF-8 bytes, including JSON escaping
 and the final newline. The socket path must fit the platform limit (107
 bytes on Linux, 103 elsewhere).
 
+### Manual hybrid search
+
+To add `mode: "hybrid"` to `memory_search` and `memory_explore`, start
+a [vector daemon](../README.md#serve-a-library-over-a-unix-socket) with
+the same collections and source identifiers, using separate caches.
+Set both socket paths in `options`:
+
+```json
+{
+  "socket": "/run/harkback/query.sock",
+  "hybridSocket": "/run/harkback-vectors/query.sock",
+  "autoRecall": "references"
+}
+```
+
+Only explicit manual hybrid searches use `hybridSocket`. Its parent
+directory must be private and owned by the user running OpenCode, as
+must the socket. Keep both paths under trusted directories. If the
+encoder or vector index is unavailable, the call fails. Retry with
+keywords on the default lexical mode. `memory_read` and automatic
+suggestions always use `socket`. The indexes update independently,
+so a recent change may appear in one before the other.
+
 ## Run the standalone CLI
 
 To run Harkback directly for each lookup, replace the `options` object above

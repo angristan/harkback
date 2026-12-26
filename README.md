@@ -164,7 +164,7 @@ every subsequent search. If the index and saved state disagree, the daemon
 retries once and returns no hits from the stale snapshot. Keeping readers
 open trades some additional memory for faster repeat searches.
 
-To experiment with automatic hybrid suggestions, use a separate library
+For manual hybrid search and experimental suggestions, use a separate library
 with fresh cache paths and a [local encoder](#local-semantic-and-hybrid-search):
 
 ```sh
@@ -175,15 +175,22 @@ with fresh cache paths and a [local encoder](#local-semantic-and-hybrid-search):
 After the initial sync, try this in another terminal with the same `dir`:
 
 ```sh
+"$h" query "$dir/trial.sock" find-hybrid 'Quel dentifrice ?'
+"$h" query "$dir/trial.sock" explore-hybrid 'Quel dentifrice ?'
 printf '%s' 'Quel dentifrice ?' | "$h" query "$dir/trial.sock" suggest-hybrid
 ```
 
-Only the process starting the daemon chooses the loopback port. This
-enables vector indexing and the socket request
-`["suggest-hybrid","Which toothpaste should I buy?"]`. The reply can
+Only the process starting the daemon chooses the loopback port. With
+`--embed`, the daemon indexes vectors and accepts `["find-hybrid",query]`
+and `["explore-hybrid",query]`. Both use the library's `weights` and the
+manual queue deadline of three seconds. Exploration adds adjacent passages.
+
+The automatic request `["suggest-hybrid",query]` has a 100 ms deadline.
+Its reply can
 include `lexical` and `vector` evidence for different passage ordinals.
 The [experimental plugin mode](plugin/README.md#experimental-hybrid-recall)
-uses this request. The hybrid worker has its own queue and readers.
+uses this request. All three commands share a separate hybrid worker,
+queue and readers. A busy encoder can delay or expire a suggestion.
 Ordinary socket searches and `suggest` stay lexical.
 Keep the encoder and its loopback interface isolated from other users.
 The daemon sends it text from vector-enabled collections and incoming
