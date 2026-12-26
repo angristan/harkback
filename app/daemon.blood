@@ -68,13 +68,13 @@ priv fn send_line(fd: std.os.Fd, text: str, limit: u64)
     }
 }
 
-priv fn answer(lib: Library, args: Vec<str>) -> str
+priv fn answer(lib: Library, args: Vec<str>, deadline: u64) -> str
     needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
     if (args.any { arg => arg.contains("\u{0000}") }) { fail tallyho.Error.Invalid }
     if args.len() == 2 {
-        if args[0] == "suggest" { return std.json.encode(suggest(lib, args[1], 0)?) }
+        if args[0] == "suggest" { return std.json.encode(find_all(lib, args[1], 0, false, false, Weights {}, true, deadline)?) }
         if args[0] == "find" || args[0] == "explore-all" {
-            return std.json.encode(find_all(lib, args[1], 0, false, args[0] == "explore-all")?)
+            return std.json.encode(find_all(lib, args[1], 0, false, args[0] == "explore-all", Weights {}, false, deadline)?)
         }
     }
     if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
@@ -83,29 +83,74 @@ priv fn answer(lib: Library, args: Vec<str>) -> str
     fail tallyho.Error.Invalid
 }
 
-priv fn respond(lib: Library, fd: std.os.Fd)
-    needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client }
-    fails { tallyho.Error } {
-    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail tallyho.Error.Io }
-    let line = receive_line(fd, REQUEST_LIMIT, 75_000_000)?
-    let args = std.json.decode<Vec<str>>(line) catch { _ => fail tallyho.Error.Invalid }
+priv linear struct RequestJob {
+    client: std.os.Fd
+    args: Vec<str>
+    deadline: u64
+}
+
+priv fn discard_job(move job: RequestJob) needs { std.sys.Net } {
+    let RequestJob { client, args: _, deadline: _ } = move job
+    std.sys.Net.close(move client) ?? ()
+}
+
+// A closed peer can leave a complete request in the listen backlog.
+// With no requested events poll reports only hangup or descriptor errors.
+priv fn pending(job: RequestJob) -> bool needs { std.os.Libc } {
+    if std.perf.now_ns() >= job.deadline { return false }
+    let batch = std.os.poll_batch_fd(job.client.borrow(), 0)
+    (std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0) ?? -1) == 0
+}
+
+priv fn respond(lib: Library, move job: RequestJob)
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client } {
+    defer discard_job(move job)
+    if !pending(job) { return }
     // A generation can change between loading the state and opening the
     // index. Retry once without emitting a partial cross-library response.
-    let result = answer(lib, args) catch {
+    let result = answer(lib, job.args, job.deadline) catch {
         tallyho.Error.Invalid => LOOKUP_ERROR,
         EncoderError {} => LOOKUP_ERROR,
         e => {
-            if e is .Limit || e is .Unsupported { fail e }
+            if e is .Limit || e is .Unsupported || !pending(job) { return }
             std.sys.Clock.sleep(std.time.millis(5))
-            answer(lib, args) ?? LOOKUP_ERROR
+            if !pending(job) { return }
+            answer(lib, job.args, job.deadline) ?? LOOKUP_ERROR
         }
     }
-    send_line(fd, result, RESPONSE_LIMIT)?
+    if pending(job) { send_line(job.client, result, RESPONSE_LIMIT) ?? () }
+}
+
+priv linear struct Manual {
+    lib: Library
+    queue: std.sync.Channel<RequestJob>
+}
+
+priv fn manual_thread(move work: Manual)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
+            std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let Manual { lib, queue } = move work
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        loop {
+            let item = queue.recv() catch { std.sync.ChannelClosed => break }
+            respond(lib, move item)
+        }
+    }
+    std.sync.Channel.close_drain(move queue, discard_job)
+}
+
+priv fn incoming(fd: std.os.Fd) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail tallyho.Error.Io }
+    let line = receive_line(fd, REQUEST_LIMIT, 75_000_000)?
+    std.json.decode<Vec<str>>(line) catch { _ => fail tallyho.Error.Invalid }
 }
 
 priv struct WatchJob { lib: Library, seconds: u64 }
 
-priv fn index_thread(move job: WatchJob) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+priv fn index_thread(move job: WatchJob)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net,
+            std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
         watch_library(job.lib, job.seconds, 0) ?? ()
         // Never leave a healthy-looking query endpoint with a dead indexer.
@@ -115,12 +160,29 @@ priv fn index_thread(move job: WatchJob) needs { std.os.Libc, std.sys.Fs, std.sy
 }
 
 priv fn serve(lib: Library, path: str, seconds: u64)
-    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client, std.sys.Stdio, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process,
+            http.Client, std.sys.Stdio, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { tallyho.Error } {
     if seconds < 5 || seconds > 86400 { fail .Invalid }
     let listener = std.sys.Unix.listen_with_mode(path, 32, 0o600u32) catch { _ => fail tallyho.Error.Io }
     defer { std.sys.Net.close(move listener) ?? () }
     defer { std.sys.Fs.remove(path) ?? () }
+    // Keep source reads and manual searches off the prompt path. Bound
+    // the queue and release disconnected clients before opening any data.
+    let manual = Manual { lib: lib.clone(), queue: std.sync.Channel.new<RequestJob>(8) }
+    let sender = manual.queue.sink()
+    let reader = match std.sys.Thread.spawn(move manual, std.sys.Thread.Options {}, manual_thread) {
+        .Ok(thread) => thread,
+        .Err(err) => {
+            std.sync.Sink.release(move sender)
+            let std.sys.Thread.SpawnError { arg, error: _ } = move err
+            let Manual { lib: _, queue } = move arg
+            std.sync.Channel.close_drain(move queue, discard_job)
+            fail tallyho.Error.Io
+        }
+    }
+    defer { std.sys.Thread.join(move reader) }
+    defer { std.sync.Sink.release(move sender) }
     let job = WatchJob { lib: lib.clone(), seconds }
     let worker = match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, index_thread) {
         .Ok(thread) => thread,
@@ -135,22 +197,39 @@ priv fn serve(lib: Library, path: str, seconds: u64)
                 break
             }
         }
-        defer { std.sys.Net.close(move client) ?? () }
-        respond(lib, client) ?? ()
+        let args = incoming(client) catch {
+            e => {
+                let _ = e
+                std.sys.Net.close(move client) ?? ()
+                continue
+            }
+        }
+        let automatic = args.len() == 2 && args[0] == "suggest"
+        let deadline = std.perf.now_ns() + (if automatic { 100_000_000u64 } else { 3 * SECOND })
+        let request = RequestJob { client: move client, args: move args, deadline }
+        if automatic {
+            respond(lib, move request)
+        } else {
+            match sender.try_send(move request) {
+                .Ok(_) => (),
+                .Err(err) => match move err {
+                    .Full { item } | .Closed { item } => discard_job(move item),
+                }
+            }
+        }
     }
 }
 
 priv fn query_socket(args: Vec<str>) -> str
-    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { tallyho.Error } {
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { tallyho.Error } {
     let request = args.slice(2, args.len())
     if request[0] == "suggest" {
         if request.len() != 1 { fail .Invalid }
         let bytes = std.sys.Stdio.read_all_bytes(4096) catch { _ => fail tallyho.Error.Invalid }
         request.push(std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid })
     }
-    let client = std.sys.Unix.connect(args[1]) catch { _ => fail tallyho.Error.Io }
+    let client = std.os.unix_connect_nonblocking(args[1]) catch { _ => fail tallyho.Error.Io }
     defer { std.sys.Net.close(move client) ?? () }
-    std.sys.Net.set_nonblocking(client, true) catch { _ => fail tallyho.Error.Io }
     send_line(client, std.json.encode(request), REQUEST_LIMIT)?
     let response = receive_line(client, RESPONSE_LIMIT, 30 * SECOND)?
     if response == LOOKUP_ERROR { fail .Invalid }

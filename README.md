@@ -146,7 +146,8 @@ one JSON object followed by a newline and EOF. Use the same arguments as
 `query` after the socket path; for `suggest`, include the input as a string.
 Clients cannot select a library path, run a sync or change the embedding
 port. The daemon searches the collection indexes and ranks the hits together.
-Indexing runs in a separate thread. Queries run one at a time.
+Indexing and manual queries run on separate threads so a slow source read
+can overlap an automatic suggestion. The manual queue holds eight requests.
 
 Anyone who can connect can read the entire configured library. Keep the
 socket in a private directory. Harkback creates it with mode 0600 and

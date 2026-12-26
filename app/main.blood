@@ -208,7 +208,9 @@ priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery)
     lookup(root, state, q)?
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client, std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+priv fn run(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client,
+            std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { tallyho.Error, EncoderError } {
     let result = ""
     if args.len() == 4 && args[0] == "serve" {

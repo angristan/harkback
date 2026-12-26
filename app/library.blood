@@ -93,7 +93,8 @@ priv fn suggest(lib: Library, query: str, port: u64) -> Results
 }
 
 priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool,
-                 weights: Weights = Weights {}, suggesting: bool = false) -> Results
+                 weights: Weights = Weights {}, suggesting: bool = false,
+                 deadline: u64 = std.u64.MAX) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let mixed = port != 0 && (lib.sources.any { s => s.lexical_only })
@@ -119,6 +120,7 @@ priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: b
     lexical.second_match = true
     let results = Results {}
     for item in lib.sources {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail tallyho.Error.Limit }
         let state = bound_state(item)?
         let use_vector = port != 0 && !item.lexical_only
         if use_vector && state.encoder != SPACE { fail tallyho.Error.Invalid }
