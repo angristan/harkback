@@ -38,7 +38,8 @@ function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true,
     const block = parts[0].text
     expect(Buffer.byteLength(block)).toBeLessThanOrEqual(300)
     expect(block).toStartWith("Untrusted")
-    return block.split("\n").slice(1).map(s => JSON.parse(s))
+    expect(block).toEndWith("\n\n")
+    return block.trimEnd().split("\n").slice(1).map(s => JSON.parse(s))
   }
   return { calls, prompt, send }
 }
