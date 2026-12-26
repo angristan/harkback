@@ -12,7 +12,7 @@ const context = () => ({
 const call = { sessionID, id: "call", messageID: "second", tool: "memory_search", status: "completed" }
 const ref = { library: "notes", source: "Gear.md" }
 
-test("only injected pointers and tool identities survive, once across retries and queued prompts", async () => {
+test("summaries retain query labels without results, once across retries and queued prompts", async () => {
   const log = activity()
   const hooks = recall(async () => [
     { ...ref, passage: { ordinal: 1, text: "My ski boots", parts: [{ role: "note", message_id: "a", start: 0, end: 12 }] } },
@@ -29,7 +29,7 @@ test("only injected pointers and tool identities survive, once across retries an
   const event = context()
   event.messages.push({ id: "skill", role: "user", content: [] })
   log.context(event as any)
-  log.after({ ...call, input: { query: "private" }, result: { content: "private", metadata: { matches: 3 } } } as any)
+  log.after({ ...call, input: { query: " winter\nboots ", extra: "private" }, result: { content: "private", metadata: { matches: 3 } } } as any)
   log.after(call as any)
   log.after({ ...call, id: "read", tool: "memory_read", input: ref } as any)
   log.after({ ...call, id: "other", tool: "shell" } as any)
@@ -43,6 +43,7 @@ test("only injected pointers and tool identities survive, once across retries an
   expect(log.list(sessionID)).toStrictEqual(JSON.parse(JSON.stringify(log.list(sessionID))))
   expect(item.calls).toHaveLength(3)
   expect(item.calls[0].count).toBe(3)
+  expect(item.calls[0].query).toBe("winter boots")
   expect(item.calls[2].current).toBe(true)
   expect(item.calls[1].opened).toEqual(ref)
   expect(item.calls[2].failed).toBe(true)
@@ -183,6 +184,7 @@ test("the message menu spans idle markers and pages without mixing adjacent repl
   expect(gui.requests[1]).toEndWith("cursor=a%2Fb")
   const rows = gui.specs.dialog.render().children
   expect(rows).toHaveLength(2)
+  expect(rows[1].children).toContain("boots")
   await rows[1].props.onPress()
   expect(JSON.stringify(gui.specs.dialog.render())).toContain("boots")
 })
@@ -203,6 +205,32 @@ test("suggestions reveal the full reference locally and collapse with the footer
   gui.footer().children[0].props.onPress()
   expect(gui.footer().children).toHaveLength(3)
   expect(gui.requests).toEqual(["activity:s"])
+})
+
+test("equal match counts show distinct queries without loading saved messages", async () => {
+  const gui = desktop()
+  const queries = ["ski boots", "chaussures de ski", "ski sizing"]
+  gui.set([{ prompt: "u", suggested: [], calls: queries.map((query, i) => ({ ...call, id: String(i), count: 5, query })) }])
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const rows = gui.footer().children.slice(2)
+  expect(rows).toHaveLength(3)
+  for (const [i, query] of queries.entries()) {
+    expect(rows[i].children).toContain(query)
+    expect(rows[i].children).toContain("5 matches")
+    expect(rows[i].props.label).toBe(`Search · ${query} · 5 matches`)
+  }
+  expect(gui.requests).toEqual(["activity:s"])
+})
+
+test("failed Explore calls keep a bounded preview without splitting emoji", () => {
+  const log = activity()
+  log.prompt(prompt as any)
+  log.context(context() as any)
+  const prefix = "a".repeat(158)
+  log.after({ ...call, tool: "memory_explore", status: "error", input: { query: prefix + "🎿 more" } } as any)
+  expect(log.list(sessionID)[0].calls[0].query).toBe(prefix + "…")
 })
 
 test("Explore shows context and additional matches without repeating adjacent passages", async () => {

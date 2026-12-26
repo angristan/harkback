@@ -64,15 +64,15 @@ function callRow(key, call, onPress, selected = false) {
   const read = call.tool === "memory_read"
   const title = read ? "Read" : call.tool === "memory_explore" ? "Explore" : "Search"
   const ref = call.opened
-  const detail = call.current ? "This conversation" : ref ? sourceName(ref) :
-    call.count != null ? (call.count === 1 ? "1 match" : `${call.count} matches`) : ""
-  const status = call.failed ? "Failed" : ref ? libraryName(ref.library) : ""
+  const detail = call.current ? "This conversation" : ref ? sourceName(ref) : call.query || ""
+  const matches = call.count == null ? "" : call.count === 1 ? "1 match" : `${call.count} matches`
+  const status = call.failed ? "Failed" : ref ? libraryName(ref.library) : matches
   const label = [title, ref ? ref.source : detail, status].filter(Boolean).join(" · ")
   const cells = [
     ui.icon(read ? "file-document" : "magnifying-glass", { size: 14, color: "icon-weak" }),
-    ui.text(title, { size: 12, weight: "medium", color: "text-chrome", w: 48 }),
-    ui.text(detail, { ...line, grow: 1, color: "text-base" }),
   ]
+  if (title !== "Search" || !detail) cells.push(ui.text(title, { size: 12, weight: "medium", color: "text-chrome", w: 48 }))
+  cells.push(ui.text(detail, { ...line, grow: 1, color: "text-base" }))
   if (status) cells.push(ui.text(status, { size: 12, color: call.failed ? "status-danger" : "text-muted" }))
   cells.push(ui.text(selected ? "Hide" : "View", { size: 12, color: "text-interactive" }))
   cells.push(ui.icon(selected ? "chevron-down" : "chevron-right", { size: 12, color: "icon-weak" }))
@@ -276,8 +276,9 @@ module.exports = plugin.defineWindow(ctx => {
               if (p.name === "memory_read" && input && typeof input.source === "string" && typeof input.library === "string") {
                 if (!failed) call.opened = { source: input.source, library: input.library }
                 call.current = input.source === session.id
-              } else if (p.state.metadata && typeof p.state.metadata.matches === "number") {
-                call.count = p.state.metadata.matches
+              } else if (p.name !== "memory_read") {
+                if (input && typeof input.query === "string") call.query = input.query.replace(/\s+/g, " ").trim()
+                if (p.state.metadata && typeof p.state.metadata.matches === "number") call.count = p.state.metadata.matches
               }
               calls.push(call)
             }

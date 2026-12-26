@@ -4,12 +4,11 @@ import type { ToolHooks } from "@opencode/plugin/promise/tool"
 export type Reference = { library: string; source: string; message?: string }
 type Call = {
   id: string; messageID: string; tool: string; failed: boolean
-  opened?: Reference; count?: number; current?: boolean
+  opened?: Reference; count?: number; current?: boolean; query?: string
 }
 type Activity = { prompt: string; suggested: Reference[]; ms?: number; calls: Call[]; omitted: number }
 
-// Only keep pointers. OpenCode already owns the inputs and results. The GUI
-// can fetch a specific saved tool call on demand without replaying it.
+// Keep short row labels and pointers. Fetch full saved calls only on demand.
 export function activity() {
   const prompts = new Map<string, string>()
   const active = new Map<string, string>()
@@ -61,9 +60,16 @@ export function activity() {
         if (!call.failed && typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
           call.opened = { library, source }
         }
-      } else if (event.status === "completed") {
-        const count = event.result?.metadata?.matches
-        if (Number.isSafeInteger(count) && count >= 0) call.count = count
+      } else if (tool !== "memory_read") {
+        const query = (event.input as { query?: unknown } | undefined)?.query
+        if (typeof query === "string") {
+          const text = query.replace(/\s+/g, " ").trim()
+          call.query = text.length <= 160 ? text : text.slice(0, 159).replace(/[\uD800-\uDBFF]$/, "") + "…"
+        }
+        if (event.status === "completed") {
+          const count = event.result?.metadata?.matches
+          if (Number.isSafeInteger(count) && count >= 0) call.count = count
+        }
       }
       item.calls.push(call)
     },

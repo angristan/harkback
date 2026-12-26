@@ -12,14 +12,16 @@ point `package` at this directory. Use absolute paths on the OpenCode server.
 Enable the Harkback GUI plugin in OpenCode Desktop if it asks for trust.
 Click **Memory** below a reply to see which references the plugin suggested,
 how long automatic recall took and which searches or reads the agent ran.
-Click a suggested source to reveal its full path and message ID, when available.
+Search rows show the query and match count. Click a suggested source to
+reveal its full path and message ID, when available.
 Choose **View** beside a call to read the saved passages or error. **Raw data**
 shows the saved input and result. A suggestion or lookup alone does not tell
 you whether the model relied on that source.
 
 The GUI requests a summary from the server plugin via `server-rpc`.
-The plugin keeps pointers for up to 128 recent turns in memory, with the
-last 32 calls per turn. Reloading the server plugin clears these summaries.
+The plugin keeps source pointers and short query previews (up to 160
+characters) in memory for up to 128 turns, with the last 32 calls per turn.
+Reloading the server plugin clears these summaries.
 No extra Harkback searches run when you open the footer.
 
 For older replies, open the assistant message menu and choose **Inspect
