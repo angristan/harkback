@@ -1,37 +1,72 @@
 namespace harkback
 
 test "watch filters SQLite siblings and caps a busy writer's debounce" {
-    let chat = Target { path: "/dir/a.db", adapter: "/dir/adapter.lua", directory: false, due: std.u64.MAX }
-    for path in ["/dir/a.db-shm", "/dir/b.db-wal", "/dir/a.db.tmp", "/dir/a.db-journal-old"] {
-        changed(mut chat, path, SECOND)
-        assert chat.due == std.u64.MAX
+    provide { std.sys.Host } {
+        let chat = Target { path: "/dir/a.db", adapter: "/dir/adapter.lua", directory: false, due: std.u64.MAX }
+        for path in ["/dir/a.db-shm", "/dir/b.db-wal", "/dir/a.db.tmp", "/dir/a.db-journal-old"] {
+            changed(mut chat, path, SECOND)
+            assert chat.due == std.u64.MAX
+        }
+        changed(mut chat, "/dir/a.db-wal", SECOND)
+        assert chat.due == 13 * SECOND
+        changed(mut chat, "/dir/a.db", 11 * SECOND)
+        assert chat.due == 23 * SECOND
+        changed(mut chat, "/dir/a.db-journal", 21 * SECOND)
+        assert chat.due == 31 * SECOND
+        changed(mut chat, "/dir/a.db-wal", 30 * SECOND)
+        assert chat.due == 31 * SECOND
     }
-    changed(mut chat, "/dir/a.db-wal", SECOND)
-    assert chat.due == 13 * SECOND
-    changed(mut chat, "/dir/a.db", 11 * SECOND)
-    assert chat.due == 23 * SECOND
-    changed(mut chat, "/dir/a.db-journal", 21 * SECOND)
-    assert chat.due == 31 * SECOND
-    changed(mut chat, "/dir/a.db-wal", 30 * SECOND)
-    assert chat.due == 31 * SECOND
 }
 
 test "a failed scan's database close preserves the retry deadline" {
-    let chat = Target {
-        path: "/a.db", adapter: "/reader.lua", directory: false, due: 60 * SECOND, retrying: true
+    provide { std.sys.Host } {
+        let chat = Target {
+            path: "/a.db", adapter: "/reader.lua", directory: false, due: 60 * SECOND, retrying: true
+        }
+        changed(mut chat, "/a.db", SECOND)
+        assert chat.due == 60 * SECOND
+        changed(mut chat, "/a.db-wal", 2 * SECOND)
+        assert chat.due == 14 * SECOND
     }
-    changed(mut chat, "/a.db", SECOND)
-    assert chat.due == 60 * SECOND
-    changed(mut chat, "/a.db-wal", 2 * SECOND)
-    assert chat.due == 14 * SECOND
 }
 
 test "watch distinguishes adjacent trees and wakes on adapter replacement" {
-    let files = Target { path: "/data/a", adapter: "/scripts/reader.lua", directory: true, due: std.u64.MAX }
-    changed(mut files, "/data/ab/input", SECOND)
-    assert files.due == std.u64.MAX
-    changed(mut files, "/data/a/exports/meta", 2 * SECOND)
-    assert files.due == 4 * SECOND
-    changed(mut files, "/scripts/reader.lua", 3 * SECOND)
-    assert files.due == 5 * SECOND
+    provide { std.sys.Host } {
+        let files = Target { path: "/data/a", adapter: "/scripts/reader.lua", directory: true, due: std.u64.MAX }
+        changed(mut files, "/data/ab/input", SECOND)
+        assert files.due == std.u64.MAX
+        changed(mut files, "/data/a/exports/meta", 2 * SECOND)
+        assert files.due == 4 * SECOND
+        changed(mut files, "/scripts/reader.lua", 3 * SECOND)
+        assert files.due == 5 * SECOND
+    }
+}
+
+test "a repeated WAL close stays quiet and a queued new revision wakes the reader" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("harkback-wal")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let path = std.r#test.TempDir.join(tmp, "db")?
+        let wal = "$path-wal"
+        std.sys.Fs.write(wal, std.bytes.of_str("first"))?
+        let stamp = std.sys.Fs.stat(wal)?
+        let chat = Target { path: path.clone(), adapter: "/reader.lua", directory: false, previous: .Some(stamp) }
+        changed(mut chat, path, SECOND)
+        changed(mut chat, wal, 30 * SECOND)
+        assert chat.due == 42 * SECOND && chat.limit == 60 * SECOND
+        assert chat.previous.is_none()
+        std.sys.Fs.write(wal, std.bytes.of_str("second"))?
+        changed(mut chat, wal, 31 * SECOND)
+        // The second write was queued across a successful scan.
+        chat.previous = .Some(stamp)
+        changed(mut chat, wal, 44 * SECOND)
+        assert chat.previous.is_none()
+        chat.previous = .Some(stamp)
+        chat.due = std.u64.MAX
+        changed(mut chat, wal, 57 * SECOND)
+        assert chat.due == std.u64.MAX
+        std.sys.Fs.remove(wal)?
+        changed(mut chat, wal, 58 * SECOND)
+        assert chat.previous.is_none()
+    }
 }

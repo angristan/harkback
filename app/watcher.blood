@@ -11,12 +11,13 @@ priv struct Target {
     // Linux reports CLOSE_WRITE even on a read-only scan when the reader
     // closes its read-write handle to the main database.
     previous: Option<std.sys.Stat> = .None
+    observed_wal: Option<std.sys.Stat> = .None
     retrying: bool = false
     due: u64 = 0
     limit: u64 = std.u64.MAX
 }
 
-priv fn changed(mut target: Target, path: str, now: u64) {
+priv fn changed(mut target: Target, path: str, now: u64) needs { std.sys.Fs } {
     let source = target.path
     let script = path == target.adapter
     if script {
@@ -26,9 +27,21 @@ priv fn changed(mut target: Target, path: str, now: u64) {
     } else if path == source {
         // A failed reader's own close must not shorten the retry delay.
         if target.retrying { return }
-    } else if path == "$source-wal" || path == "$source-journal" {
-        // Always inventory on journal events: metadata alone cannot tell
-        // when a WAL frame became visible to readers.
+    } else if path == "$source-wal" {
+        // Other SQLite clients can close a writable WAL without writing.
+        // Remember only the first notification before a pending scan.
+        // Sampling at scan time could swallow a queued commit whose frames
+        // were written just before SQLite published the new snapshot.
+        if target.previous.is_some() {
+            let wal = (try std.sys.Fs.stat(path)).ok()
+            if wal.is_some() && wal == target.observed_wal { return }
+            target.observed_wal = wal
+            // Only main-file notifications could have set a deadline so
+            // far. Give this first WAL write its own publication window.
+            target.limit = std.u64.MAX
+        }
+        target.previous = .None
+    } else if path == "$source-journal" {
         target.previous = .None
     } else {
         return
