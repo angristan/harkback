@@ -59,39 +59,53 @@ keys to the plugin's `options` in a trusted OpenCode configuration:
 ```
 
 `autoRecall` defaults to `false`. With it enabled, eligible prompts trigger
-keyword search, or hybrid search if `port` is set. This sends the prompt
-and matching aliases to the configured local encoder in hybrid mode. The
+keyword search, or hybrid search if `port` is set. Hybrid mode sends the extracted
+search terms and any matching aliases to the configured local encoder. The
 plugin adds selected evidence to the primary model request as untrusted
 user-level text. **The model provider can receive that text automatically.**
 The hooks leave the saved prompt unchanged. An agent may still quote the
 evidence in a reply or fetch it with a tool.
 
-`recallAliases` is optional. Each pair works in both directions. For example,
-“my ski boots” can find a French note even in a keyword-only collection.
-Use up to 64 pairs of phrases, each at most 96 UTF-8 bytes with at least two
-significant words. The plugin matches whole word sequences, ignores case and
-punctuation, and adds up to three alternate phrases to one lookup.
+`recallAliases` is optional. Each pair works in both directions, including
+in keyword-only collections. Use up to 64 pairs of phrases, each at most
+96 UTF-8 bytes with at least two significant words. The plugin matches whole
+word sequences, ignores case and punctuation, and adds up to three alternate
+phrases to one lookup.
+
+For example, “I think I need to change my ski boots” produces the search
+terms `ski boots`. With the pair above, Harkback searches for those terms
+and `chaussures de ski` together. The alias can qualify a French note for
+a pointer. If the prompt also mentions a warranty, the alias only covers
+the ski boots. The plugin doesn't translate arbitrary prompts.
 
 For an eligible prompt, the agent can receive:
 
-* **An excerpt:** a short verbatim line from a note or user message when
-  exactly one returned source matches all significant terms and the line
-  contains them in order as a phrase. The quote is historical evidence.
-  Check the source for corrections before relying on it.
+* **An excerpt:** a short verbatim line from a note or user message. Only
+  one returned source may have a full match or an exact alias. The line
+  must contain all the original search terms in order as a phrase. Check
+  the source for corrections before relying on it.
 * **A pointer:** a `library` and `source` for `memory_read`, plus a `message`
   ID when a conversation match can be localized. Use only these identifiers
   as tool arguments. A title and last activity date can help choose a chat.
-  Partial matches need at least two terms covering half the significant
-  terms, a matching alias, or a first-place semantic hit
-  with raw cosine at least 0.80 and a lead of at least 0.05 over the
-  second semantic hit in that collection. Both must appear in the candidates
-  to qualify on similarity alone. Terms containing digits must match exactly.
-  Semantic similarity alone never supplies a quote.
 * **Nothing:** weak evidence, an unavailable index or encoder, or a failed
   lookup leaves the model request unchanged.
 
+The plugin looks for all the terms or a configured phrase within 16 words
+on one line. A partial match must contain at least half the terms, including
+a distinctive word. Two nearby terms can suffice in a note or user message.
+Three can support a pointer across up to 96 words in the same message,
+including in an assistant reply. Terms containing digits must match exactly
+within the shorter window. The plugin skips message fragments marked as
+examples with phrases such as “if I mention…” or “for example…”. These heuristics can miss useful
+records and still admit incidental mentions.
+
+Semantic similarity alone can supply a pointer for queries without numbers.
+The best vector hit must score at least 0.80 cosine and lead the runner-up
+by at least 0.05. Both must appear in that collection's returned candidates.
+
 The plugin looks for both notes and conversations, preferring notes and
-recent chats on ties. The block holds up to three references in **300 UTF-8
+recent chats on full matches. Partial matches keep search order within each
+kind of source. The block holds up to three references in **300 UTF-8
 bytes** including labels and JSON escaping. This is a conservative budget
 for byte-level tokenizers. It drops optional details or whole references to
 fit. Automatic lookups use stdin and a 100 ms CLI timeout. The timeout does
@@ -103,7 +117,9 @@ It matches prompt IDs and text to avoid searching attachments or synthetic
 messages. Prompts over 1,024 UTF-8 bytes or 16 significant terms are skipped.
 Short acknowledgments usually have too few terms: the minimum is two distinct
 terms after filtering common English and French words, or one alphanumeric
-code such as `AX714`.
+code such as `AX714`. Generic follow-ups like “What about the second option?”
+skip the lookup. The plugin matches configured aliases on the original text
+before dropping conversational words.
 
 The last 128 eligible prompts share a bounded in-memory cache of hashes and
 selected evidence. A retry or tool continuation reuses the turn's lookup.

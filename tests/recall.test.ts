@@ -47,7 +47,7 @@ test("quotes only a unique exact authored line; does not inject nearby text", as
   const t = trial([hit("Gear.md", `Skiing\n${sentence}\nUnrelated details.`)])
   t.prompt()
   expect(await t.send()).toEqual([{ library: "notes", source: "Gear.md", quote: sentence }])
-  expect(t.calls).toEqual([question])
+  expect(t.calls).toEqual(["ski boots"])
 })
 
 test("ambiguous matches yield diverse pointers, favoring a recent conversation", async () => {
@@ -121,10 +121,10 @@ test("bilingual phrase aliases give pointers only, without partial-word expansio
   const t = trial([hit("Pistes.md", "Mes chaussures de ski sont trop serrées."), hit("Hiking.md", "Hiking boots")], false, aliases)
   t.prompt()
   expect(await t.send()).toEqual([{ library: "notes", source: "Pistes.md" }])
-  expect(t.calls).toEqual([question + "\nchaussures de ski"])
+  expect(t.calls).toEqual(["ski boots\nchaussures de ski"])
   t.prompt("other", "Ski bootstraps")
   expect(await t.send("other", "Ski bootstraps")).toEqual([])
-  expect(t.calls[1]).toBe("Ski bootstraps")
+  expect(t.calls[1]).toBe("ski bootstraps")
   const reverse = trial([hit("Gear.md")], false, aliases)
   reverse.prompt("fr", "Mes chaussures de ski")
   expect(await reverse.send("fr", "Mes chaussures de ski")).toEqual([{ library: "notes", source: "Gear.md" }])
@@ -182,4 +182,124 @@ test("near-tied semantic candidates cannot nominate unrelated chats", async () =
     t.prompt()
     expect(await t.send()).toEqual([])
   }
+})
+
+test("topic search skips conversational follow-ups but preserves reference numbers", async () => {
+  const t = trial([hit("Needle.md", "The binding model AX714 fits.")])
+  for (const q of [
+    "Can you explain that a bit better?", "What about the second option?",
+    "Can we do the same thing again?", "I’d like to see how that works.",
+    "Tu peux m’expliquer un peu mieux ?", "On fait la même chose ?", "Et la suite alors ?",
+  ]) {
+    t.prompt(q, q)
+    expect(await t.send(q, q)).toEqual([])
+  }
+  expect(t.calls).toEqual([])
+  t.prompt("id", "Can you check AX714 again?")
+  expect((await t.send("id", "Can you check AX714 again?"))[0].source).toBe("Needle.md")
+  expect(t.calls).toEqual(["ax714"])
+})
+
+test("distant terms, incidental examples and weak partial matches stay silent", async () => {
+  const t = trial([
+    hit("Lists.md", "Ski routes\nHiking boots"),
+    hit("Archive.md", `Ski ${"trip ".repeat(20)}hiking boots`),
+    hit("demo", "For example, try asking about ski boots.", "user"),
+    hit("test", "Synthetic prompt: I need ski boots.", "assistant"),
+    hit("Exemple.md", "Par exemple : ski boots"),
+  ])
+  t.prompt()
+  expect(await t.send()).toEqual([])
+  const other = trial([hit("List.md", "Ski boots"), hit("old", "Ski boots", "assistant")])
+  const text = "ski boots liners fitting appointment"
+  other.prompt("detail", text)
+  expect(await other.send("detail", text)).toEqual([])
+})
+
+test("a nearby partial match can give a pointer but must include the numeric constraint", async () => {
+  const t = trial([
+    hit("Loose.md", `AX714 ${"misc ".repeat(20)}ski boots`),
+    hit("Nearby.md", "AX714: boots with a liner."),
+  ])
+  const text = "AX714 ski boots"
+  t.prompt("detail", text)
+  expect(await t.send("detail", text)).toEqual([{ library: "notes", source: "Nearby.md" }])
+})
+
+test("a configured translation stays competitive with a literal chat hit", async () => {
+  const t = trial([
+    hit("Pistes.md", "Mes chaussures de ski sont trop serrées."),
+    hit("chat", "I booked a fitting for ski boots.", "user"),
+  ], false, [["ski boots", "chaussures de ski"]])
+  t.prompt()
+  const items = await t.send()
+  expect(items.map(x => x.source)).toEqual(["Pistes.md", "chat"])
+  expect(items[0].quote).toBeUndefined()
+  expect(t.calls).toEqual(["ski boots\nchaussures de ski"])
+})
+
+test("do not treat a hypothetical prompt or its demonstration as a real memory", async () => {
+  const t = trial([
+    hit("question", "If I mention ski boots, will it find the right record?", "user"),
+    hit("answer", "For example, try these prompts:\n- ski boots\n- bike helmet", "assistant"),
+    hit("notes.md", "Si je mentionne ski boots, il faut rechercher la note."),
+  ])
+  t.prompt()
+  expect(await t.send()).toEqual([])
+})
+
+test("three terms in the same explanation can support a pointer across lines", async () => {
+  const t = trial([hit("thread", "SQLite backups\nWe restore the database weekly.", "assistant")])
+  const text = "How do I restore SQLite backups locally?"
+  t.prompt("detail", text)
+  expect(await t.send("detail", text)).toEqual([{ library: "chat", source: "thread", message: "m1" }])
+})
+
+test("partial matches keep retrieval order ahead of recency", async () => {
+  const t = trial([
+    { ...hit("first", "ski boots", "user"), updated: 1500000000000 },
+    { ...hit("latest", "ski boots", "user"), updated: 1700000000000 },
+  ])
+  const text = "ski boots liners"
+  t.prompt("detail", text)
+  expect((await t.send("detail", text))[0].source).toBe("first")
+})
+
+test("an explicit phrase survives filtering when it contains conversational words", async () => {
+  const t = trial([hit("Car.md", "Voyant moteur")], false, [["check engine", "voyant moteur"]])
+  const text = "Check engine"
+  t.prompt("car", text)
+  expect(await t.send("car", text)).toEqual([{ library: "notes", source: "Car.md" }])
+  expect(t.calls).toEqual(["check engine\nvoyant moteur"])
+})
+
+test("example headings keep demonstrations out of citations and excerpts", async () => {
+  for (const role of ["note", "user", "assistant"]) {
+    const t = trial([hit("sample", "For example:\n- My ski boots are red.", role)])
+    t.prompt()
+    expect(await t.send()).toEqual([])
+  }
+})
+
+test("aliases only stand in for the matched part of the prompt", async () => {
+  const aliases = [["ski boots", "chaussures de ski"]]
+  const text = "ski boots liner warranty claim"
+  const t = trial([
+    hit("Other.md", "Chaussures de ski"),
+    hit("thread", "My ski boots liner warranty claim was approved.", "user"),
+  ], false, aliases)
+  t.prompt("claim", text)
+  const refs = await t.send("claim", text)
+  expect(refs).toHaveLength(1)
+  expect(refs[0].quote).toBe("My ski boots liner warranty claim was approved.")
+  const oil = trial([hit("Oil.md", "Engine oil")], false, [["check engine", "voyant moteur"]])
+  oil.prompt("car", "check engine oil")
+  expect((await oil.send("car", "check engine oil"))[0]?.quote).toBeUndefined()
+  expect(oil.calls).toEqual(["check engine oil\nvoyant moteur"])
+})
+
+test("configured topics can include deliberately generic phrases", async () => {
+  const t = trial([hit("Plan.md", "Deuxième option")], false, [["second option", "deuxième option"]])
+  t.prompt("choice", "second option")
+  expect(await t.send("choice", "second option")).toEqual([{ library: "notes", source: "Plan.md" }])
 })
