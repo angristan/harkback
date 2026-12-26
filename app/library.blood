@@ -87,14 +87,51 @@ priv fn coverage(words: Set<str>, hit: SearchHit, lexical: bool) -> u64 fails { 
     best
 }
 
+// Each query thread owns at most one snapshot per nonempty collection.
+// CLI commands release each snapshot immediately to bound peak memory.
+priv linear struct Reader { root: str, index: tallyho.Index }
+
+priv fn close_reader(move reader: Reader) {
+    let Reader { index, .. } = move reader
+    tallyho.close(move index)
+}
+
+priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: State,
+                       q: tallyho.PassageQuery) -> SearchPage needs { std.sys.Fs } fails { tallyho.Error } {
+    if !reuse { return lookup(root, state, q)? }
+    for i in 0..readers.len() {
+        if readers[i].root != root { continue }
+        let _ = tallyho.reload_if_changed("$root/index", mut readers[i].index) catch {
+            e => {
+                // A replaced cache may have an older generation. Let the
+                // next attempt open it from scratch, never serve stale hits.
+                close_reader(readers.swap_remove(i) catch { _ => fail tallyho.Error.Corrupt })
+                fail e
+            }
+        }
+        return search_index(readers[i].index, state, q)?
+    }
+    let index = tallyho.open_index("$root/index")?
+    readers.push_linear(Reader { root: root.clone(), index: move index })
+    search_index(readers[readers.len() - 1].index, state, q)?
+}
+
 priv fn suggest(lib: Library, query: str, port: u64) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     find_all(lib, query, port, false, false, parse_weights(lib.weights)?, true)?
 }
 
 priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: bool,
-                 weights: Weights = Weights {}, suggesting: bool = false,
-                 deadline: u64 = std.u64.MAX) -> Results
+                 weights: Weights = Weights {}, suggesting: bool = false) -> Results
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
+    let readers = Vec.new_linear<Reader>()
+    defer readers.drain_with(close_reader)
+    search_library(lib, mut readers, false, query, port, semantic, explore, weights, suggesting, std.u64.MAX)?
+}
+
+priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, query: str,
+                       port: u64, semantic: bool, explore: bool, weights: Weights,
+                       suggesting: bool, deadline: u64) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let mixed = port != 0 && (lib.sources.any { s => s.lexical_only })
@@ -129,7 +166,7 @@ priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: b
             request.embedding = .Some(query_embedding(port, query)?)
         }
         let page = if mixed && item.lexical_only { lookup(item.cache, state, lexical)? }
-                   else { lookup(item.cache, state, request)? }
+                   else { library_lookup(mut readers, reuse, item.cache, state, request)? }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
             let score = if port == 0 || mixed { 1.0 / (61 + i).to_f64() } else { hit.score }

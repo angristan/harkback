@@ -68,13 +68,14 @@ priv fn send_line(fd: std.os.Fd, text: str, limit: u64)
     }
 }
 
-priv fn answer(lib: Library, args: Vec<str>, deadline: u64) -> str
+priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, deadline: u64) -> str
     needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
     if (args.any { arg => arg.contains("\u{0000}") }) { fail tallyho.Error.Invalid }
     if args.len() == 2 {
-        if args[0] == "suggest" { return std.json.encode(find_all(lib, args[1], 0, false, false, Weights {}, true, deadline)?) }
-        if args[0] == "find" || args[0] == "explore-all" {
-            return std.json.encode(find_all(lib, args[1], 0, false, args[0] == "explore-all", Weights {}, false, deadline)?)
+        let suggesting = args[0] == "suggest"
+        if suggesting || args[0] == "find" || args[0] == "explore-all" {
+            return std.json.encode(search_library(lib, mut readers, true, args[1], 0, false,
+                                                  args[0] == "explore-all", Weights {}, suggesting, deadline)?)
         }
     }
     if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
@@ -102,20 +103,20 @@ priv fn pending(job: RequestJob) -> bool needs { std.os.Libc } {
     (std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0) ?? -1) == 0
 }
 
-priv fn respond(lib: Library, move job: RequestJob)
+priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob)
     needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client } {
     defer discard_job(move job)
     if !pending(job) { return }
     // A generation can change between loading the state and opening the
     // index. Retry once without emitting a partial cross-library response.
-    let result = answer(lib, job.args, job.deadline) catch {
+    let result = answer(lib, mut readers, job.args, job.deadline) catch {
         tallyho.Error.Invalid => LOOKUP_ERROR,
         EncoderError {} => LOOKUP_ERROR,
         e => {
             if e is .Limit || e is .Unsupported || !pending(job) { return }
             std.sys.Clock.sleep(std.time.millis(5))
             if !pending(job) { return }
-            answer(lib, job.args, job.deadline) ?? LOOKUP_ERROR
+            answer(lib, mut readers, job.args, job.deadline) ?? LOOKUP_ERROR
         }
     }
     if pending(job) { send_line(job.client, result, RESPONSE_LIMIT) ?? () }
@@ -130,10 +131,12 @@ priv fn manual_thread(move work: Manual)
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
             std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let Manual { lib, queue } = move work
+    let readers = Vec.new_linear<Reader>()
+    defer readers.drain_with(close_reader)
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
         loop {
             let item = queue.recv() catch { std.sync.ChannelClosed => break }
-            respond(lib, move item)
+            respond(lib, mut readers, move item)
         }
     }
     std.sync.Channel.close_drain(move queue, discard_job)
@@ -189,6 +192,8 @@ priv fn serve(lib: Library, path: str, seconds: u64)
         .Err(_) => fail tallyho.Error.Io,
     }
     defer { std.sys.Thread.join(move worker) }
+    let readers = Vec.new_linear<Reader>()
+    defer readers.drain_with(close_reader)
     while true {
         let client = std.sys.Unix.accept(listener) catch {
             _ => {
@@ -208,7 +213,7 @@ priv fn serve(lib: Library, path: str, seconds: u64)
         let deadline = std.perf.now_ns() + (if automatic { 100_000_000u64 } else { 3 * SECOND })
         let request = RequestJob { client: move client, args: move args, deadline }
         if automatic {
-            respond(lib, move request)
+            respond(lib, mut readers, move request)
         } else {
             match sender.try_send(move request) {
                 .Ok(_) => (),

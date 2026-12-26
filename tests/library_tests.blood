@@ -67,8 +67,13 @@ test "unified lookup follows citations to authoritative notes and individual mes
 
 priv fn suggestions(config: str, input: [u8], expected: u8) -> str
     needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    invoke_stdin(["suggest", config.clone()], input, expected)?
+}
+
+priv fn invoke_stdin(move args: Vec<str>, input: [u8], expected: u8) -> str
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
     let cmd = std.sys.command("./harkback")
-    cmd.args = ["suggest", config.clone()]
+    cmd.args = move args
     std.sys.timeout(mut cmd, 15_000_000_000)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     child.write_all(input) catch {

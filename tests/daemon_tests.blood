@@ -11,21 +11,71 @@ priv fn reject_query(socket: str, args: Vec<str>)
     assert status != 0
 }
 
-priv fn query_suggest(socket: str, input: [u8]) -> Results
-    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
-    let cmd = std.sys.command("./harkback")
-    cmd.args = ["query", socket.clone(), "suggest"]
-    std.sys.timeout(mut cmd, 15_000_000_000)
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    child.write_all(input) catch {
-        err => {
-            child.abort()
-            fail err
+priv fn query_suggest(socket: str, input: [u8], expected: u8 = 0) -> str
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    invoke_stdin(["query", socket.clone(), "suggest"], input, expected)?
+}
+
+priv fn query_both(socket: str, word: str) -> Vec<Results>
+    needs { std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let manual = invoke(["query", socket.clone(), "find", word.clone()], 0)?
+    let automatic = query_suggest(socket, std.bytes.of_str(word))?
+    [std.json.decode<Results>(manual)?, std.json.decode<Results>(automatic)?]
+}
+
+test "serve refreshes find and suggest as an empty collection gains, changes and loses a note" {
+    provide { std.sys.Host } {
+        let notes = vault("daemon-empty")?
+        let path = "${notes.source}/route.md"
+        let config = "${notes.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(notes, "notes")?] }))?
+        let socket = std.sys.Fs.resolve("${notes.root}/s")?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", config.clone(), socket.clone(), "300"]
+        std.sys.timeout(mut cmd, 40_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        assert next_report(mut child, mut pending)?.report.discovered == 0
+        for result in query_both(socket, "dover")? { assert result.hits.is_empty() }
+
+        write(path, "Ferry to Dover")?
+        assert next_report(mut child, mut pending)?.report.extracted == 1
+        for result in query_both(socket, "dover")? {
+            assert result.hits.len() == 1 && result.hits[0].passage.text.contains("Dover")
         }
+        write(path, "Train to Calais")?
+        assert next_report(mut child, mut pending)?.report.extracted == 1
+        for result in query_both(socket, "dover")? { assert result.hits.is_empty() }
+        for result in query_both(socket, "calais")? {
+            assert result.hits.len() == 1 && result.hits[0].passage.text.contains("Calais")
+        }
+
+        // Keep the manifest hash valid so the reader must check the generation.
+        let current = read(notes.state)?
+        let state = std.json.decode<State>(current)?
+        let segment = "${notes.cache}/index/seg-${state.generation}.th"
+        state.generation -= 1
+        std.sys.Fs.write_durable(notes.state, std.json.encode(state), .Stable)?
+        reject_query(socket, ["find", "calais"])?
+        assert query_suggest(socket, b"calais", 1)?.is_empty()
+        std.sys.Fs.write_durable(notes.state, current, .Stable)?
+        for result in query_both(socket, "calais")? {
+            assert result.hits.len() == 1 && result.hits[0].source == "route.md"
+        }
+
+        // The mapped segment is still readable after rename. Both threads
+        // must reject it and recover when the file returns.
+        std.sys.Fs.rename(segment, "$segment.off")?
+        reject_query(socket, ["find", "calais"])?
+        assert query_suggest(socket, b"calais", 1)?.is_empty()
+        std.sys.Fs.rename("$segment.off", segment)?
+        for result in query_both(socket, "calais")? { assert result.hits.len() == 1 }
+
+        std.sys.Fs.remove(path)?
+        assert next_report(mut child, mut pending)?.report.removed == 1
+        for result in query_both(socket, "calais")? { assert result.hits.is_empty() }
     }
-    let out = child.close()?
-    assert out.status == .Code(0)
-    std.json.decode<Results>(out.stdout)?
 }
 
 test "serve routes queries across collections and keeps serving after errors and edits" {
@@ -80,7 +130,7 @@ test "serve routes queries across collections and keeps serving after errors and
         assert changed.library == "east" && changed.report.extracted == 1
         let old = invoke(["query", socket.clone(), "find", "dover"], 0)?
         assert std.json.decode<Results>(old)?.hits.is_empty()
-        let suggested = query_suggest(socket, b"source:missing \"\n-Calais")?.hits
+        let suggested = std.json.decode<Results>(query_suggest(socket, b"source:missing \"\n-Calais")?)?.hits
         assert suggested.len() == 1 && suggested[0].library == "east" && suggested[0].source == "route.md"
         let updated = invoke(["query", socket.clone(), "read", "east", "route.md", "--message", "body"], 0)?
         let messages = std.json.decode<Reading>(updated)?.messages

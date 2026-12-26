@@ -67,6 +67,11 @@ priv fn lookup(root: str, state: State, q: tallyho.PassageQuery) -> SearchPage
     needs { std.sys.Fs } fails { tallyho.Error } {
     let index = tallyho.open_index("$root/index")?
     defer tallyho.close(move index)
+    search_index(index, state, q)?
+}
+
+priv fn search_index(index: tallyho.Index, state: State, q: tallyho.PassageQuery) -> SearchPage
+    fails { tallyho.Error } {
     if tallyho.stats(index).generation != state.generation { fail .Uncertain }
     let page = tallyho.search_passages(index, q)?
     let results = SearchPage {

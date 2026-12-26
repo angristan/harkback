@@ -155,6 +155,12 @@ port. The daemon searches the collection indexes and ranks the hits together.
 Indexing and manual queries run on separate threads so a slow source read
 can overlap an automatic suggestion. The manual queue holds eight requests.
 
+Automatic suggestions and manual searches each keep their own index readers.
+Each thread opens a collection on first use and checks for changes before
+every subsequent search. If the index and saved state disagree, the daemon
+retries once and returns no hits from the stale snapshot. Keeping readers
+open trades some additional memory for faster repeat searches.
+
 Anyone who can connect can read the entire configured library. Keep the
 socket in a private directory. Harkback creates it with mode 0600 and
 refuses to replace an existing path. Have the supervisor clean up the
