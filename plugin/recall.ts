@@ -126,7 +126,11 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
   // of the same message, e.g. a heading and the explanation below it.
   function scan(tokens: string[], scope: "line" | "message") {
     const close = scope === "line"
-    const size = close ? 16 : 96
+    // Two isolated words in a sentence can be unrelated. Require a short
+    // phrase unless an identifier or an explicit alias anchors the query.
+    const pair = terms.length === 2 && !numeric.length && !extra.length
+    const span = pair ? (role === "assistant" ? 2 : 4) : 16
+    const size = close ? span : 96
     const minimum = close && role !== "assistant" ? 2 : 3
     let best = 0
     for (let i = 0; i < tokens.length; i++) {

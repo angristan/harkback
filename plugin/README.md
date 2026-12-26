@@ -146,7 +146,9 @@ For an eligible prompt, the agent can receive:
   lookup leaves the model request unchanged.
 
 The plugin looks for all the terms or a configured phrase within 16 words
-on one line. For partial matches, the plugin counts distinctive words and
+on one line. For a two-term query without digits or an alias, both terms
+must fit within four words in a note or user message and be adjacent in
+assistant text. For partial matches, the plugin counts distinctive words and
 at most one exact number. Three or more nearby terms must cover at least half the query.
 Two nearby words can suffice in a note or user message if they cover at
 least two thirds. Across lines, at least three words must cover two thirds

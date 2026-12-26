@@ -83,6 +83,14 @@ test("reject dropped, malformed, extra, and error responses without diagnostics"
   })
 })
 
+test("a rejected read gives recovery guidance without echoing the response", async () => {
+  await daemon(peer => peer.end('{"error":"lookup failed","detail":"private"}\n'), async socket => {
+    const read = createLookup({ socket })("read", ["chat", "private"])
+    await expect(read).rejects.toThrow(/^Harkback could not verify this reference\.[^]*Skip this reference[^]*another source\.$/)
+    await expect(read).rejects.not.toThrow("private")
+  })
+})
+
 test("wire limits count UTF-8 bytes and the final newline", async () => {
   const sizes: number[] = []
   const max = 1024 * 1024

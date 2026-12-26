@@ -220,6 +220,20 @@ test("topic search skips conversational follow-ups but preserves reference numbe
   expect(t.calls).toEqual(["ax714"])
 })
 
+test("two scattered words from an unrelated chat cannot ground a short follow-up", async () => {
+  const t = trial([
+    hit("other", "Oh btw I moved the local files under another name last night", "user"),
+    hit("reply", "The words btw and name matched your search", "assistant"),
+  ])
+  const text = "btw about the name..."
+  t.prompt("one", text)
+  expect(await t.send("one", text)).toEqual([])
+  expect(t.calls).toEqual(["btw name"])
+  const nearby = trial([hit("trip", "Ferry to the island", "user")])
+  nearby.prompt("one", "ferry island")
+  expect(await nearby.send("one", "ferry island")).toHaveLength(1)
+})
+
 test("distant terms, incidental examples and weak partial matches stay silent", async () => {
   const t = trial([
     hit("Lists.md", "Ski routes\nHiking boots"),

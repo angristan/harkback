@@ -67,6 +67,7 @@ function configure({ socket, binary, library, port }: Record<string, unknown>) {
 export function createLookup(options: Record<string, unknown>) {
   const config = configure(options)
   return async (command: Command, args: string[], signal?: AbortSignal) => {
+    let rejectedRead = false
     try {
       signal?.throwIfAborted()
       const suggest = command === "suggest"
@@ -92,10 +93,14 @@ export function createLookup(options: Record<string, unknown>) {
         stdout = (await pending).stdout
       }
       const result = JSON.parse(stdout)
+      rejectedRead = command === "read" && result.error === "lookup failed"
       if ("error" in result || !Array.isArray(command === "read" ? result.messages : result.hits)) throw new Error()
       return result
     } catch {
       // Neither transport's diagnostics, arguments nor response belong in the session.
+      if (rejectedRead) {
+        throw new Error("Harkback could not verify this reference. The source may have changed since indexing. Skip this reference and use the current conversation or search for another source.")
+      }
       throw new Error("Harkback lookup failed.")
     }
   }
