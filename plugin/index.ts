@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
+import { activity } from "./activity"
 import { createLookup } from "./lookup"
 import { recall, validID } from "./recall"
 
@@ -47,12 +48,24 @@ export default Plugin.define({
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references") {
       throw new Error('Harkback autoRecall must be a boolean or "references".')
     }
+    const history = activity()
+    await ctx.rpc.register({
+      id: "harkback",
+      methods: {
+        activity: { input: Schema.Struct({ sessionID: Schema.NonEmptyString }), output: Schema.Unknown },
+      },
+      events: {},
+    }, { activity: async ({ sessionID }) => history.list(sessionID) })
+    await ctx.session.hook("prompt", history.prompt)
+    await ctx.session.hook("context", history.context)
+    await ctx.tool.hook("execute.after", history.after)
     if (autoRecall) {
       const hooks = recall(
         async query => decodeSuggestions(await lookup("suggest", [query])).hits,
         async sessionID => !(await ctx.session.get({ sessionID })).parentID,
         ctx.options.recallAliases,
         autoRecall === "references",
+        history.suggested,
       )
       await ctx.session.hook("prompt", hooks.prompt)
       await ctx.session.hook("context", hooks.context)

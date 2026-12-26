@@ -1,0 +1,71 @@
+import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
+import type { ToolHooks } from "@opencode/plugin/promise/tool"
+
+export type Reference = { library: string; source: string; message?: string }
+type Call = { id: string; messageID: string; tool: string; failed: boolean; opened?: Reference }
+type Activity = { prompt: string; suggested: Reference[]; ms?: number; calls: Call[]; omitted: number }
+
+// Only keep pointers. OpenCode already owns the inputs and results. The GUI
+// can fetch a specific saved tool call on demand without replaying it.
+export function activity() {
+  const prompts = new Map<string, string>()
+  const active = new Map<string, string>()
+  const turns = new Map<string, Activity>()
+  function entry(session: string, prompt: string) {
+    const key = `${session}\0${prompt}`
+    const existing = turns.get(key)
+    if (existing) return existing
+    if (turns.size >= 128) turns.delete(turns.keys().next().value!)
+    const item: Activity = { prompt, suggested: [], calls: [], omitted: 0 }
+    turns.set(key, item)
+    return item
+  }
+  return {
+    prompt({ sessionID, messageID }: SessionPrompt) {
+      if (prompts.size >= 256) prompts.delete(prompts.keys().next().value!)
+      prompts.set(messageID, sessionID)
+    },
+    // Bind at request construction, not admission: the next prompt may
+    // already be queued while tools are still running for the last one.
+    context({ sessionID, messages }: SessionContext) {
+      // Skill and background messages can also have the model role "user".
+      const prompt = messages.findLast(m => m.role === "user" && m.id && prompts.get(m.id) === sessionID)?.id
+      active.delete(sessionID)
+      if (!prompt) return
+      if (active.size >= 128) active.delete(active.keys().next().value!)
+      active.set(sessionID, prompt)
+    },
+    suggested(session: string, prompt: string, refs: Reference[], ms: number) {
+      const item = entry(session, prompt)
+      item.suggested = refs
+      item.ms = ms
+    },
+    after(event: ToolHooks["execute.after"]) {
+      if (!["memory_search", "memory_explore", "memory_read"].includes(event.tool)) return
+      const prompt = active.get(event.sessionID)
+      if (!prompt) return
+      const item = entry(event.sessionID, prompt)
+      const { id, messageID, tool } = event
+      if (item.calls.some(c => c.id === id && c.messageID === messageID)) return
+      if (item.calls.length >= 32) {
+        item.calls.shift()
+        item.omitted++
+      }
+      const call: Call = { id, messageID, tool, failed: event.status === "error" }
+      if (tool === "memory_read" && !call.failed) {
+        const { library, source } = event.input as Reference
+        if (typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
+          call.opened = { library, source }
+        }
+      }
+      item.calls.push(call)
+    },
+    list(session: string) {
+      const items: Activity[] = []
+      for (const [key, item] of turns) {
+        if (key.startsWith(`${session}\0`)) items.push(item)
+      }
+      return items
+    },
+  }
+}

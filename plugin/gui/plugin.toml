@@ -1,0 +1,7 @@
+id = "harkback"
+name = "Harkback"
+version = "0.1.0"
+contract = "1.15"
+description = "Inspect automatic memory references and saved tool results for a reply."
+entry = "init.js"
+capabilities = ["server-rpc"]

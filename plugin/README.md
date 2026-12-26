@@ -7,6 +7,24 @@ It never syncs data. OpenCode 2.6.7 supplies `@opencode/plugin` and `effect`.
 Build Harkback and prepare a library first. In a trusted `opencode.jsonc`,
 point `package` at this directory. Use absolute paths on the OpenCode server.
 
+## Inspect memory activity in Desktop
+
+Enable the Harkback GUI plugin in OpenCode Desktop if it asks for trust.
+Click **Memory** below a reply to see which references the plugin suggested,
+how long automatic recall took and which searches or reads the agent ran.
+Click a call to inspect its saved input and result. This shows what the model
+received, not whether it relied on a particular source.
+
+The GUI requests a summary from the server plugin via `server-rpc`.
+The plugin keeps pointers for up to 128 recent turns in memory, with the
+last 32 calls per turn. Reloading the server plugin clears these summaries.
+No extra Harkback searches run when you open the footer.
+
+For older replies, open the assistant message menu and choose **Inspect
+memory calls**. This checks up to 256 recent session messages on demand.
+OpenCode may truncate saved output. Automatic suggestions cannot be
+reconstructed from the transcript.
+
 ## Connect to a local daemon
 
 For lexical search, set `socket` to the running Harkback daemon's Unix socket
@@ -162,5 +180,5 @@ selected evidence. A retry or tool continuation reuses the turn's lookup.
 The same source is suppressed for the same topic over the previous three
 user messages. Restarting the plugin clears that history.
 
-Run `bun test tests/recall.test.ts tests/lookup.test.ts` from the repository
+Run `bun test tests/*.test.ts` from the repository
 root to test both lookup modes, selection and hooks with synthetic data.

@@ -1,0 +1,170 @@
+import { expect, test } from "bun:test"
+import { runInNewContext } from "node:vm"
+import { activity } from "../plugin/activity"
+import { recall } from "../plugin/recall"
+
+const sessionID = "s"
+const prompt = { sessionID, messageID: "u", prompt: { text: "Change my ski boots" } }
+const context = () => ({
+  sessionID, tools: { memory_read: {} },
+  messages: [{ id: "u", role: "user", content: [{ type: "text", text: prompt.prompt.text }] }],
+})
+const call = { sessionID, id: "call", messageID: "second", tool: "memory_search", status: "completed" }
+const ref = { library: "notes", source: "Gear.md" }
+
+test("only injected pointers and tool identities survive, once across retries and queued prompts", async () => {
+  const log = activity()
+  const hooks = recall(async () => [
+    { ...ref, passage: { ordinal: 1, text: "My ski boots", parts: [{ role: "note", message_id: "a", start: 0, end: 12 }] } },
+  ], async () => true, [], true, log.suggested)
+  log.prompt(prompt as any)
+  hooks.prompt(prompt as any)
+  for (let i = 0; i < 2; i++) {
+    const event = context()
+    log.context(event as any)
+    await hooks.context(event as any)
+    expect(event.messages[0].content[0].text).toContain(ref.source)
+  }
+  log.prompt({ ...prompt, messageID: "queued" } as any)
+  const event = context()
+  event.messages.push({ id: "skill", role: "user", content: [] })
+  log.context(event as any)
+  log.after({ ...call, input: { query: "private" }, result: { content: "private" } } as any)
+  log.after(call as any)
+  log.after({ ...call, id: "read", tool: "memory_read", input: ref } as any)
+  log.after({ ...call, id: "other", tool: "shell" } as any)
+  log.after({ ...call, id: "failed", tool: "memory_read", status: "error", input: ref } as any)
+  expect(log.list("other")).toEqual([])
+  expect(log.list(sessionID)).toHaveLength(1)
+  const [item] = log.list(sessionID)
+  expect(item.prompt).toBe("u")
+  expect(item.ms).toBeGreaterThanOrEqual(0)
+  expect(item.suggested).toEqual([ref])
+  expect(item.calls).toHaveLength(3)
+  expect(item.calls[1].opened).toEqual(ref)
+  expect(item.calls[2].failed).toBe(true)
+  expect(item.calls[2].opened).toBeUndefined()
+  expect(JSON.stringify(item)).not.toContain("private")
+  expect(JSON.stringify(item)).not.toContain("ski boots")
+})
+
+test("activity retains a bounded number of references and calls", () => {
+  const log = activity()
+  for (let i = 0; i < 128; i++) log.suggested("s", String(i), [ref], 0)
+  log.prompt(prompt as any)
+  log.context(context() as any)
+  for (let i = 0; i < 35; i++) log.after({ ...call, id: String(i) } as any)
+  expect(log.list("s")).toHaveLength(128)
+  const last = log.list("s").at(-1)!
+  expect(last.calls).toHaveLength(32)
+  expect(last.omitted).toBe(3)
+  expect(last.calls[0].id).toBe("3")
+})
+
+const code = await Bun.file(new URL("../plugin/gui/init.js", import.meta.url)).text()
+const part = { type: "tool", name: call.tool, id: call.id,
+  state: { status: "completed", input: { query: "boots" }, content: [{ type: "text", text: '{"hits":[]}' }] } }
+const saved = { id: "second", type: "assistant", content: [part] }
+
+// Execute the packaged Desktop entry with synthetic services and real callbacks.
+function desktop() {
+  const requests: string[] = []
+  const tasks: Function[] = []
+  const specs: any = {}
+  const pages: any[] = []
+  let activity: any[] = []
+  const services = {
+    Sessions: { Get: (id: string) => ({ id, serverId: "test", directory: "/test" }) },
+    Timeline: { Turns: () => [{ role: "user", messageId: "u" }, { role: "assistant", messageId: "first" }] },
+    Dialog: { Open() {} },
+    Server: {
+      EncodeUri: encodeURIComponent,
+      RpcAsync: async (_: string, method: string, input: any, options: any) => {
+        expect(options.directory).toBe("/test")
+        requests.push(`${method}:${input.sessionID}`)
+        return { ok: true, json: { output: activity } }
+      },
+      RequestAsync: async (method: string, path: string) => {
+        requests.push(`${method}:${path}`)
+        return { ok: true, json: pages.shift() || { data: saved } }
+      },
+    },
+  }
+  const module: any = {}
+  const node = (props: any, children: any[]) => ({ props, children })
+  const schedule = (f: Function) => tasks.push(f)
+  runInNewContext(code, {
+    module, task: { defer: schedule, spawn: schedule },
+    require: (id: string) => id === "@opencode/plugin" ? { defineWindow: (fn: Function) => fn } :
+      { col: node, row: node, text: (value: string) => value },
+  })
+  module.exports({
+    GetService: (name: keyof typeof services) => services[name],
+    CreateSignal: () => ({ Fire() {} }),
+    AddMenuItem: (s: any) => specs.menu = s,
+    AddDialog: (s: any) => specs.dialog = s,
+    AddSlot: (s: any) => specs.slot = s,
+  })
+  return {
+    requests, specs, pages,
+    set: (data: any[]) => { activity = data },
+    flush: async () => { while (tasks.length) await tasks.shift()!() },
+    footer: (id = "first", completed = true) => specs.slot.render({}, { sessionId: "s", messageId: id, completed }),
+  }
+}
+
+test("footer batches summaries, expands suggestions and opens exactly the requested saved step", async () => {
+  const gui = desktop()
+  gui.set([{ prompt: "u", suggested: [ref], calls: [call], ms: 12 }])
+  expect(gui.footer()).toBeNull()
+  expect(gui.footer("unrelated")).toBeNull()
+  await gui.flush()
+  expect(gui.footer("unrelated")).toBeNull()
+  expect(gui.requests).toEqual(["activity:s"])
+  const row = gui.footer().children[0]
+  expect(row.props.label).toContain("1 suggested")
+  expect(row.props.label).toContain("1 search")
+  expect(row.props.label).toContain("12 ms recall")
+  row.props.onPress()
+  const rows = gui.footer().children
+  expect(rows[1]).toContain("Gear.md")
+  await rows[2].props.onPress()
+  expect(gui.requests[1]).toBe("GET:/api/session/s/message/second")
+  const text = JSON.stringify(gui.specs.dialog.render())
+  expect(text).toContain("boots")
+  expect(text).toContain("hits")
+  gui.specs.dialog.onDismiss()
+  expect(gui.specs.dialog.render()).toBeNull()
+  row.props.onPress()
+  expect(gui.footer().children).toHaveLength(1)
+})
+
+test("an empty turn stays hidden and a later read appears on completion", async () => {
+  const gui = desktop()
+  gui.footer("first", false)
+  await gui.flush()
+  expect(gui.footer("first", false)).toBeNull()
+  gui.set([{ prompt: "u", suggested: [], calls: [{ ...call, tool: "memory_read", opened: ref }] }])
+  gui.footer()
+  await gui.flush()
+  const row = gui.footer().children[0]
+  expect(row.props.label).toContain("1 read")
+  row.props.onPress()
+  const read = gui.footer().children[1]
+  expect(read.props.label).toContain("Opened")
+  await read.props.onPress()
+  expect(JSON.stringify(gui.specs.dialog.render())).toContain("no longer available")
+})
+
+test("the message menu recovers old calls across pages without mixing adjacent replies", async () => {
+  const gui = desktop()
+  gui.pages.push({ data: [saved, { type: "user" }, saved], cursor: { next: "a/b" } },
+    { data: [{ id: "first", type: "assistant", content: [] }, { type: "user" }, saved] })
+  gui.specs.menu.run("first", { sessionId: "s", role: "assistant" })
+  await gui.flush()
+  expect(gui.requests[1]).toEndWith("cursor=a%2Fb")
+  const rows = gui.specs.dialog.render().children
+  expect(rows).toHaveLength(2)
+  await rows[1].props.onPress()
+  expect(JSON.stringify(gui.specs.dialog.render())).toContain("boots")
+})

@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
+import type { Reference } from "./activity"
 
 type Part = { message_id: string; role: string; start: number; end: number }
 type Passage = { text: string; ordinal: number; parts: readonly Part[] }
@@ -203,6 +204,7 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
     (a.strength === 2 ? 0 : (b.hit.updated ?? 0) - (a.hit.updated ?? 0)))
   const unique = ranked.filter(c => c.strength === 3).length === 1
   const lines: string[] = []
+  const refs: Reference[] = []
   const sources = new Set<string>()
   const kinds = new Set<boolean>()
   // Try one of each kind first. Keep each quote attached to its citation.
@@ -218,13 +220,14 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
         Buffer.byteLength(block([...lines, s])) <= budget)
       if (!line) continue
       lines.push(line)
+      refs.push(ref)
       sources.add(id)
       kinds.add(note)
       if (sources.size === 3) break
     }
     if (sources.size === 3) break
   }
-  return { text: lines.length ? block(lines) : "", sources }
+  return { text: lines.length ? block(lines) : "", sources, refs }
 }
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
@@ -246,6 +249,7 @@ export function recall(
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
   pairs: unknown = [],
   referencesOnly = false,
+  suggested?: (session: string, prompt: string, refs: Reference[], ms: number) => void,
 ) {
   const expand = aliases(pairs)
   // Admission gives us the original text. Model messages alone can't tell a
@@ -271,6 +275,7 @@ export function recall(
       const part = message.content.find(p => p.type === "text" && p.text.length <= 1024 && digest(p.text) === turn.digest)
       if (part?.type !== "text") return
       const query = part.text
+      const prompt = message.id
       // Tool continuations and retries rebuild the request. Reuse exactly the
       // same result for this turn without running the lookup twice.
       turn.result ??= (async () => {
@@ -285,9 +290,11 @@ export function recall(
         const extra = expand(query)
         const terms = topic(query, extra)
         if (!terms) return ""
+        const start = performance.now()
         const hits = await lookup([terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n"))
         const result = select(hits, terms, extra, sessionID, recent, referencesOnly)
         turn.sources = result.sources
+        if (result.refs.length) suggested?.(sessionID, prompt, result.refs, Math.round(performance.now() - start))
         return result.text
       })().catch(() => "")
       const text = await turn.result
