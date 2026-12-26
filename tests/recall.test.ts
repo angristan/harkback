@@ -56,21 +56,21 @@ test("references mode sends only read arguments even for a unique exact match", 
     const t = trial([{ ...h, title: "Boot fit", updated: 1700000000000 }], false, [], true, true)
     t.prompt()
     const ref = h.library === "notes" ? { library: "notes", source: "Gear.md" }
-      : { library: "chat", source: "thread", turn: "m1" }
+      : { library: "chat", source: "thread", context: "m1" }
     expect(await t.send()).toEqual([ref])
   }
 })
 
-test("a question points to its turn without injecting the reply; a reply match stays exact", async () => {
+test("questions and replies point to context without injecting the next exchange", async () => {
   const h = hit("thread", "Which ski boots?", "user")
   const reply = hit("thread", "Try custom liners.", "assistant").passage
   h.passage.text += "\n" + reply.text
   h.passage.parts = [...h.passage.parts, { ...reply.parts[0], message_id: "m2" }]
   const t = trial([h])
   t.prompt()
-  expect(await t.send()).toEqual([{ library: "chat", source: "thread", turn: "m1" }])
+  expect(await t.send()).toEqual([{ library: "chat", source: "thread", context: "m1" }])
   t.prompt("two", "custom liners")
-  expect(await t.send("two", "custom liners")).toEqual([{ library: "chat", source: "thread", message: "m2" }])
+  expect(await t.send("two", "custom liners")).toEqual([{ library: "chat", source: "thread", context: "m2" }])
   expect(t.calls).toEqual(["ski boots", "custom liners"])
 })
 
@@ -89,7 +89,7 @@ test("ambiguous matches yield diverse pointers, favoring a recent conversation",
   t.prompt()
   const refs = await t.send()
   expect(refs[0]).toEqual({ library: "notes", source: "Gear.md" })
-  expect(refs[1]).toEqual({ library: "chat", source: "new", title: "Boot fit", date: "2023-11-14", turn: "m1" })
+  expect(refs[1]).toEqual({ library: "chat", source: "new", title: "Boot fit", date: "2023-11-14", context: "m1" })
   expect(refs.some(r => r.quote || r.source === "current")).toBeFalse()
 })
 
@@ -102,7 +102,7 @@ test("semantic evidence belongs to its own passage; assistant text is never quot
   h.vector = { rank: 1, score: 0.81, ordinal: 3 }
   const t = trial([h, runner])
   t.prompt()
-  expect(await t.send()).toEqual([{ library: "chat", source: "other", message: "m2" }])
+  expect(await t.send()).toEqual([{ library: "chat", source: "other", context: "m2" }])
   const a = trial([hit("other", sentence, "assistant")])
   a.prompt()
   expect((await a.send())[0].quote).toBeUndefined()
@@ -162,6 +162,97 @@ test("bilingual phrase aliases give pointers only, without partial-word expansio
   reverse.prompt("fr", "Mes chaussures de ski")
   expect(await reverse.send("fr", "Mes chaussures de ski")).toEqual([{ library: "notes", source: "Gear.md" }])
   expect(() => trial([], false, [["ski boots", ""]])).toThrow()
+})
+
+test("a single topic needs one title corroborated in the body and only sends IDs", async () => {
+  const match = { ...hit("topic", "Quel dentifrice choisir ?", "user"), title: "Dentifrice de voyage" }
+  const t = trial([match, hit("misc", "Mon dentifrice", "assistant")])
+  t.prompt("one", "Quel dentifrice ?")
+  expect(await t.send("one", "Quel dentifrice ?")).toEqual([{ library: "chat", source: "topic", context: "m1" }])
+  expect(t.calls).toEqual(["dentifrice"])
+  t.prompt("again", "dentifrice")
+  expect(await t.send("again", "dentifrice", ["one"])).toEqual([])
+  const note = trial([hit("Things/Dentifrice.md", "Choisir un dentifrice")])
+  note.prompt("one", "dentifrice")
+  expect(await note.send("one", "dentifrice")).toEqual([{ library: "notes", source: "Things/Dentifrice.md" }])
+  for (const hits of [
+    [hit("Things/Dentifrice.md", "Dentifrice", "title")],
+    [hit("Dentifrice/Index.md", "Dentifrice")],
+    [{ ...match, title: "Dentifrices" }],
+    [match, { ...match, source: "other", updated: Date.now() }],
+    [{ ...hit("demo", "Par exemple : dentifrice", "assistant"), title: "Dentifrice" }],
+    [{ ...match, source: "current" }],
+  ]) {
+    const weak = trial(hits)
+    weak.prompt("one", "dentifrice")
+    expect(await weak.send("one", "dentifrice")).toEqual([])
+  }
+})
+
+test("single-word translations require title and body support for the same word", async () => {
+  const aliases = [["toothpaste", "dentifrice"]]
+  for (const [q, target] of [aliases[0], [...aliases[0]].reverse()]) {
+    const t = trial([hit(target + ".md", "About " + target)], false, aliases)
+    t.prompt("one", q)
+    expect(await t.send("one", q)).toEqual([{ library: "notes", source: target + ".md" }])
+    expect(t.calls).toEqual([`${q}\n${target}`])
+    t.prompt("two", q + " warranty")
+    expect(await t.send("two", q + " warranty")).toEqual([])
+    const mixed = trial([hit(q + ".md", target)], false, aliases)
+    mixed.prompt("one", q)
+    expect(await mixed.send("one", q)).toEqual([])
+  }
+  expect(() => trial([], false, [["okay", "dentifrice"]])).toThrow()
+  expect(() => trial([], false, [["toothpaste", "pâte à dents"]])).toThrow()
+  const t = trial([hit("misc.md", "toothpaste only"),
+    hit("chat", `toothpaste ${"word ".repeat(14)}warranty`, "assistant")], false, aliases)
+  for (const q of ["toothpaste only", "toothpaste warranty"]) {
+    t.prompt(q, q)
+    expect(await t.send(q, q)).toEqual([])
+  }
+  expect(t.calls).toEqual(["toothpaste warranty"])
+})
+
+test("short bilingual queries keep a shared name and allow a nearby spelling variant", async () => {
+  const alert = { ...hit("router", "UniFi sent a network alert.", "assistant"), title: "UniFi notifications" }
+  for (const q of ["UniFi", "UniFi alert", "alerte UniFi", "alertes UniFi", "Encore une alerte UniFi"]) {
+    const t = trial([alert])
+    t.prompt("one", q)
+    expect(await t.send("one", q), q).toEqual([{ library: "chat", source: "router", context: "m1" }])
+    expect(t.calls).toHaveLength(1)
+  }
+  const accents = trial([hit("Strasbourg.md", "Réservation à Strasbourg")])
+  const upper = trial([{ ...alert, title: "UNIFI" }])
+  upper.prompt("one", "UniFi alerte")
+  expect((await upper.send("one", "UniFi alerte"))[0]?.source).toEqual("router")
+  accents.prompt("one", "Strasbourg reservation")
+  expect(await accents.send("one", "Strasbourg reservation")).toEqual([{ library: "notes", source: "Strasbourg.md" }])
+  const exact = trial([alert, hit("Log.md", "Alerte UniFi")])
+  exact.prompt("one", "alerte UniFi")
+  expect((await exact.send("one", "alerte UniFi")).map(x => x.source)).toEqual(["Log.md"])
+})
+
+test("decline ambiguous names, unrelated variants, split messages and changed constraints", async () => {
+  const match = { ...hit("old", "UniFi sent an alert.", "assistant"), title: "UniFi" }
+  const split = { ...hit("split", "UniFi", "user"), title: "UniFi" }
+  split.passage.text += "\nAlert"
+  split.passage.parts = [...split.passage.parts, { message_id: "m2", role: "assistant", start: 0, end: 5 }]
+  for (const [q, hits] of [
+    ["UniFi alertes", [match, { ...match, source: "new" }]],
+    ["UniFi alerte", [match, { ...match, title: "unifi", source: "new" }]],
+    ["UniFi alerte", [split]],
+    ["UniFi alerte", [{ ...match, title: "Network" }]],
+    ["UniFi alerte", [{ ...hit("distant", `UniFi UniFi ${"word ".repeat(20)}alert`, "assistant"), title: "UniFi" }]],
+    ["UniFi alerte", [{ ...hit("demo", "For example: UniFi alert", "assistant"), title: "UniFi" }]],
+    ["UniFi alerte 503", [match]],
+    ["UniFi alerte routeur", [match]],
+    ["UniFi alerte after", [match]],
+    ["UniFi alterations", [match]],
+  ] as [string, Hit[]][]) {
+    const t = trial(hits)
+    t.prompt("one", q)
+    expect(await t.send("one", q), q).toEqual([])
+  }
 })
 
 test("conflicting lines and questions stay pointers", async () => {
@@ -299,7 +390,7 @@ test("three terms in the same explanation can support a pointer across lines", a
   const t = trial([hit("thread", "SQLite backups\nWe restore the database weekly.", "assistant")])
   const text = "How do I restore SQLite backups locally?"
   t.prompt("detail", text)
-  expect(await t.send("detail", text)).toEqual([{ library: "chat", source: "thread", message: "m1" }])
+  expect(await t.send("detail", text)).toEqual([{ library: "chat", source: "thread", context: "m1" }])
 })
 
 test("only the first partial match survives, in retrieval order ahead of recency", async () => {

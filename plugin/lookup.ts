@@ -13,9 +13,11 @@ const maxBuffer = 1024 * 1024
 export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "read"
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
-export function readArgs({ library, source, message, turn, cursor }: Reference & { cursor?: string }) {
-  if (message !== undefined && turn !== undefined) throw new Error("Use either message or turn, not both.")
-  const id = message ?? turn
+export function readArgs({ library, source, message, turn, context, cursor }: Reference & { cursor?: string }) {
+  if ([message, turn, context].filter(value => value !== undefined).length > 1) {
+    throw new Error("Use only one of message, turn or context.")
+  }
+  const id = message ?? turn ?? context
   // A note's source ID can include subdirectories, e.g. Paris/Plan.md.
   if (!validID(library) || !source.split("/").every(validID) || (id !== undefined && !validID(id))) {
     throw new Error("Invalid Harkback identifier.")
@@ -23,6 +25,7 @@ export function readArgs({ library, source, message, turn, cursor }: Reference &
   const args = [library, source]
   if (message !== undefined) args.push("--message", message)
   if (turn !== undefined) args.push("--turn", turn)
+  if (context !== undefined) args.push("--context", context)
   if (cursor !== undefined) args.push("--cursor", cursor)
   return args
 }

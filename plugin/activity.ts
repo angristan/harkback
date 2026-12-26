@@ -1,7 +1,7 @@
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolHooks } from "@opencode/plugin/promise/tool"
 
-export type Reference = { library: string; source: string; message?: string; turn?: string }
+export type Reference = { library: string; source: string; message?: string; turn?: string; context?: string }
 type Call = {
   id: string; messageID: string; tool: string; failed: boolean
   opened?: Reference; count?: number; current?: boolean; query?: string
@@ -57,7 +57,7 @@ export function activity() {
       if (tool === "memory_read" && event.input) {
         const { library, source } = event.input as Reference
         if (source === event.sessionID) call.current = true
-        if (!call.failed && typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
+        if (event.status === "completed" && typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
           call.opened = { library, source }
         }
       } else if (tool !== "memory_read") {

@@ -50,16 +50,21 @@ priv struct Reading {
     library: str
     source: str
     messages: Vec<Fragment> = []
+    @std.Json(omit_empty: true) followup: Option<str> = .None
     @std.Json(omit_empty: true) next: Option<str> = .None
 }
 
-priv fn reading(item: Collection, id: str, message: str, turn: bool, cursor: str) -> Reading
+@derive(Copy)
+priv enum ReadMode { Source, Message, Turn, Context }
+
+priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor: str) -> Reading
     needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let state = bound_state(item)?
     // Bind the offset to this source, adapter, view and index snapshot.
     let fields: Vec<str> = [item.name.clone(), state.database.clone(), state.adapter.clone(),
                                      state.manifest.clone(), id.clone(), message.clone()]
-    if turn { fields.push("turn") }
+    if mode is .Turn { fields.push("turn") }
+    if mode is .Context { fields.push("context") }
     let key = digest(std.json.encode(fields))
     let offset: u64 = 0
     if !cursor.is_empty() {
@@ -74,17 +79,22 @@ priv fn reading(item: Collection, id: str, message: str, turn: bool, cursor: str
     let out = Reading { library: item.name.clone(), source: id.clone() }
     let bytes: u64 = 0
     let limit = chunks.len()
-    if turn {
-        // Recompute the boundaries even when the page begins mid-reply.
+    if mode is .Turn || mode is .Context {
+        // Recompute the whole range and follow-up ID even on continuation pages.
         let first: u64 = 0
         while first < limit && chunks[first].parts[0].message_id != message { first += 1 }
-        if first == limit || chunks[first].parts[0].role != "user" { fail .Missing }
+        if first == limit { fail .Missing }
+        let role = chunks[first].parts[0].role
+        if role != "user" && !(mode is .Context && role == "assistant") { fail .Missing }
         for i in (first + 1)..limit {
             let part = chunks[i].parts[0]
-            if part.message_id != message && part.role != "assistant" {
-                limit = i
-                break
+            if part.start != 0 || part.role == "assistant" { continue }
+            if mode is .Context && part.role == "user" && out.followup.is_none() {
+                out.followup = .Some(part.message_id.clone())
+                continue
             }
+            limit = i
+            break
         }
         offset = std.num.max(offset, first)
     }
@@ -92,7 +102,7 @@ priv fn reading(item: Collection, id: str, message: str, turn: bool, cursor: str
     for i in offset..limit {
         let chunk = chunks[i]
         let part = chunk.parts[0]
-        if !turn && !message.is_empty() && part.message_id != message {
+        if mode is .Message && part.message_id != message {
             if out.messages.is_empty() { continue }
             break
         }
@@ -113,20 +123,26 @@ priv fn reading(item: Collection, id: str, message: str, turn: bool, cursor: str
 priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2) -> Reading
     needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let message = ""
-    let turn = false
+    let mode: ReadMode = .Source
     let cursor = ""
     let i = start + 2
     while i < args.len() {
         if args[i + 1].is_empty() { fail .Invalid }
-        if (args[i] == "--message" || args[i] == "--turn") && message.is_empty() {
+        if args[i] == "--cursor" && cursor.is_empty() {
+            cursor = args[i + 1].clone()
+        } else if mode is .Source {
+            mode = match args[i] {
+                "--message" => .Message,
+                "--turn" => .Turn,
+                "--context" => .Context,
+                _ => fail tallyho.Error.Invalid,
+            }
             message = args[i + 1].clone()
-            turn = args[i] == "--turn"
-        } else if args[i] == "--cursor" && cursor.is_empty() { cursor = args[i + 1].clone() }
-        else { fail .Invalid }
+        } else { fail .Invalid }
         i += 2
     }
     for item in lib.sources {
-        if item.name == args[start] { return reading(item, args[start + 1], message, turn, cursor)? }
+        if item.name == args[start] { return reading(item, args[start + 1], message, mode, cursor)? }
     }
     fail .Missing
 }

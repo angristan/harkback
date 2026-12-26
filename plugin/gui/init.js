@@ -50,14 +50,16 @@ function libraryName(name) {
 }
 
 function anchor(ref) {
+  if (ref.context) return `Context: ${ref.context}`
   return ref.turn ? `Turn: ${ref.turn}` : ref.message
 }
 
-function suggested(ref, index, open, onPress) {
+function suggested(ref, index, open, opened, onPress) {
   const path = [`${ref.library} / ${ref.source}`, anchor(ref)].filter(Boolean).join(" · ")
-  return ui.row({ ...action, key: `source-${index}`, label: `Suggested · ${path}`, help: path, onPress }, [
+  const label = opened ? "Suggested · source read" : "Suggested"
+  return ui.row({ ...action, key: `source-${index}`, label: `${label} · ${path}`, help: path, onPress }, [
     ui.icon("link", { size: 14, color: "icon-weak" }),
-    ui.text("Suggested", muted),
+    ui.text(label, muted),
     ui.text(sourceName(ref), { ...line, grow: 1, color: "text-muted" }),
     ui.text(libraryName(ref.library), { ...line, color: "text-muted" }),
     ui.icon(open ? "chevron-down" : "chevron-right", { size: 12, color: "icon-weak" }),
@@ -131,6 +133,7 @@ function details(part, raw, toggle) {
   } else if (output && Array.isArray(output.messages) &&
       output.messages.every(m => m && typeof m.text === "string" && typeof m.role === "string")) {
     for (const m of output.messages) {
+      if (output.followup && m.id === output.followup && !m.start) rows.push(title("Next exchange"))
       if (m.role !== "note") rows.push(title(m.role))
       rows.push(body(m.text))
     }
@@ -336,7 +339,8 @@ module.exports = plugin.defineWindow(ctx => {
         rows.push(ui.box({ w: "full", h: 1, fill: "border-weak" }))
         for (const [index, ref] of item.suggested.entries()) {
           const visible = state.source === index
-          rows.push(suggested(ref, index, visible, () => {
+          const opened = item.calls.some(c => c.opened && c.opened.library === ref.library && c.opened.source === ref.source)
+          rows.push(suggested(ref, index, visible, opened, () => {
             state.source = visible ? null : index
             changed.Fire()
           }))

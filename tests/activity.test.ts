@@ -228,6 +228,27 @@ test("turn suggestions and saved reads label the user ID and show replies separa
   expect(details.slice(1)).toEqual(["user", "Which boots?", "assistant", "Ski boots."])
 })
 
+test("the footer distinguishes a completed read of a suggested source and marks its follow-up", async () => {
+  const gui = desktop()
+  const input = { library: "chat", source: "thread", context: "m1" }
+  const tool = "memory_read"
+  const messages = [{ id: "m1", role: "assistant", text: "Try A." },
+    { id: "m2", role: "user", text: "I picked B.", start: 0 }, { id: "m2", role: "user", text: "Done.", start: 11 }]
+  gui.set([{ prompt: "u", suggested: [input, { ...input, library: "elsewhere" }], calls: [{ ...call, tool, opened: input }] }])
+  gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: { ...part.state, input,
+    content: [{ type: "text", text: JSON.stringify({ messages, followup: "m2" }) }] } }] } })
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const rows = gui.footer().children
+  expect(rows[2].props.label).toContain("source read")
+  expect(rows[3].props.label).not.toContain("source read")
+  await rows[4].props.onPress()
+  const details = gui.specs.dialog.render().children[2].children
+  expect(details[0].children[0]).toBe("chat / thread / Context: m1")
+  expect(details.slice(1)).toEqual(["assistant", "Try A.", "Next exchange", "user", "I picked B.", "user", "Done."])
+})
+
 test("equal match counts show distinct queries without loading saved messages", async () => {
   const gui = desktop()
   const queries = ["ski boots", "chaussures de ski", "ski sizing"]

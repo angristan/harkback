@@ -10,6 +10,7 @@ const read = Schema.Struct({
   source: Schema.NonEmptyString,
   message: Schema.optionalKey(Schema.NonEmptyString),
   turn: Schema.optionalKey(Schema.NonEmptyString),
+  context: Schema.optionalKey(Schema.NonEmptyString),
   cursor: Schema.optionalKey(Schema.NonEmptyString),
 })
 
@@ -81,8 +82,8 @@ export default Plugin.define({
     }
 
     async function run(command: ManualCommand, args: string[], signal: AbortSignal) {
-      const { hits, library: name, source, messages, next } = await lookup(command, args, signal)
-      const result = command === "read" ? { library: name, source, messages, next } : { hits }
+      const { hits, library: name, source, messages, followup, next } = await lookup(command, args, signal)
+      const result = command === "read" ? { library: name, source, messages, followup, next } : { hits }
       const content = JSON.stringify({ warning, ...result })
       return command === "read" ? { content } : { content, metadata: { matches: hits.length } }
     }
@@ -111,7 +112,7 @@ export default Plugin.define({
 
       editor.add({
         name: "memory_read",
-        description: `Read a page using a hit's library and source IDs. Optionally pass a part's message_id as message for that message alone, or a user message_id as turn for that user message and all consecutive assistant replies. Use only one filter. Repeat it with the previous page's next as cursor. ${warning}`,
+        description: `Read a source page. Pass one message_id as context to see a user or assistant message, its consecutive replies and the next exchange. Check that followup for revisions or a topic change; later changes may exist. Use turn for just a user message and its replies, or message for one message. Repeat the same filter with next as cursor. ${warning}`,
         input: read,
         options: { codemode: false },
         async execute(input, { signal, sessionID }) {

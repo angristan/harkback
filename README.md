@@ -94,6 +94,12 @@ h="$out/bin/harkback"
   use `--turn ID` with the `message_id` of a `user` part. This includes the
   selected user message and the consecutive assistant messages that follow
   it in the adapter's output. An unanswered question returns by itself.
+  To check for a change, use `--context ID` with a user or assistant ID.
+  The page starts at that message and includes consecutive assistant replies
+  and up to one more exchange. `followup` identifies the next user message
+  when present. Compare the exchanges before citing a decision: the next
+  question may change topics, and a correction may come later.
+  Choose one filter and repeat it for every page.
   A page contains up to 16 fragments and 8,192 text bytes.
   If `next` is present, repeat the same command with `--cursor NEXT`.
   Restart after an index change. Revision checks rely on the same metadata

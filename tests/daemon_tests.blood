@@ -78,7 +78,7 @@ test "serve refreshes find and suggest as an empty collection gains, changes and
     }
 }
 
-test "serve pages a turn at the fragment limit without crossing into the next question" {
+test "serve pages turns and context at the fragment limit with distinct cursors" {
     provide { std.sys.Host } {
         let f = opencode("daemon-turn")?
         let db = seed(f)?
@@ -90,7 +90,10 @@ test "serve pages a turn at the fragment limit without crossing into the next qu
             """)?
         }
         let _ = db.exec("""
-            INSERT INTO session_message VALUES ('next','a','user',19,1,'{"text":"Next question?"}');
+            INSERT INTO session_message VALUES
+              ('next','a','user',19,1,'{"text":"Next question?"}'),
+              ('answer','a','assistant',20,1,'{"content":[{"type":"text","text":"Next answer."}]}'),
+              ('later','a','user',21,1,'{"text":"Another question?"}');
         """)?
         let config = "${f.root}/library.json"
         write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
@@ -111,6 +114,19 @@ test "serve pages a turn at the fragment limit without crossing into the next qu
         args.push(cursor.clone())
         let last = std.json.decode<Reading>(invoke(args, 0)?)?
         assert last.messages.len() == 1 && last.messages[0].id == "reply18" && last.next.is_none()
+
+        let context: Vec<str> = ["query", socket.clone(), "read", "chat", "a", "--context", "m2"]
+        let first = std.json.decode<Reading>(invoke(context, 0)?)?
+        assert first.messages.len() == 16 && first.messages[0].id == "m2" && first.messages[15].id == "reply18"
+        assert (first.followup ?? "") == "next"
+        let .Some(next) = first.next else { assert false; return }
+        reject_query(socket, ["read", "chat", "a", "--context", "m1", "--cursor", next.clone()])?
+        reject_query(socket, ["read", "chat", "a", "--turn", "m1", "--context", "m2"])?
+        context.push("--cursor")
+        context.push(next.clone())
+        let follow = std.json.decode<Reading>(invoke(context, 0)?)?
+        assert (follow.followup ?? "") == "next" && follow.next.is_none()
+        assert follow.messages.len() == 2 && follow.messages[0].id == "next" && follow.messages[1].id == "answer"
     }
 }
 

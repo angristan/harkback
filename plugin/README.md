@@ -14,7 +14,9 @@ Click **Memory** below a reply to see which references the plugin suggested,
 how long automatic recall took and which searches or reads the agent ran.
 Search rows show the query and match count. Click a suggested source to
 reveal its full path and message ID, when available.
-Choose **View** beside a call to read the saved passages or error. **Raw data**
+**Source read** means a completed `memory_read` in the same turn opened
+that library and source. It may have opened a different message or found
+the source independently. Choose **View** beside a call to read the saved passages or error. **Raw data**
 shows the saved input and result. A suggestion or lookup alone does not tell
 you whether the model relied on that source.
 
@@ -107,15 +109,20 @@ If the two methods prefer different passages in a hit, inspect both
 2. If a decision may have changed, call `memory_explore` with the same
    query and mode. Check neighboring passages for corrections before
    citing the decision. A close match can describe an earlier proposal.
-3. Pass a hit's `library` name and `source` ID to `memory_read`. To read a
-   question with its replies, pass a user part's `message_id` as `turn`.
-   The reader stops before the next user message in the adapter's output.
-   To read just one message, pass its ID as `message` instead.
+3. Pass a hit's `library` name and `source` ID to `memory_read`. For
+   conversations, pass a user or assistant part's `message_id` as `context`.
+   The reader starts at that message, includes consecutive assistant
+   replies and continues through at most one more exchange. `followup`
+   identifies the next user message, even if it falls on a later page.
+   Desktop marks it **Next exchange**. Check whether it changes the earlier
+   answer or starts another topic. Corrections can also appear further on.
+   For a narrower read, pass a user ID as `turn` to stop before the next
+   question, or any message ID as `message` for that message alone.
    To continue a page, pass `next` as `cursor` and repeat the same filter.
    Reopen the source if its index changed between pages.
 
 Update the Harkback binary or daemon before the plugin. Older readers
-reject the `--turn` filter.
+reject the `--context` filter.
 
 Only enable the plugin where the agent may read the entire configured library.
 The plugin logs no content. In standalone mode, manual queries and IDs
@@ -152,8 +159,10 @@ The hooks leave the saved prompt unchanged. An agent may still quote the
 evidence in a reply or fetch it with a tool.
 
 `recallAliases` is optional. Each pair works in both directions, including
-in keyword-only collections. Use up to 64 pairs of phrases, each at most
-96 UTF-8 bytes with at least two significant words. The plugin matches whole
+in keyword-only collections. Use up to 64 pairs, with at most 96 UTF-8 bytes
+per entry. Pair phrases of at least two significant words, or pair two
+distinctive single words such as `["toothpaste", "dentifrice"]`.
+The plugin matches whole
 word sequences, ignores case and punctuation, and adds up to three alternate
 phrases to one lookup.
 
@@ -169,10 +178,9 @@ For an eligible prompt, the agent can receive:
   one returned source may have a full match or an exact alias. The line
   must contain all the original search terms in order as a phrase. Check
   the source for corrections before relying on it.
-* **A pointer:** a `library` and `source` for `memory_read`. A match in a
-  user message can include a `turn` ID so the agent can open its replies
-  in the same read. A match in an assistant reply can include a `message`
-  ID. Use only these identifiers as tool arguments. A title and last
+* **A pointer:** a `library` and `source` for `memory_read`. A conversation
+  match can include a `context` ID so the agent can check the next exchange
+  when opening the reference. Use only these identifiers as tool arguments. A title and last
   activity date can help choose a chat.
 * **Nothing:** weak evidence, an unavailable index or encoder, or a failed
   lookup leaves the model request unchanged.
@@ -204,14 +212,25 @@ fit. Automatic lookups have a 100 ms timeout. This covers the socket
 exchange through EOF or the CLI invocation (with search terms on stdin).
 It excludes OpenCode's session check and result processing.
 
+When normal keyword matching finds nothing, a short query can still give
+one pointer. A single topic word must appear in both a conversation title
+or note filename and a message or note body. The word can be a configured
+translation. It needs at least eight letters, or five with an internal
+lowercase-to-uppercase transition. A two-word topic can also match a
+titled name plus a nearby word with different accents or a final `e`, `s`
+or `es` (for example, `UniFi alert` and `alerte UniFi`). The name must
+match exactly apart from case. Only one returned source may qualify.
+These matches always send IDs alone.
+
 The plugin skips the current conversation, child sessions, cross-session
 prompts marked with `sessionOrigin`, and requests without `memory_read`.
 It matches the original prompt ID and text, then excludes file mentions
 and generated clipboard labels from the lookup. Prompts over 1,024 UTF-8
 bytes or 16 significant terms are skipped.
-Short acknowledgments usually have too few terms: the minimum is two distinct
-terms after filtering common English and French words, or one alphanumeric
-code such as `AX714`. The plugin skips some common credential patterns
+Short acknowledgments usually have too few terms. Most queries need two
+distinct terms after filtering common English and French words. A single
+alphanumeric code such as `AX714` or a distinctive topic can suffice.
+The plugin skips some common credential patterns
 and long tokens. Keep secrets out of prompts: the checks are incomplete.
 Generic follow-ups like “What about the second option?”
 skip the lookup. The plugin matches configured aliases on the original text

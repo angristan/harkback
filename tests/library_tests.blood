@@ -14,7 +14,11 @@ priv struct Results { hits: Vec<Result> }
 @derive(std.Json)
 priv struct Fragment { id: str, role: str, text: str, start: u64, end: u64 }
 @derive(std.Json)
-priv struct Reading { messages: Vec<Fragment>, next: Option<str> = .None }
+priv struct Reading {
+    messages: Vec<Fragment>
+    next: Option<str> = .None
+    followup: Option<str> = .None
+}
 
 priv fn link(f: Fixture, name: str) -> Link needs { std.sys.Fs } fails { std.sys.IoError } {
     Link {
@@ -52,6 +56,9 @@ test "unified lookup follows citations to authoritative notes and individual mes
         assert std.json.decode<Reading>(note_raw)?.messages[1].text == "Montmartre is uphill."
         reject(["read", config.clone(), "notes", "../adapter.lua"])?
         reject(["read", config.clone(), "notes", "a.md", "--turn", "body"])?
+        for id in ["title", "body"] {
+            reject(["read", config.clone(), "notes", "a.md", "--context", id.clone()])?
+        }
         reject(["read", config.clone(), "chat", "a", "--message", "hidden"])?
         reject(["read", config.clone(), "chat", "sub"])?
         reject(["watch", config.clone(), "0"])?
@@ -87,12 +94,22 @@ test "read a user turn with consecutive replies, stopping before the next questi
         let args: Vec<str> = ["read", config.clone(), "chat", "a", "--turn", "m1"]
         let page = std.json.decode<Reading>(invoke(args, 0)?)?
         assert page.messages.len() == 3 && page.next.is_none()
+        assert page.followup.is_none()
         assert page.messages[0].id == "m1" && page.messages[0].role == "user"
         assert page.messages[1].role == "assistant" && page.messages[1].text == "Paris,\nMontmartre."
         assert page.messages[2].id == "a2" && page.messages[2].text == "Near the station."
         let lone = invoke(["read", config.clone(), "chat", "a", "--turn", "q2"], 0)?
         let single = std.json.decode<Reading>(lone)?
         assert single.messages.len() == 1 && single.messages[0].id == "q2" && single.next.is_none()
+        let context = invoke(["read", config.clone(), "chat", "a", "--context", "m2"], 0)?
+        let replies = std.json.decode<Reading>(context)?
+        assert replies.messages.len() == 3 && replies.next.is_none()
+        assert replies.messages[0].id == "m2" && replies.messages[1].id == "a2"
+        assert replies.messages[2].id == "q2" && (replies.followup ?? "") == "q2"
+        let final = invoke(["read", config.clone(), "chat", "a", "--context", "a3"], 0)?
+        assert !final.contains("\"followup\"")
+        let tail = std.json.decode<Reading>(final)?
+        assert tail.messages.len() == 1 && tail.messages[0].id == "a3" && tail.next.is_none()
         let exact = invoke(["read", config.clone(), "chat", "a", "--message", "m1"], 0)?
         assert std.json.decode<Reading>(exact)?.messages.len() == 1
         for id in ["m2", "m3", "hidden", "missing"] {
@@ -101,7 +118,67 @@ test "read a user turn with consecutive replies, stopping before the next questi
         reject(["read", config.clone(), "chat", "a", "--turn", "m1", "--message", "m1"])?
         reject(["read", config.clone(), "chat", "a", "--message", "m1", "--turn", "m1"])?
         reject(["read", config.clone(), "chat", "a", "--turn", "m1", "--turn", "q2"])?
+        reject(["read", config.clone(), "chat", "a", "--context", "m1", "--context", "m2"])?
+        for flag in ["--message", "--turn"] {
+            reject(["read", config.clone(), "chat", "a", flag.clone(), "m1", "--context", "m1"])?
+            reject(["read", config.clone(), "chat", "a", "--context", "m1", flag.clone(), "m1"])?
+        }
+        for id in ["", "hidden", "missing"] {
+            reject(["read", config.clone(), "chat", "a", "--context", id.clone()])?
+        }
         let _ = db.exec("UPDATE session_message SET time_updated=2 WHERE id='a2'")?
+        reject(args)?
+    }
+}
+
+test "context pages keep one follow-up across split user messages and stop before the next" {
+    provide { std.sys.Host } {
+        let f = opencode("context-cursor")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let text = std.text.repeat("été", 2000)
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('ask','a','user',4,1,'{"text":"$text"}'),
+              ('reply','a','assistant',5,1,'{"content":[{"type":"text","text":"First."}]}'),
+              ('again','a','user',6,1,'{"text":"$text"}'),
+              ('one','a','assistant',7,1,'{"content":[{"type":"text","text":"One."}]}'),
+              ('two','a','assistant',8,1,'{"content":[{"type":"text","text":"Two."}]}'),
+              ('other','a','user',9,1,'{"text":"Next topic?"}');
+        """)?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = sync(f)?
+        let args: Vec<str> = ["read", config.clone(), "chat", "a", "--context", "ask"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        let .Some(cursor) = page.next.clone() else { assert false; return }
+        for flag in ["--message", "--turn"] {
+            reject(["read", config.clone(), "chat", "a", flag.clone(), "ask", "--cursor", cursor.clone()])?
+        }
+        reject(["read", config.clone(), "chat", "a", "--context", "reply", "--cursor", cursor.clone()])?
+        reject(["read", config.clone(), "chat", "a", "--cursor", cursor.clone()])?
+        let ids: Vec<str> = []
+        let body = ""
+        while true {
+            assert (page.followup ?? "") == "again"
+            for part in page.messages {
+                ids.push(part.id.clone())
+                body.push(part.text)
+            }
+            assert ids.len() <= 7
+            let .Some(next) = page.next.clone() else { break }
+            let more = invoke(["read", config.clone(), "chat", "a", "--cursor", next.clone(), "--context", "ask"], 0)?
+            page = std.json.decode<Reading>(more)?
+        }
+        assert ids == ["ask", "ask", "reply", "again", "again", "one", "two"]
+        assert body == "${text}First.${text}One.Two."
+        args.push("--cursor")
+        args.push(cursor.clone())
+        let _ = db.exec("""
+            UPDATE session_message SET time_updated=2, data='{"text":"Revised question?"}' WHERE id='again';
+        """)?
+        reject(args)?
+        let _ = sync(f)?
         reject(args)?
     }
 }
@@ -125,6 +202,7 @@ test "turn cursors stay inside the same exchange across long questions and repli
         let page = std.json.decode<Reading>(invoke(args, 0)?)?
         let .Some(cursor) = page.next.clone() else { assert false; return }
         reject(["read", config.clone(), "chat", "a", "--message", "ask", "--cursor", cursor.clone()])?
+        reject(["read", config.clone(), "chat", "a", "--context", "ask", "--cursor", cursor.clone()])?
         reject(["read", config.clone(), "chat", "a", "--turn", "m1", "--cursor", cursor.clone()])?
         reject(["read", config.clone(), "chat", "a", "--cursor", cursor.clone()])?
         let question = ""

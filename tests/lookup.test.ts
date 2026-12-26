@@ -50,9 +50,13 @@ test("read filters are exclusive and turn IDs follow message ID rules", () => {
   expect(readArgs(ref)).toEqual(["chat", "thread"])
   expect(readArgs({ ...ref, message: "m1" })).toEqual(["chat", "thread", "--message", "m1"])
   expect(readArgs({ ...ref, turn: "m1", cursor: "two" })).toEqual(["chat", "thread", "--turn", "m1", "--cursor", "two"])
-  expect(() => readArgs({ ...ref, message: "m1", turn: "m1" })).toThrow("either message or turn")
+  expect(readArgs({ ...ref, context: "m2", cursor: "two" })).toEqual(["chat", "thread", "--context", "m2", "--cursor", "two"])
+  for (const filters of [{ message: "m1", turn: "m1" }, { context: "m1", turn: "m1" }, { context: "m1", message: "m1" }]) {
+    expect(() => readArgs({ ...ref, ...filters })).toThrow("only one")
+  }
   for (const id of ["", "..", "a/b", "a\0b"]) {
     expect(() => readArgs({ ...ref, turn: id })).toThrow("Invalid Harkback identifier")
+    expect(() => readArgs({ ...ref, context: id })).toThrow("Invalid Harkback identifier")
     expect(() => readArgs({ ...ref, message: id })).toThrow("Invalid Harkback identifier")
   }
 })

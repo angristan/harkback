@@ -270,7 +270,7 @@ priv fn run(args: Vec<str>)
         std.sys.Stdio.eprintln("       harkback query SOCKET (read|suggest|suggest-hybrid) [ARGS...]")
         std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
         std.sys.Stdio.eprintln("       harkback suggest LIBRARY [--hybrid PORT] < QUERY")
-        std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID | --turn USER_ID] [--cursor NEXT]")
+        std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID | --turn USER_ID | --context ID] [--cursor NEXT]")
         fail tallyho.Error.Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }
