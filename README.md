@@ -16,7 +16,13 @@ and [opt-in automatic recall](plugin/README.md#automatic-recall-opt-in).
 for [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23).
 Nix supplies the compiler and matching packages to the build. The target is
 Linux x86-64. Tallyho's library directory is pinned by content at
-`a4e9e8620ce0db9f4157d4d6237140751c4fa017`.
+`24b1dac0b150db1a98844a642a8bd817570979b2` (0.10).
+
+Before upgrading, stop all writers and back up each cache directory,
+including `state.json` and `index/` together. Tallyho can update older
+passage catalogs in place. New indexes and some writes can use formats
+older builds reject. To roll back, restore the matching cache copies
+or rebuild from the original sources with the older binary.
 
 ```sh
 # Use the pinned tree even when the sibling checkout has moved on.
@@ -24,7 +30,7 @@ build_harkback() (
   set -eu
   src=$(mktemp -d)
   trap 'rm -rf -- "$src"' EXIT
-  git -C "$HOME/src/tallyho" archive a4e9e8620ce0db9f4157d4d6237140751c4fa017 \
+  git -C "$HOME/src/tallyho" archive 24b1dac0b150db1a98844a642a8bd817570979b2 \
     tallyho THIRD_PARTY_NOTICES.md | tar -xf - -C "$src"
   nix-build checks.nix --no-out-link --arg tallyhoSrc "$src" >&2
   nix-build --no-out-link --arg tallyhoSrc "$src"

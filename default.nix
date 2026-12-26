@@ -2,11 +2,11 @@
 let
   pkgs = import ./pkgs.nix;
   blood = import ./blood.nix { inherit pkgs; };
-  # Tallyho a4e9e8620ce0db9f4157d4d6237140751c4fa017, local checkout.
+  # Tallyho 24b1dac0b150db1a98844a642a8bd817570979b2, local checkout.
   tallyho = builtins.path {
     path = tallyhoSrc + "/tallyho";
     name = "tallyho";
-    sha256 = "sha256-kk4F4HfWYMTU/NwGJS5yI5s8fsTDkum7fjmnULpvsIg=";
+    sha256 = "sha256-9gw3+/btuzSmsOyjAiqeJk7d2gTobTYZxSMHDNv29wc=";
   };
 in
 assert !(capture && unitTests);
