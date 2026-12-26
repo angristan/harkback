@@ -99,7 +99,7 @@ function aliases(option: unknown) {
 
 type Candidate = {
   hit: Hit
-  message?: string
+  anchor?: Part
   note: boolean
   strength: number
   quote?: string
@@ -189,8 +189,8 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean):
         if (lines.length === 1 && Buffer.byteLength(lines[0]) <= 144 && !lines[0].includes("?") && !illustrative(lines[0])) quote = lines[0]
       }
       if (best?.strength === strength && (best.quote || !quote)) continue
-      const message = note || (strength === 1 && p.parts.length > 1) ? undefined : part.message_id
-      best = { hit, message, note, strength, quote }
+      const anchor = note || (strength === 1 && p.parts.length > 1) ? undefined : part
+      best = { hit, anchor, note, strength, quote }
     }
     if (offset !== bytes.length + 1) return
   }
@@ -228,14 +228,14 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
   const kinds = new Set<boolean>()
   // Try one of each kind first. Keep each quote attached to its citation.
   for (const diverse of [true, false]) {
-    for (const { hit, message, note, quote, strength } of ranked) {
+    for (const { hit, anchor, note, quote, strength } of ranked) {
       // Only a full match can justify a second reference.
       if (sources.size && strength !== 3) break
       const id = key(hit)
       if (sources.has(id) || recent.has(id) || (diverse && kinds.has(note))) continue
       // The Desktop RPC accepts only JSON values, including in optional fields.
       const ref: Reference = { library: hit.library, source: hit.source }
-      if (message !== undefined) ref.message = message
+      if (anchor) ref[anchor.role === "user" ? "turn" : "message"] = anchor.message_id
       const date = hit.updated && hit.updated <= Date.now() ? new Date(hit.updated).toISOString().slice(0, 10) : undefined
       const pointer = { ...ref, title: hit.title, date }
       const options = referencesOnly ? [ref] : [unique && quote ? { ...pointer, quote } : pointer, pointer, ref]

@@ -4,7 +4,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { createLookup } from "../plugin/lookup"
+import { createLookup, readArgs } from "../plugin/lookup"
 
 const failure = "Harkback lookup failed."
 
@@ -43,6 +43,18 @@ test("socket paths are absolute and fit sockaddr_un; port is CLI-only", () => {
   expect(() => createLookup({ socket: "/run/test.sock", port: 9932 })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "relative" })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "/index", port: 0 })).toThrow()
+})
+
+test("read filters are exclusive and turn IDs follow message ID rules", () => {
+  const ref = { library: "chat", source: "thread" }
+  expect(readArgs(ref)).toEqual(["chat", "thread"])
+  expect(readArgs({ ...ref, message: "m1" })).toEqual(["chat", "thread", "--message", "m1"])
+  expect(readArgs({ ...ref, turn: "m1", cursor: "two" })).toEqual(["chat", "thread", "--turn", "m1", "--cursor", "two"])
+  expect(() => readArgs({ ...ref, message: "m1", turn: "m1" })).toThrow("either message or turn")
+  for (const id of ["", "..", "a/b", "a\0b"]) {
+    expect(() => readArgs({ ...ref, turn: id })).toThrow("Invalid Harkback identifier")
+    expect(() => readArgs({ ...ref, message: id })).toThrow("Invalid Harkback identifier")
+  }
 })
 
 test("one Unix connection per query, including multiline suggestions and paged reads", async () => {

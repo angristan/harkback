@@ -1,7 +1,7 @@
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolHooks } from "@opencode/plugin/promise/tool"
 
-export type Reference = { library: string; source: string; message?: string }
+export type Reference = { library: string; source: string; message?: string; turn?: string }
 type Call = {
   id: string; messageID: string; tool: string; failed: boolean
   opened?: Reference; count?: number; current?: boolean; query?: string

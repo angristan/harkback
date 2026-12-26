@@ -107,10 +107,15 @@ If the two methods prefer different passages in a hit, inspect both
 2. If a decision may have changed, call `memory_explore` with the same
    query and mode. Check neighboring passages for corrections before
    citing the decision. A close match can describe an earlier proposal.
-3. Pass a hit's `library` name and `source` ID to `memory_read`. To locate a
-   message, pass `passage.parts[i].message_id` as `message`. To continue a
-   page, pass `next` as `cursor` and repeat the same message filter if set.
+3. Pass a hit's `library` name and `source` ID to `memory_read`. To read a
+   question with its replies, pass a user part's `message_id` as `turn`.
+   The reader stops before the next user message in the adapter's output.
+   To read just one message, pass its ID as `message` instead.
+   To continue a page, pass `next` as `cursor` and repeat the same filter.
    Reopen the source if its index changed between pages.
+
+Update the Harkback binary or daemon before the plugin. Older readers
+reject the `--turn` filter.
 
 Only enable the plugin where the agent may read the entire configured library.
 The plugin logs no content. In standalone mode, manual queries and IDs
@@ -164,9 +169,11 @@ For an eligible prompt, the agent can receive:
   one returned source may have a full match or an exact alias. The line
   must contain all the original search terms in order as a phrase. Check
   the source for corrections before relying on it.
-* **A pointer:** a `library` and `source` for `memory_read`, plus a `message`
-  ID when a conversation match can be localized. Use only these identifiers
-  as tool arguments. A title and last activity date can help choose a chat.
+* **A pointer:** a `library` and `source` for `memory_read`. A match in a
+  user message can include a `turn` ID so the agent can open its replies
+  in the same read. A match in an assistant reply can include a `message`
+  ID. Use only these identifiers as tool arguments. A title and last
+  activity date can help choose a chat.
 * **Nothing:** weak evidence, an unavailable index or encoder, or a failed
   lookup leaves the model request unchanged.
 

@@ -49,8 +49,12 @@ function libraryName(name) {
   return name
 }
 
+function anchor(ref) {
+  return ref.turn ? `Turn: ${ref.turn}` : ref.message
+}
+
 function suggested(ref, index, open, onPress) {
-  const path = `${ref.library} / ${ref.source}${ref.message ? " · " + ref.message : ""}`
+  const path = [`${ref.library} / ${ref.source}`, anchor(ref)].filter(Boolean).join(" · ")
   return ui.row({ ...action, key: `source-${index}`, label: `Suggested · ${path}`, help: path, onPress }, [
     ui.icon("link", { size: 14, color: "icon-weak" }),
     ui.text("Suggested", muted),
@@ -92,7 +96,7 @@ function details(part, raw, toggle) {
   const title = value => ui.text(value, {
     size: 12, color: "text-muted", wrap: true, selectable: true, w: "full",
   })
-  const heading = input.query || [input.library, input.source, input.message].filter(Boolean).join(" / ")
+  const heading = input.query || [input.library, input.source, anchor(input)].filter(Boolean).join(" / ")
   rows.push(ui.row({ w: "full", minW: 0, align: "center", gap: 12 }, [
     ui.text(heading, { size: 13, weight: "medium", color: "text-strong", grow: 1, minW: 0,
       wrap: true, shrink: true, selectable: true }),
@@ -336,7 +340,7 @@ module.exports = plugin.defineWindow(ctx => {
             state.source = visible ? null : index
             changed.Fire()
           }))
-          if (visible) rows.push(ui.text([ref.library, ref.source, ref.message].filter(Boolean).join("\n"),
+          if (visible) rows.push(ui.text([ref.library, ref.source, anchor(ref)].filter(Boolean).join("\n"),
             { ...muted, wrap: true, selectable: true, w: "full", px: 8, py: 4 }))
         }
         for (let i = 0; i < item.calls.length; i++) {

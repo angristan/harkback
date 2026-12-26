@@ -78,6 +78,42 @@ test "serve refreshes find and suggest as an empty collection gains, changes and
     }
 }
 
+test "serve pages a turn at the fragment limit without crossing into the next question" {
+    provide { std.sys.Host } {
+        let f = opencode("daemon-turn")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        for i in 4..19 {
+            let _ = db.exec("""
+                INSERT INTO session_message VALUES
+                  ('reply$i','a','assistant',$i,1,'{"content":[{"type":"text","text":"Still replying."}]}');
+            """)?
+        }
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES ('next','a','user',19,1,'{"text":"Next question?"}');
+        """)?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let socket = std.sys.Fs.resolve("${f.root}/s")?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", config.clone(), socket.clone(), "300"]
+        std.sys.timeout(mut cmd, 40_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        assert next_report(mut child, mut pending)?.report.extracted == 2
+        let args: Vec<str> = ["query", socket.clone(), "read", "chat", "a", "--turn", "m1"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert page.messages.len() == 16 && page.messages[0].id == "m1" && page.messages[15].id == "reply17"
+        let .Some(cursor) = page.next else { assert false; return }
+        reject_query(socket, ["read", "chat", "a", "--message", "m1", "--cursor", cursor.clone()])?
+        args.push("--cursor")
+        args.push(cursor.clone())
+        let last = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert last.messages.len() == 1 && last.messages[0].id == "reply18" && last.next.is_none()
+    }
+}
+
 test "serve routes queries across collections and keeps serving after errors and edits" {
     provide { std.sys.Host } {
         let east = vault("daemon-e")?

@@ -207,6 +207,27 @@ test("suggestions reveal the full reference locally and collapse with the footer
   expect(gui.requests).toEqual(["activity:s"])
 })
 
+test("turn suggestions and saved reads label the user ID and show replies separately", async () => {
+  const gui = desktop()
+  const input = { library: "chat", source: "thread", turn: "m1" }
+  const tool = "memory_read"
+  const messages = [{ role: "user", text: "Which boots?" }, { role: "assistant", text: "Ski boots." }]
+  gui.set([{ prompt: "u", suggested: [input], calls: [{ ...call, tool }] }])
+  gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: { ...part.state, input,
+    content: [{ type: "text", text: JSON.stringify({ messages }) }] } }] } })
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const suggestion = gui.footer().children[2]
+  expect(suggestion.props.label).toContain("Turn: m1")
+  suggestion.props.onPress()
+  expect(gui.footer().children[3]).toBe("chat\nthread\nTurn: m1")
+  await gui.footer().children[4].props.onPress()
+  const details = gui.specs.dialog.render().children[2].children
+  expect(details[0].children[0]).toBe("chat / thread / Turn: m1")
+  expect(details.slice(1)).toEqual(["user", "Which boots?", "assistant", "Ski boots."])
+})
+
 test("equal match counts show distinct queries without loading saved messages", async () => {
   const gui = desktop()
   const queries = ["ski boots", "chaussures de ski", "ski sizing"]

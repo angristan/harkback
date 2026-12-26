@@ -12,7 +12,7 @@ priv struct Result { library: str, source: str, passage: Passage, after: Vec<Pas
 @derive(std.Json)
 priv struct Results { hits: Vec<Result> }
 @derive(std.Json)
-priv struct Fragment { id: str, text: str, start: u64, end: u64 }
+priv struct Fragment { id: str, role: str, text: str, start: u64, end: u64 }
 @derive(std.Json)
 priv struct Reading { messages: Vec<Fragment>, next: Option<str> = .None }
 
@@ -51,6 +51,7 @@ test "unified lookup follows citations to authoritative notes and individual mes
         let note_raw = invoke(["read", config.clone(), "notes", "a.md"], 0)?
         assert std.json.decode<Reading>(note_raw)?.messages[1].text == "Montmartre is uphill."
         reject(["read", config.clone(), "notes", "../adapter.lua"])?
+        reject(["read", config.clone(), "notes", "a.md", "--turn", "body"])?
         reject(["read", config.clone(), "chat", "a", "--message", "hidden"])?
         reject(["read", config.clone(), "chat", "sub"])?
         reject(["watch", config.clone(), "0"])?
@@ -65,6 +66,94 @@ test "unified lookup follows citations to authoritative notes and individual mes
             name: "wrong", source: notes.source.clone(), cache: chat.cache.clone(), adapter: notes.adapter.clone()
         }] }))?
         reject(["find", config.clone(), "montmartre"])?
+    }
+}
+
+test "read a user turn with consecutive replies, stopping before the next question" {
+    provide { std.sys.Host } {
+        let f = opencode("turns")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('a2','a','assistant',4,1,'{"content":[{"type":"text","text":"Near the station."}]}'),
+              ('q2','a','user',5,1,'{"text":"Unanswered?"}'),
+              ('q3','a','user',6,1,'{"text":"Another topic?"}'),
+              ('a3','a','assistant',7,1,'{"content":[{"type":"text","text":"Different reply."}]}');
+        """)?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = sync(f)?
+        let args: Vec<str> = ["read", config.clone(), "chat", "a", "--turn", "m1"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert page.messages.len() == 3 && page.next.is_none()
+        assert page.messages[0].id == "m1" && page.messages[0].role == "user"
+        assert page.messages[1].role == "assistant" && page.messages[1].text == "Paris,\nMontmartre."
+        assert page.messages[2].id == "a2" && page.messages[2].text == "Near the station."
+        let lone = invoke(["read", config.clone(), "chat", "a", "--turn", "q2"], 0)?
+        let single = std.json.decode<Reading>(lone)?
+        assert single.messages.len() == 1 && single.messages[0].id == "q2" && single.next.is_none()
+        let exact = invoke(["read", config.clone(), "chat", "a", "--message", "m1"], 0)?
+        assert std.json.decode<Reading>(exact)?.messages.len() == 1
+        for id in ["m2", "m3", "hidden", "missing"] {
+            reject(["read", config.clone(), "chat", "a", "--turn", id.clone()])?
+        }
+        reject(["read", config.clone(), "chat", "a", "--turn", "m1", "--message", "m1"])?
+        reject(["read", config.clone(), "chat", "a", "--message", "m1", "--turn", "m1"])?
+        reject(["read", config.clone(), "chat", "a", "--turn", "m1", "--turn", "q2"])?
+        let _ = db.exec("UPDATE session_message SET time_updated=2 WHERE id='a2'")?
+        reject(args)?
+    }
+}
+
+test "turn cursors stay inside the same exchange across long questions and replies" {
+    provide { std.sys.Host } {
+        let f = opencode("turn-cursor")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let text = std.text.repeat("été", 2000)
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('ask','a','user',4,1,'{"text":"$text"}'),
+              ('reply','a','assistant',5,1,'{"content":[{"type":"text","text":"$text"}]}'),
+              ('other','a','user',6,1,'{"text":"Next topic?"}');
+        """)?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = sync(f)?
+        let args: Vec<str> = ["read", config.clone(), "chat", "a", "--turn", "ask"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        let .Some(cursor) = page.next.clone() else { assert false; return }
+        reject(["read", config.clone(), "chat", "a", "--message", "ask", "--cursor", cursor.clone()])?
+        reject(["read", config.clone(), "chat", "a", "--turn", "m1", "--cursor", cursor.clone()])?
+        reject(["read", config.clone(), "chat", "a", "--cursor", cursor.clone()])?
+        let question = ""
+        let answer = ""
+        let pages: u64 = 0
+        while true {
+            pages += 1
+            assert pages <= 4
+            for part in page.messages {
+                if part.id == "ask" {
+                    assert answer.is_empty() && part.start == question.len()
+                    question.push(part.text)
+                } else {
+                    assert part.id == "reply" && part.start == answer.len()
+                    answer.push(part.text)
+                }
+            }
+            let .Some(next) = page.next.clone() else { break }
+            let more = invoke(["read", config.clone(), "chat", "a", "--cursor", next.clone(), "--turn", "ask"], 0)?
+            page = std.json.decode<Reading>(more)?
+        }
+        assert question == text && answer == text
+        let _ = db.exec("""
+            UPDATE session_message SET time_updated=2,
+              data='{"content":[{"type":"text","text":"Corrected reply."}]}' WHERE id='reply';
+        """)?
+        reject(["read", config.clone(), "chat", "a", "--turn", "ask", "--cursor", cursor.clone()])?
+        let _ = sync(f)?
+        reject(["read", config.clone(), "chat", "a", "--turn", "ask", "--cursor", cursor.clone()])?
     }
 }
 

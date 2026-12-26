@@ -4,12 +4,28 @@ import { lstat } from "node:fs/promises"
 import { createConnection } from "node:net"
 import { dirname, isAbsolute } from "node:path"
 import { promisify } from "node:util"
+import type { Reference } from "./activity"
+import { validID } from "./recall"
 
 const exec = promisify(execFile)
 const maxRequest = 32768
 const maxBuffer = 1024 * 1024
 export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "read"
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
+
+export function readArgs({ library, source, message, turn, cursor }: Reference & { cursor?: string }) {
+  if (message !== undefined && turn !== undefined) throw new Error("Use either message or turn, not both.")
+  const id = message ?? turn
+  // A note's source ID can include subdirectories, e.g. Paris/Plan.md.
+  if (!validID(library) || !source.split("/").every(validID) || (id !== undefined && !validID(id))) {
+    throw new Error("Invalid Harkback identifier.")
+  }
+  const args = [library, source]
+  if (message !== undefined) args.push("--message", message)
+  if (turn !== undefined) args.push("--turn", turn)
+  if (cursor !== undefined) args.push("--cursor", cursor)
+  return args
+}
 
 function absolute(path: unknown): path is string {
   return typeof path === "string" && isAbsolute(path) && !path.includes("\0")

@@ -90,8 +90,11 @@ h="$out/bin/harkback"
   Look for corrections and alternative explanations before citing a result.
 * `read` takes a hit's `library` and `source`. It checks the adapter and
   recorded revision, then reconstructs messages from the original source.
-  To select one message, add `--message` with a `passage.parts` entry's
-  `message_id`. A page contains up to 16 fragments and 8,192 text bytes.
+  Use `--message ID` to read one message. To read a question and its replies,
+  use `--turn ID` with the `message_id` of a `user` part. This includes the
+  selected user message and the consecutive assistant messages that follow
+  it in the adapter's output. An unanswered question returns by itself.
+  A page contains up to 16 fragments and 8,192 text bytes.
   If `next` is present, repeat the same command with `--cursor NEXT`.
   Restart after an index change. Revision checks rely on the same metadata
   as incremental sync; run a full scan for edits that preserve it.

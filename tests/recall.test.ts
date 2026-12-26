@@ -56,9 +56,22 @@ test("references mode sends only read arguments even for a unique exact match", 
     const t = trial([{ ...h, title: "Boot fit", updated: 1700000000000 }], false, [], true, true)
     t.prompt()
     const ref = h.library === "notes" ? { library: "notes", source: "Gear.md" }
-      : { library: "chat", source: "thread", message: "m1" }
+      : { library: "chat", source: "thread", turn: "m1" }
     expect(await t.send()).toEqual([ref])
   }
+})
+
+test("a question points to its turn without injecting the reply; a reply match stays exact", async () => {
+  const h = hit("thread", "Which ski boots?", "user")
+  const reply = hit("thread", "Try custom liners.", "assistant").passage
+  h.passage.text += "\n" + reply.text
+  h.passage.parts = [...h.passage.parts, { ...reply.parts[0], message_id: "m2" }]
+  const t = trial([h])
+  t.prompt()
+  expect(await t.send()).toEqual([{ library: "chat", source: "thread", turn: "m1" }])
+  t.prompt("two", "custom liners")
+  expect(await t.send("two", "custom liners")).toEqual([{ library: "chat", source: "thread", message: "m2" }])
+  expect(t.calls).toEqual(["ski boots", "custom liners"])
 })
 
 test("skip credential-shaped prompts before sending lookup terms", async () => {
@@ -76,7 +89,7 @@ test("ambiguous matches yield diverse pointers, favoring a recent conversation",
   t.prompt()
   const refs = await t.send()
   expect(refs[0]).toEqual({ library: "notes", source: "Gear.md" })
-  expect(refs[1]).toEqual({ library: "chat", source: "new", title: "Boot fit", date: "2023-11-14", message: "m1" })
+  expect(refs[1]).toEqual({ library: "chat", source: "new", title: "Boot fit", date: "2023-11-14", turn: "m1" })
   expect(refs.some(r => r.quote || r.source === "current")).toBeFalse()
 })
 
