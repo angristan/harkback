@@ -355,6 +355,16 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
             let sent = http.ClientStubCtrl.requests()
             assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
             assert sent[0].timeout.total_ms > 0 && sent[0].timeout.total_ms <= 3000
+            // French questions commonly use a space before the question mark.
+            let question: Vec<str> = [verb.clone(), "bicycle ?"]
+            let fresh = SearchContext {}
+            http.ClientStubCtrl.clear_requests()
+            assert answer(lib, mut readers, question, 1234, mut fresh)? == raw
+            assert http.ClientStubCtrl.request_count() == 1
+            let body = Request { model: PROVIDER, input: ["task: search result | query: bicycle ?"] }
+            assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
+            assert (try find_all(lib, "?!", 1234, false, explore)).ok().is_none()
+            assert http.ClientStubCtrl.request_count() == 1
         }
     }
 }

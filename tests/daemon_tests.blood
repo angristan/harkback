@@ -168,6 +168,7 @@ test "serve validates a fixed embedding port and starts the watcher with vector 
         assert !std.json.decode<State>(read(vector.state)?)?.encoder.is_empty()
         assert std.json.decode<State>(read(notes.state)?)?.encoder.is_empty()
         for result in query_both(socket, "dover")? { assert result.hits.len() == 1 }
+        for result in query_both(socket, "dover\u{202f}?! ")? { assert result.hits.len() == 1 }
         for verb in ["find-hybrid", "explore-hybrid"] {
             reject_query(socket, [verb.clone()])?
             reject_query(socket, [verb.clone(), "dover", "9932"])?
