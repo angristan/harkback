@@ -94,11 +94,11 @@ priv fn reading(item: Collection, id: str, message: str, cursor: str) -> Reading
     move out
 }
 
-priv fn read_from(lib: Library, args: Vec<str>) -> Reading
+priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2) -> Reading
     needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let message = ""
     let cursor = ""
-    let i: u64 = 4
+    let i = start + 2
     while i < args.len() {
         if args[i + 1].is_empty() { fail .Invalid }
         if args[i] == "--message" && message.is_empty() { message = args[i + 1].clone() }
@@ -107,7 +107,7 @@ priv fn read_from(lib: Library, args: Vec<str>) -> Reading
         i += 2
     }
     for item in lib.sources {
-        if item.name == args[2] { return reading(item, args[3], message, cursor)? }
+        if item.name == args[start] { return reading(item, args[start + 1], message, cursor)? }
     }
     fail .Missing
 }

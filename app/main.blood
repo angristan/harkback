@@ -208,10 +208,16 @@ priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery)
     lookup(root, state, q)?
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client }
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client, std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { tallyho.Error, EncoderError } {
     let result = ""
-    if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
+    if args.len() == 4 && args[0] == "serve" {
+        let seconds = std.text.parse_u64(args[3]) catch { _ => fail tallyho.Error.Invalid }
+        serve(library(args[1])?, args[2], seconds)?
+        return
+    } else if args.len() >= 3 && args[0] == "query" {
+        result = query_socket(args)?
+    } else if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
        (args[0] == "sync" || args[0] == "rescan") {
         let port = if args.len() == 6 { port_number(args[5])? } else { 0 }
         result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan", port)?)
@@ -256,6 +262,8 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, 
         std.sys.Stdio.eprintln("       harkback recall ROOT QUERY [--semantic PORT]")
         std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed PORT]")
+        std.sys.Stdio.eprintln("       harkback serve LIBRARY SOCKET SECONDS")
+        std.sys.Stdio.eprintln("       harkback query SOCKET (find|explore-all|read|suggest) [ARGS...]")
         std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
         std.sys.Stdio.eprintln("       harkback suggest LIBRARY [--hybrid PORT] < QUERY")
         std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID] [--cursor NEXT]")

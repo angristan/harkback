@@ -1,0 +1,158 @@
+namespace harkback
+
+// A private Unix stream accepts exactly one JSON array of strings and
+// replies with one JSON object. Only the supervisor supplies paths.
+priv const REQUEST_LIMIT: u64 = 32_768
+priv const RESPONSE_LIMIT: u64 = 1_048_576
+priv const LOOKUP_ERROR: str = "{\"error\":\"lookup failed\"}"
+
+priv fn wait_socket(fd: std.os.Fd, events: i16, deadline: u64)
+    needs { std.os.Libc, std.sys.Clock } fails { tallyho.Error } {
+    let batch = std.os.poll_batch_fd(fd.borrow(), events)
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail .Io }
+        let ms = ((deadline - now + 999_999) / 1_000_000).to_i32()
+        let count = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms) catch {
+            e => {
+                if e.code == std.os.EINTR { continue }
+                fail tallyho.Error.Io
+            }
+        }
+        if count == 0 { fail .Io }
+        return
+    }
+}
+
+priv fn receive_line(fd: std.os.Fd, limit: u64, budget: u64) -> str
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
+    let deadline = std.sys.Clock.now() + budget
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < limit {
+        wait_socket(fd, std.os.POLLIN, deadline)?
+        let start = bytes.len()
+        let n = std.sys.Net.recv_upto(fd, mut bytes, std.num.min(limit - start, 8192u64)) catch {
+            e => {
+                if e.kind is .WouldBlock { continue }
+                fail tallyho.Error.Io
+            }
+        }
+        if n == 0 { fail .Io }
+        let end = std.bytes.find_byte(bytes.view_of(), start, bytes.len(), '\n')
+        if end < bytes.len() {
+            if end + 1 != bytes.len() { fail .Invalid }
+            return std.text.from_utf8_slice(bytes.view_of()[0..end]) catch { _ => fail tallyho.Error.Invalid }
+        }
+    }
+    fail .Limit
+}
+
+priv fn send_line(fd: std.os.Fd, text: str, limit: u64)
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
+    if text.len() >= limit { fail .Limit }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bytes.push_byte('\n')
+    let deadline = std.sys.Clock.now() + 250_000_000
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        wait_socket(fd, std.os.POLLOUT, deadline)?
+        let n = std.sys.Net.send_from(fd, bytes, offset) catch {
+            e => {
+                if e.kind is .WouldBlock { continue }
+                fail tallyho.Error.Io
+            }
+        }
+        if n == 0 { fail .Io }
+        offset += n
+    }
+}
+
+priv fn answer(lib: Library, args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
+    if (args.any { arg => arg.contains("\u{0000}") }) { fail tallyho.Error.Invalid }
+    if args.len() == 2 {
+        if args[0] == "suggest" { return std.json.encode(suggest(lib, args[1], 0)?) }
+        if args[0] == "find" || args[0] == "explore-all" {
+            return std.json.encode(find_all(lib, args[1], 0, false, args[0] == "explore-all")?)
+        }
+    }
+    if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
+        return std.json.encode(read_from(lib, args, 1)?)
+    }
+    fail tallyho.Error.Invalid
+}
+
+priv fn respond(lib: Library, fd: std.os.Fd)
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client }
+    fails { tallyho.Error } {
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail tallyho.Error.Io }
+    let line = receive_line(fd, REQUEST_LIMIT, 75_000_000)?
+    let args = std.json.decode<Vec<str>>(line) catch { _ => fail tallyho.Error.Invalid }
+    // A generation can change between loading the state and opening the
+    // index. Retry once without emitting a partial cross-library response.
+    let result = answer(lib, args) catch {
+        tallyho.Error.Invalid => LOOKUP_ERROR,
+        EncoderError {} => LOOKUP_ERROR,
+        e => {
+            if e is .Limit || e is .Unsupported { fail e }
+            std.sys.Clock.sleep(std.time.millis(5))
+            answer(lib, args) ?? LOOKUP_ERROR
+        }
+    }
+    send_line(fd, result, RESPONSE_LIMIT)?
+}
+
+priv struct WatchJob { lib: Library, seconds: u64 }
+
+priv fn index_thread(move job: WatchJob) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        watch_library(job.lib, job.seconds, 0) ?? ()
+        // Never leave a healthy-looking query endpoint with a dead indexer.
+        std.sys.Stdio.eprintln("harkback: indexer stopped")
+        std.os.exit(1)
+    }
+}
+
+priv fn serve(lib: Library, path: str, seconds: u64)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client, std.sys.Stdio, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { tallyho.Error } {
+    if seconds < 5 || seconds > 86400 { fail .Invalid }
+    let listener = std.sys.Unix.listen_with_mode(path, 32, 0o600u32) catch { _ => fail tallyho.Error.Io }
+    defer { std.sys.Net.close(move listener) ?? () }
+    defer { std.sys.Fs.remove(path) ?? () }
+    let job = WatchJob { lib: lib.clone(), seconds }
+    let worker = match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, index_thread) {
+        .Ok(thread) => thread,
+        .Err(_) => fail tallyho.Error.Io,
+    }
+    defer { std.sys.Thread.join(move worker) }
+    while true {
+        let client = std.sys.Unix.accept(listener) catch {
+            _ => {
+                std.sys.Stdio.eprintln("harkback: accept failed")
+                std.os.exit(1)
+                break
+            }
+        }
+        defer { std.sys.Net.close(move client) ?? () }
+        respond(lib, client) ?? ()
+    }
+}
+
+priv fn query_socket(args: Vec<str>) -> str
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { tallyho.Error } {
+    let request = args.slice(2, args.len())
+    if request[0] == "suggest" {
+        if request.len() != 1 { fail .Invalid }
+        let bytes = std.sys.Stdio.read_all_bytes(4096) catch { _ => fail tallyho.Error.Invalid }
+        request.push(std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid })
+    }
+    let client = std.sys.Unix.connect(args[1]) catch { _ => fail tallyho.Error.Io }
+    defer { std.sys.Net.close(move client) ?? () }
+    std.sys.Net.set_nonblocking(client, true) catch { _ => fail tallyho.Error.Io }
+    send_line(client, std.json.encode(request), REQUEST_LIMIT)?
+    let response = receive_line(client, RESPONSE_LIMIT, 30 * SECOND)?
+    if response == LOOKUP_ERROR { fail .Invalid }
+    move response
+}

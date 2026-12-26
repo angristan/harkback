@@ -120,6 +120,40 @@ The optional library `weights` apply to hybrid collections only.
 [CLI weights](#hybrid-search) override them for one query. Without
 either setting, hybrid weights are `1:1`.
 
+### Serve a library over a Unix socket
+
+For local keyword search and event-driven indexing in one process, run:
+
+```sh
+dir=$(mktemp -d)
+echo "$dir/query.sock"
+"$h" serve library.json "$dir/query.sock" 21600
+```
+
+In another terminal, set `socket` to the printed path. After the initial
+sync reports, try:
+
+```sh
+"$h" query "$socket" find 'ferry'
+"$h" query "$socket" explore-all 'ferry'
+printf '%s' 'ferry schedule' | "$h" query "$socket" suggest
+"$h" query "$socket" read notes 'Trips/Dover.md'
+```
+
+The [OpenCode plugin](plugin/README.md) connects directly. Each request is
+one newline-terminated JSON array, such as `["find","ferry"]`. The reply is
+one JSON object followed by a newline and EOF. Use the same arguments as
+`query` after the socket path; for `suggest`, include the input as a string.
+Clients cannot select a library path, run a sync or change the embedding
+port. The daemon searches the collection indexes and ranks the hits together.
+Indexing runs in a separate thread. Queries run one at a time.
+
+Anyone who can connect can read the entire configured library. Keep the
+socket in a private directory. Harkback creates it with mode 0600 and
+refuses to replace an existing path. Have the supervisor clean up the
+runtime directory on stop (systemd: `RuntimeDirectory=`); for manual runs,
+remove the socket and empty directory after the process exits.
+
 ### Background indexing
 
 ```sh

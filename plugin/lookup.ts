@@ -1,0 +1,102 @@
+import { Buffer } from "node:buffer"
+import { execFile } from "node:child_process"
+import { createConnection } from "node:net"
+import { isAbsolute } from "node:path"
+import { promisify } from "node:util"
+
+const exec = promisify(execFile)
+const maxRequest = 32768
+const maxBuffer = 1024 * 1024
+type Command = "find" | "explore-all" | "read" | "suggest"
+
+function absolute(path: unknown): path is string {
+  return typeof path === "string" && isAbsolute(path) && !path.includes("\0")
+}
+
+async function exchange(path: string, args: string[], timeout: number, signal?: AbortSignal) {
+  const deadline = performance.now() + timeout
+  if (args.some(arg => arg.length > maxRequest)) throw new Error()
+  const request = JSON.stringify(args) + "\n"
+  if (Buffer.byteLength(request) > maxRequest) throw new Error()
+
+  const client = createConnection({ path })
+  // A socket idle timeout would let a trickle of bytes stall every prompt.
+  const cancel = () => client.destroy(new Error())
+  const timer = setTimeout(cancel, deadline - performance.now())
+  signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    client.write(request)
+    const chunks: Buffer[] = []
+    let size = 0
+    for await (const chunk of client) {
+      size += chunk.length
+      if (size > maxBuffer) throw new Error()
+      chunks.push(chunk)
+    }
+    signal?.throwIfAborted()
+    if (performance.now() >= deadline) throw new Error()
+    const response = Buffer.concat(chunks, size)
+    if (!client.readableEnded || !size || response.indexOf(10) !== size - 1) throw new Error()
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(response)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", cancel)
+    client.destroy()
+  }
+}
+
+function configure({ socket, binary, library, port }: Record<string, unknown>) {
+  if (socket !== undefined) {
+    // Unix socket paths may be silently truncated by the runtime.
+    const maxPath = process.platform === "linux" ? 107 : 103
+    if (!absolute(socket) || Buffer.byteLength(socket) > maxPath || Buffer.from(socket).toString() !== socket) {
+      throw new Error("Invalid Harkback socket path.")
+    }
+    if (port !== undefined) throw new Error("Harkback socket mode does not support an embedding port.")
+    return { socket }
+  }
+  if (!absolute(binary) || !absolute(library)) {
+    throw new Error("Harkback requires absolute binary and library paths.")
+  }
+  if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)) {
+    throw new Error("Invalid Harkback embedding port.")
+  }
+  return { binary, library, port }
+}
+
+export function createLookup(options: Record<string, unknown>) {
+  const config = configure(options)
+  return async (command: Command, args: string[], signal?: AbortSignal) => {
+    try {
+      signal?.throwIfAborted()
+      const suggest = command === "suggest"
+      const timeout = suggest ? 100 : 30_000
+      let stdout: string
+      if (config.socket !== undefined) {
+        if (command !== "read" && args.length !== 1) throw new Error()
+        stdout = await exchange(config.socket, [command, ...args], timeout, signal)
+      } else {
+        const { binary, library, port } = config
+        const flags = suggest ? (port === undefined ? [] : ["--hybrid", String(port)]) : args
+        const pending = exec(binary, [command, library, ...flags], {
+          cwd: "/",
+          env: { LANG: "C.UTF-8" },
+          encoding: "utf8",
+          signal,
+          timeout,
+          killSignal: "SIGKILL",
+          maxBuffer,
+        })
+        // A missing executable or early exit can close this pipe before write.
+        if (suggest) pending.child.stdin?.on("error", () => {}).end(args[0])
+        stdout = (await pending).stdout
+      }
+      const result = JSON.parse(stdout)
+      if ("error" in result || !Array.isArray(command === "read" ? result.messages : result.hits)) throw new Error()
+      return result
+    } catch {
+      // Neither transport's diagnostics, arguments nor response belong in the session.
+      throw new Error("Harkback lookup failed.")
+    }
+  }
+}

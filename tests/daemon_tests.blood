@@ -1,0 +1,89 @@
+namespace integration
+
+priv fn reject_query(socket: str, args: Vec<str>)
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command("./harkback")
+    cmd.args = ["query", socket.clone()]
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, 15_000_000_000)
+    let out = std.sys.Process.run_status(cmd)?
+    let .Code(status) = out.status else { assert false; return }
+    assert status != 0
+}
+
+priv fn query_suggest(socket: str, input: [u8]) -> Results
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command("./harkback")
+    cmd.args = ["query", socket.clone(), "suggest"]
+    std.sys.timeout(mut cmd, 15_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    child.write_all(input) catch {
+        err => {
+            child.abort()
+            fail err
+        }
+    }
+    let out = child.close()?
+    assert out.status == .Code(0)
+    std.json.decode<Results>(out.stdout)?
+}
+
+test "serve routes queries across collections and keeps serving after errors and edits" {
+    provide { std.sys.Host } {
+        let east = vault("daemon-e")?
+        let west = vault("daemon-w")?
+        let path = "${east.source}/route.md"
+        write(path, "Ferry to Dover")?
+        write("${west.source}/route.md", "Ferry to Cork")?
+        let text = std.text.repeat("été", 3000)
+        write("${west.source}/page.md", text)?
+        let config = "${east.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(east, "east")?, link(west, "west")?] }))?
+        let socket = std.sys.Fs.resolve("${east.root}/s")?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", config.clone(), socket.clone(), "300"]
+        std.sys.timeout(mut cmd, 40_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        for label in ["east", "west"] {
+            assert next_report(mut child, mut pending)?.library == label
+        }
+
+        for command in ["find", "explore-all"] {
+            let raw = invoke(["query", socket.clone(), command.clone(), "ferry"], 0)?
+            let found = std.json.decode<Results>(raw)?.hits
+            assert found.len() == 2
+            let i: u64 = if found[0].library == "east" { 0 } else { 1 }
+            assert found[i].library == "east" && found[i].passage.text.contains("Dover")
+            assert found[1 - i].library == "west" && found[1 - i].passage.text.contains("Cork")
+        }
+
+        reject_query(socket, ["unknown", "ferry"])?
+        reject_query(socket, ["find"])?
+        reject_query(socket, ["read", "east", "route.md", "--message"])?
+        reject_query(socket, ["read", "east", "missing.md"])?
+        let raw = invoke(["query", socket.clone(), "read", "west", "route.md"], 0)?
+        assert std.json.decode<Reading>(raw)?.messages[1].text == "Ferry to Cork"
+
+        let args: Vec<str> = ["query", socket.clone(), "read", "west", "page.md", "--message", "body"]
+        let first = std.json.decode<Reading>(invoke(args, 0)?)?
+        let .Some(cursor) = first.next else { assert false; return }
+        args.push("--cursor")
+        args.push(cursor.clone())
+        let last = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert last.next.is_none() && last.messages[0].start == first.messages[0].end
+        assert "${first.messages[0].text}${last.messages[0].text}" == text
+
+        write(path, "Train to Calais")?
+        let changed = next_report(mut child, mut pending)?
+        assert changed.library == "east" && changed.report.extracted == 1
+        let old = invoke(["query", socket.clone(), "find", "dover"], 0)?
+        assert std.json.decode<Results>(old)?.hits.is_empty()
+        let suggested = query_suggest(socket, b"source:missing \"\n-Calais")?.hits
+        assert suggested.len() == 1 && suggested[0].library == "east" && suggested[0].source == "route.md"
+        let updated = invoke(["query", socket.clone(), "read", "east", "route.md", "--message", "body"], 0)?
+        let messages = std.json.decode<Reading>(updated)?.messages
+        assert messages.len() == 1 && messages[0].text == "Train to Calais"
+    }
+}
