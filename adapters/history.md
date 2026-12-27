@@ -39,6 +39,9 @@ along with the session's transcript revision and rewind count.
 window. Each source covers 256 sequence numbers so a long conversation can
 be decoded in bounded groups. For example, `1:example` covers events
 256–511 in session `example`. Citations use the original `transcript_events.seq`.
+Sequence numbers must be nonnegative integers. The reader looks up all
+256 possible keys in the requested group using the `(session_id, seq)`
+index, so an insertion into a gap invalidates earlier citations in the group.
 Exploration stops at group boundaries. Each selected row must have
 one payload: plain `event_json` or a Zstandard frame in `event_zstd`.
 Invalid payloads and disagreements between the stored and decoded roles

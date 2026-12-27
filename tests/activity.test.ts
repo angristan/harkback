@@ -382,3 +382,33 @@ test("after reads label the anchor, dated fragments and empty results", async ()
   expect(details.slice(1)).toEqual(["user · 1970-01-01 00:00:00.000 UTC", "Second.", "user", "Third."])
   expect((await inspect([])).slice(1)).toEqual(["No later user messages in this indexed source."])
 })
+
+test("live and saved rows show the same failure and literal retry labels", async () => {
+  const gui = desktop()
+  const log = activity()
+  log.prompt(prompt as any)
+  log.context(context() as any)
+  const input = { query: "/train" }
+  const error = { message: "Harkback: Queue timeout. The reader was busy. Retry later." }
+  const metadata = { literal: true, matches: 2 }
+  log.after({ ...call, status: "error", error, input } as any)
+  log.after({ ...call, id: "second", result: { metadata }, input } as any)
+  const entries = log.list(sessionID)
+  expect(entries[0].calls[0].failure).toBe("Queue timeout")
+  expect(JSON.stringify(entries)).not.toContain("reader was busy")
+  gui.set(entries)
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const labels = ["Search · /train · Queue timeout", "Search · /train · Literal · 2 matches"]
+  expect(gui.footer().children.slice(2).map((row: any) => row.props.label)).toEqual(labels)
+  const message = { ...saved, content: [
+    { ...part, state: { status: "error", error, input } },
+    { ...part, id: "second", state: { ...part.state, input, metadata } },
+    { ...part, id: "unknown", state: { status: "error", error: { message: "Harkback: Private diagnostic." }, input } },
+  ] }
+  gui.pages.push({ data: [message, { type: "user" }] })
+  gui.specs.menu.run(saved.id, { sessionId: "s", role: "assistant" })
+  await gui.flush()
+  expect(gui.specs.dialog.render().children.slice(1).map((row: any) => row.props.label)).toEqual([...labels, "Search · /train · Failed"])
+})

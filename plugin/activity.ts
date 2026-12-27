@@ -1,8 +1,10 @@
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolHooks } from "@opencode/plugin/promise/tool"
+import { failureLabel } from "./lookup"
 
 export type Reference = { library: string; source: string; message?: string; turn?: string; context?: string; after?: string }
 type Call = {
+  failure?: string; literal?: boolean
   id: string; messageID: string; tool: string; failed: boolean
   opened?: Reference; count?: number; current?: boolean; query?: string; updates?: boolean; truncated?: boolean
 }
@@ -54,6 +56,10 @@ export function activity() {
         item.omitted++
       }
       const call: Call = { id, messageID, tool, failed: event.status === "error" }
+      if (event.status === "error") {
+        const label = failureLabel(event.error?.message)
+        if (label) call.failure = label
+      }
       if (tool === "memory_read" && event.input) {
         const { library, source } = event.input as Reference
         if (source === event.sessionID) call.current = true
@@ -68,6 +74,7 @@ export function activity() {
           call.query = text.length <= 160 ? text : text.slice(0, 159).replace(/[\uD800-\uDBFF]$/, "") + "…"
         }
         if (event.status === "completed") {
+          if (event.result?.metadata?.literal === true) call.literal = true
           const count = event.result?.metadata?.matches
           if (Number.isSafeInteger(count) && count >= 0) call.count = count
           if (call.updates && event.result?.metadata?.truncated === true) call.truncated = true

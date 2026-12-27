@@ -93,7 +93,8 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
   const updates = { hits: [{ ...ref, created_ms: 1000, passage: { ordinal: 4, text, parts: [part] } }], truncated: true }
   const page = { ...ref, messages: [{ id: "u2", role: "user", text, created_ms: 1000 }], next: "two" }
   await daemon((peer, request) => {
-    const args = JSON.parse(request)
+    const wire = JSON.parse(request)
+    const args = wire[0] === "v2" ? wire.slice(1) : wire
     primary.push(args)
     const response = args[0] === "updates" ? updates : args[0] === "read" ? page : { hits: [] }
     peer.end(JSON.stringify(response) + "\n")
@@ -103,7 +104,7 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
     expect(basic.memory_explore.input.mode).toEqual(["lexical"])
     expect(basic.memory_search.description).not.toContain("Prefer hybrid")
     await daemon((peer, request) => {
-      hybrid.push(JSON.parse(request))
+      hybrid.push(JSON.parse(request).slice(1))
       peer.end('{"hits":[]}\n')
     }, async hybridSocket => {
       const { memory_search: search, memory_explore: explore, memory_read: read } = await manual({ socket, hybridSocket })
@@ -134,7 +135,7 @@ test("one Unix connection per query, including multiline suggestions and paged r
   const page = { library: "notes", source: "Paris/Plan.md", messages: [], next: "two" }
   await daemon((peer, request) => {
     requests.push(request)
-    const bytes = Buffer.from(JSON.stringify(request.startsWith('["read"') ? page : hits) + "\n")
+    const bytes = Buffer.from(JSON.stringify(request.startsWith('["v2","read"') ? page : hits) + "\n")
     const split = bytes.indexOf(0xc3) + 1
     if (split) peer.write(bytes.subarray(0, split))
     peer.end(bytes.subarray(split))
@@ -148,11 +149,11 @@ test("one Unix connection per query, including multiline suggestions and paged r
     const args = ["notes", "Paris/Plan.md", "--message", "body", "--cursor", "one"]
     expect(await lookup("read", args)).toEqual(page)
     expect(requests).toEqual([
-      '["find","été \\"bleu\\""]\n',
-      '["explore-all","ski boots"]\n',
+      '["v2","find","été \\"bleu\\""]\n',
+      '["v2","explore-all","ski boots"]\n',
       '["suggest","ski boots\\nchaussures de ski"]\n',
       '["suggest-hybrid","Quel dentifrice ?"]\n',
-      JSON.stringify(["read", ...args]) + "\n",
+      JSON.stringify(["v2", "read", ...args]) + "\n",
     ])
   })
 })
@@ -161,12 +162,13 @@ test("only explicit manual hybrid searches use the second socket", async () => {
   const primary: string[][] = []
   const hybrid: string[][] = []
   await daemon((peer, request) => {
-    const args = JSON.parse(request)
+    const wire = JSON.parse(request)
+    const args = wire[0] === "v2" ? wire.slice(1) : wire
     primary.push(args)
     peer.end(args[0] === "read" ? '{"messages":[]}\n' : '{"hits":[]}\n')
   }, async socket => {
     await daemon((peer, request) => {
-      hybrid.push(JSON.parse(request))
+      hybrid.push(JSON.parse(request).slice(1))
       peer.end('{"hits":[{"title":"hybrid"}]}\n')
     }, async hybridSocket => {
       const lookup = createLookup({ socket, hybridSocket })
@@ -208,7 +210,7 @@ test("hybrid failures are private and never retry on the primary socket", async 
       await chmod(dirname(hybridSocket), 0o700)
       expect(hybrid).toBe(1)
       const offline = createLookup({ socket, hybridSocket: hybridSocket + ".missing" })
-      await expect(offline("find-hybrid", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
+      await expect(offline("find-hybrid", query)).rejects.toThrow("Harkback: Unavailable.")
       expect(primary).toBe(0)
       expect(await offline("find", ["tram"])).toEqual({ hits: [] })
     })
@@ -218,12 +220,15 @@ test("hybrid failures are private and never retry on the primary socket", async 
 test("reject dropped, malformed, extra, and error responses without diagnostics", async () => {
   const replies = [
     "", "broken\n", '{"hits":[]}', '{"hits":[]}\n{}\n', '{"hits":[]}\n ',
-    '{"error":"lookup failed"}\n', '{"error":"private","hits":[]}\n', '{"messages":[]}\n',
+    '{"error":"lookup failed","code":"unexpected"}\n', '{"error":"private","hits":[]}\n', '{"messages":[]}\n',
     Buffer.from('{"hits":["\xff"]}\n', "latin1"),
   ]
   await daemon(peer => peer.end(replies.shift()!), async socket => {
     const lookup = createLookup({ socket })
-    for (const _ of [...replies]) await expect(lookup("find", ["private"])).rejects.toThrow(failure)
+    for (const reply of [...replies]) {
+      const message = reply.includes("\n") ? failure : "Harkback: Disconnected."
+      await expect(lookup("find", ["private"])).rejects.toThrow(message)
+    }
     expect(replies).toHaveLength(0)
   })
 })
@@ -251,11 +256,11 @@ test("wire limits count UTF-8 bytes and the final newline", async () => {
     peer.end(prefix.padEnd(max - 2 + sizes.length) + "\n")
   }, async socket => {
     const lookup = createLookup({ socket })
-    const query = "é".repeat((32768 - '["find",""]\n'.length) / 2)
-    await expect(lookup("find", [query + "a"])).rejects.toThrow(failure)
+    const query = "x" + "é".repeat((32768 - '["v2","find","x"]\n'.length) / 2)
+    await expect(lookup("find", [query + "a"])).rejects.toThrow("Limit exceeded")
     expect(await lookup("find", [query])).toEqual({ hits: [] })
-    await expect(lookup("find", ["too much output"])).rejects.toThrow(failure)
-    expect(sizes).toEqual([32768, '["find","too much output"]\n'.length])
+    await expect(lookup("find", ["too much output"])).rejects.toThrow("Limit exceeded")
+    expect(sizes).toEqual([32768, '["v2","find","too much output"]\n'.length])
   })
 })
 
@@ -268,7 +273,7 @@ test("abort stops a pending lookup and pre-aborted calls never connect", async (
   }, async socket => {
     const lookup = createLookup({ socket })
     for (let i = 0; i < 2; i++) {
-      await expect(lookup("read", ["notes", "X"], controller.signal)).rejects.toThrow(failure)
+      await expect(lookup("read", ["notes", "X"], controller.signal)).rejects.toThrow("Cancelled")
     }
     expect(calls).toBe(1)
   })
@@ -324,8 +329,79 @@ echo '{"hits":[]}'
     expect(JSON.parse(later.content).messages).toEqual([])
     await expect(lookup("find-hybrid", ["tram"])).rejects.toThrow(failure)
     const offline = createLookup({ binary, library: "/index", socket: join(dir, "missing") })
-    await expect(offline("find", ["tram"])).rejects.toThrow(failure)
+    await expect(offline("find", ["tram"])).rejects.toThrow("Unavailable")
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("manual searches identify the active chat without blocking older citations", async () => {
+  const calls: string[][] = []
+  const hits = [{ source: "active", library: "chat" }, { source: "older", library: "chat" }]
+  await daemon((peer, request) => {
+    const wire = JSON.parse(request)
+    const args = wire[0] === "v2" ? wire.slice(1) : wire
+    calls.push(args)
+    const result = args[0] === "read" ? { messages: [{ id: "m", text: "earlier" }] }
+      : args[0] === "updates" ? { hits, truncated: false } : { hits, literal: true }
+    peer.end(JSON.stringify(result) + "\n")
+  }, async socket => {
+    const tools = await manual({ socket })
+    const ctx = { sessionID: "active", signal: new AbortController().signal }
+    for (const [tool, mode] of [["memory_search", "lexical"], ["memory_explore", "lexical"], ["memory_search", "updates"]]) {
+      const result = await tools[tool].execute({ query: "/train", mode }, ctx)
+      const parsed = JSON.parse(result.content)
+      expect(parsed.hits).toEqual([{ ...hits[0], current_conversation: true }, hits[1]])
+      expect(parsed.guidance).toContain("visible in this chat")
+      if (mode === "lexical") expect(result.metadata).toEqual({ matches: 2, literal: true })
+      else expect(result.metadata).toEqual({ matches: 2, truncated: false })
+    }
+    const page = await tools.memory_read.execute({ ...hits[0], message: "m" }, ctx)
+    expect(JSON.parse(page.content).messages[0].text).toBe("earlier")
+    expect(calls).toEqual([["find", "/train"], ["explore-all", "/train"], ["updates", "/train"],
+      ["read", "chat", "active", "--message", "m"]])
+  })
+})
+
+test("active chat reads preserve the actual failure and discard all server details", async () => {
+  const errors = {
+    timeout: "Timed out", queue_timeout: "Queue timeout", busy: "Queue full",
+    invalid_query: "Invalid query", invalid_request: "Invalid request", stale: "Stale reference",
+    missing: "Missing reference", sync: "Index changed", encoder: "Encoder unavailable",
+    unavailable: "Unavailable", limit: "Limit exceeded",
+  }
+  const codes = [...Object.keys(errors), "private", "constructor"]
+  await daemon(peer => peer.end(JSON.stringify({ error: "lookup failed", code: codes.shift(), detail: "private" }) + "\n"), async socket => {
+    const tools = await manual({ socket })
+    const ctx = { sessionID: "active", signal: new AbortController().signal }
+    for (const [code, label] of Object.entries(errors)) {
+      const task = code === "invalid_query" ? tools.memory_search.execute({ query: "private" }, ctx)
+        : tools.memory_read.execute({ source: "active", library: "chat", context: "private" }, ctx)
+      await expect(task).rejects.toThrow("Harkback: " + label + ".")
+      await expect(task).rejects.not.toThrow("private")
+    }
+    for (let i = 0; i < 2; i++) {
+      await expect(tools.memory_search.execute({ query: "private" }, ctx)).rejects.toThrow(failure)
+    }
+  })
+})
+
+test("only legacy rejections resend the identical manual command on the same socket", async () => {
+  const calls: string[][] = []
+  let primary = 0
+  await daemon(peer => {
+    primary++
+    peer.end('{"hits":[]}\n')
+  }, async socket => {
+    await daemon((peer, request) => {
+      const args = JSON.parse(request)
+      calls.push(args)
+      peer.end(args[0] === "v2" ? '{"error":"lookup failed"}\n' : '{"hits":[]}\n')
+    }, async hybridSocket => {
+      const lookup = createLookup({ socket, hybridSocket })
+      expect(await lookup("find-hybrid", ["route"])).toEqual({ hits: [] })
+      expect(calls).toEqual([["v2", "find-hybrid", "route"], ["find-hybrid", "route"]])
+      expect(primary).toBe(0)
+    })
+  })
 })

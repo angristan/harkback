@@ -515,6 +515,16 @@ test "apostrophes and hyphenated words work in both keyword search interfaces" {
             let found = std.json.decode<Results>(raw)?
             assert found.hits.len() == 1 && found.hits[0].source == "route.md"
         }
+        for verb in ["find", "explore-all"] {
+            let raw = invoke([verb.clone(), config.clone(), "/marché"], 0)?
+            assert raw.contains("\"literal\":true")
+            let found = std.json.decode<Results>(raw)?
+            assert found.hits.len() == 1 && found.hits[0].source == "route.md"
+            let phrase = invoke([verb.clone(), config.clone(), "\"ils doivent\""], 0)?
+            assert !phrase.contains("\"literal\"")
+            assert std.json.decode<Results>(phrase)?.hits.len() == 1
+            reject([verb.clone(), config.clone(), "?!"])?
+        }
         reject(["find", config.clone(), "\"unterminated"])?
         reject(["find", config.clone(), "route", "--weights", "2:1"])?
         reject(["find", config.clone(), "route", "--semantic", "9932", "--weights", "2:1"])?

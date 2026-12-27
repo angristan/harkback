@@ -104,7 +104,11 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
     }
     let prefix = false
     let times = Map.new<str, u64>()
-    let source = original_source(item, state, prior, mode, message, mut prefix, mut times)?
+    // Invalid adapter output or SQL is a source failure, not a bad selector.
+    let source = original_source(item, state, prior, mode, message, mut prefix, mut times) catch {
+        tallyho.Error.Invalid => fail tallyho.Error.Corrupt,
+        e => fail e,
+    }
     if source.messages.is_empty() { fail .Missing }
     let chunks = tallyho.split_passages(source.messages,
         tallyho.PassageOptions { max_bytes: 8192, max_messages: 1 })?

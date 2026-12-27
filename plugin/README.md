@@ -12,7 +12,10 @@ point `package` at this directory. Use absolute paths on the OpenCode server.
 Enable the Harkback GUI plugin in OpenCode Desktop if it asks for trust.
 Click **Memory** below a reply to see which references the plugin suggested,
 how long automatic recall took and which searches or reads the agent ran.
-Search rows show the query and match count. **Updates** marks a search
+Search rows show the original query and match count. **Literal** means
+the keyword parser rejected the syntax and the reader retried with literal
+terms. Failed calls show the reason when available, including stale references,
+invalid queries, queue timeouts and unavailable services. **Updates** marks a search
 for matching user messages. Click a suggested source to
 reveal its full path and message ID, when available.
 **Source read** means a completed `memory_read` in the same turn opened
@@ -37,6 +40,9 @@ reconstructed from the transcript.
 For lexical search, set `socket` to the running Harkback daemon's Unix socket
 in a private directory. The daemon selects the library. Each lookup opens
 one connection, sends a single JSON request and closes after the reply.
+Manual calls request detailed errors with the `v2` prefix. If an older
+daemon rejects that verb, the plugin repeats the request once without
+the prefix on the same socket. Automatic recall always uses one request.
 The plugin ignores `binary` and `library` in this mode and never starts a
 subprocess, even if the daemon is unavailable. Omit `port`: setting it
 alongside `socket` prevents the plugin from loading.
@@ -116,7 +122,10 @@ readers may reject `updates`, `--after` or `--context`.
    writes the query explicitly. The plugin sends it as written.
 2. Compare several plausible hits. To see neighboring passages, repeat a
    regular search with `memory_explore` using the same query and mode.
-3. Verify what the user decided. Pass the hit's `library`, `source` and
+3. For hits marked `current_conversation: true`, check the original messages
+   and later corrections visible in this chat. Read older messages only when
+   they are missing from context. The index can lag behind a live chat.
+   For other chats, verify what the user decided. Pass the hit's `library`, `source` and
    a user or assistant part's `message_id` as `context` to `memory_read`.
    The reader includes that message, consecutive assistant replies and at
    most one more exchange. `followup` identifies the next user message,

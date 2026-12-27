@@ -4,7 +4,6 @@ namespace harkback
 // replies with one JSON object. Only the supervisor supplies paths.
 priv const REQUEST_LIMIT: u64 = 32_768
 priv const RESPONSE_LIMIT: u64 = 1_048_576
-priv const LOOKUP_ERROR: str = "{\"error\":\"lookup failed\"}"
 
 priv fn wait_socket(fd: std.os.Fd, events: i16, deadline: u64)
     needs { std.os.Libc, std.sys.Clock } fails { tallyho.Error } {
@@ -83,7 +82,7 @@ priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, port: u64
     if args.len() == 2 {
         if args[0] == "updates" { return std.json.encode(updates(lib, args[1], mut readers, true, context.deadline)?) }
         let hybrid = hybrid_request(args)
-        if hybrid && port == 0 { fail tallyho.Error.Invalid }
+        if hybrid && port == 0 { fail tallyho.Error.Unsupported }
         let suggesting = suggestion(args[0])
         let explore = args[0] == "explore-all" || args[0] == "explore-hybrid"
         if hybrid || suggesting || explore || args[0] == "find" {
@@ -102,18 +101,51 @@ priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, port: u64
 priv linear struct RequestJob {
     client: std.os.Fd
     args: Vec<str>
+    detailed: bool
     deadline: u64
 }
 
 priv fn discard_job(move job: RequestJob) needs { std.sys.Net } {
-    let RequestJob { client, args: _, deadline: _ } = move job
+    let RequestJob { client, .. } = move job
     std.sys.Net.close(move client) ?? ()
 }
 
-// A closed peer can leave a complete request in the listen backlog.
-// With no requested events poll reports only hangup or descriptor errors.
-priv fn pending(job: RequestJob) -> bool needs { std.os.Libc } {
-    if std.perf.now_ns() >= job.deadline { return false }
+// Older query clients compare the complete error line. Only v2 requests
+// opt into codes. Never echo the input or adapter diagnostics.
+priv fn lookup_error(code: str, detailed: bool) -> str {
+    if !detailed { return "{\"error\":\"lookup failed\"}" }
+    "{\"error\":\"lookup failed\",\"code\":\"$code\"}"
+}
+
+priv fn failure_code(error: tallyho.Error, args: Vec<str>) -> str {
+    let verb = args.get_cloned(0) ?? ""
+    match error {
+        .Uncertain => if verb == "read" { "stale" } else { "sync" },
+        .Missing => if verb == "read" { "missing" } else { "unavailable" },
+        .Limit => "limit",
+        .Invalid => if verb == "find" || verb == "explore-all" || verb == "updates" || hybrid_request(args) {
+            "invalid_query"
+        } else { "invalid_request" },
+        .Io | .Corrupt | .Unsupported => "unavailable",
+    }
+}
+
+// One best-effort nonblocking write. A full queue or elapsed deadline
+// must never make the accept loop wait on a client.
+priv fn reject_job(job: RequestJob, code: str) needs { std.sys.Net } {
+    if job.args.len() == 2 && suggestion(job.args[0]) { return }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(lookup_error(code, job.detailed))
+    bytes.push_byte('\n')
+    let _ = std.sys.Net.send_from(job.client, bytes, 0) ?? 0
+}
+
+priv fn pending(job: RequestJob, queued: bool = false) -> bool needs { std.os.Libc, std.sys.Net } {
+    if std.perf.now_ns() >= job.deadline {
+        reject_job(job, if queued { "queue_timeout" } else { "timeout" })
+        return false
+    }
+    // A closed peer can leave a complete request in the listen backlog.
     let batch = std.os.poll_batch_fd(job.client.borrow(), 0)
     (std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 0) ?? -1) == 0
 }
@@ -121,23 +153,32 @@ priv fn pending(job: RequestJob) -> bool needs { std.os.Libc } {
 priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob, port: u64)
     needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process, http.Client } {
     defer discard_job(move job)
-    if !pending(job) { return }
+    if !pending(job, true) { return }
     // A generation can change between loading the state and opening the
     // index. Retry once without emitting a partial cross-library response.
     let context = SearchContext { deadline: job.deadline }
     let result = answer(lib, mut readers, job.args, port, mut context) catch {
-        tallyho.Error.Invalid => LOOKUP_ERROR,
-        EncoderError {} => LOOKUP_ERROR,
+        EncoderError {} => lookup_error("encoder", job.detailed),
         e => {
-            if e is .Limit || e is .Unsupported || !pending(job) { return }
-            std.sys.Clock.sleep(std.time.millis(5))
-            if !pending(job) { return }
-            answer(lib, mut readers, job.args, port, mut context) ?? LOOKUP_ERROR
+            if e is .Invalid || e is .Limit || e is .Unsupported {
+                lookup_error(failure_code(e, job.args), job.detailed)
+            } else {
+                if !pending(job) { return }
+                std.sys.Clock.sleep(std.time.millis(5))
+                if !pending(job) { return }
+                answer(lib, mut readers, job.args, port, mut context) catch {
+                    EncoderError {} => lookup_error("encoder", job.detailed),
+                    retry => lookup_error(failure_code(retry, job.args), job.detailed),
+                }
+            }
         }
     }
-    if !pending(job) { return }
     let now = std.perf.now_ns()
-    if now >= job.deadline { return }
+    if !pending(job) { return }
+    if result.len() >= RESPONSE_LIMIT {
+        reject_job(job, "limit")
+        return
+    }
     send_line(job.client, result, RESPONSE_LIMIT, std.num.min(job.deadline - now, 250_000_000u64)) ?? ()
 }
 
@@ -252,10 +293,12 @@ priv fn serve(lib: Library, path: str, seconds: u64, port: u64)
                 continue
             }
         }
+        let detailed = !args.is_empty() && args[0] == "v2"
+        if detailed { args = args.slice(1, args.len()) }
         let hybrid = port != 0 && hybrid_request(args)
         let automatic = args.len() == 2 && suggestion(args[0])
         let deadline = std.perf.now_ns() + (if automatic { 100_000_000u64 } else { 3 * SECOND })
-        let request = RequestJob { client: move client, args: move args, deadline }
+        let request = RequestJob { client: move client, args: move args, detailed, deadline }
         if automatic && !hybrid {
             respond(lib, mut readers, move request, 0)
         } else {
@@ -263,7 +306,10 @@ priv fn serve(lib: Library, path: str, seconds: u64, port: u64)
             match workers[slot].sender.try_send(move request) {
                 .Ok(_) => (),
                 .Err(err) => match move err {
-                    .Full { item } | .Closed { item } => discard_job(move item),
+                    .Full { item } | .Closed { item } => {
+                        reject_job(item, "busy")
+                        discard_job(move item)
+                    },
                 }
             }
         }
@@ -282,6 +328,6 @@ priv fn query_socket(args: Vec<str>) -> str
     defer { std.sys.Net.close(move client) ?? () }
     send_line(client, std.json.encode(request), REQUEST_LIMIT)?
     let response = receive_line(client, RESPONSE_LIMIT, 30 * SECOND)?
-    if response == LOOKUP_ERROR { fail .Invalid }
+    if response.starts_with("{\"error\":") { fail .Invalid }
     move response
 }

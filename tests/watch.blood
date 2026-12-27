@@ -70,3 +70,18 @@ test "a repeated WAL close stays quiet and a queued new revision wakes the reade
         assert chat.previous.is_none()
     }
 }
+
+test "expired manual jobs report the phase over a nonblocking socket" {
+    provide { std.os.Libc, std.sys.Host } {
+        for queued in [true, false] {
+            let (peer, client) = std.sys.Unix.pair()?
+            defer std.sys.Net.close_quiet(move peer)
+            let job = RequestJob { client: move client, args: ["read", "chat", "private"], detailed: true, deadline: 0 }
+            defer discard_job(move job)
+            std.sys.Net.set_nonblocking(job.client, true)?
+            assert !pending(job, queued)
+            let code = if queued { "queue_timeout" } else { "timeout" }
+            assert receive_line(peer, 256, SECOND)? == lookup_error(code, true)
+        }
+    }
+}

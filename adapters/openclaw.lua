@@ -47,18 +47,23 @@ function read(rows)
     return {complete = true, items = messages}
 end
 
--- Restrict verification to the requested range without changing the
--- revision tokens or their order. Bind the session as a join key so
--- bsqlite can use the (session_id, seq) index.
+-- bsqlite can probe both columns of (session_id, seq) on equality.
+-- A predicate on seq / 256 alone loads the entire session on every read.
+-- Generate the 256 possible keys, including gaps, from the range ID.
+local offsets = {}
+for i = 0, 255 do offsets[i + 1] = "(" .. i .. ")" end
 local target = [[
-    (SELECT substr(?1, instr(?1, ':') + 1) AS sid) v
-    JOIN transcript_events t ON t.session_id = v.sid
+    (SELECT substr(?1, instr(?1, ':') + 1) AS sid,
+            CAST(?1 AS INTEGER) * 256 + column1 AS position
+     FROM (VALUES ]] .. table.concat(offsets, ",") .. [[)) v
+    JOIN transcript_events t ON t.session_id = v.sid AND t.seq = v.position
 ]]
 local range = " AND (CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id) = ?1"
 local function inventory(events, filter)
     return [[
         SELECT id, group_concat(token, ';') AS revision FROM (
-            SELECT CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id AS id,
+            SELECT CASE WHEN typeof(t.seq) = 'integer' AND t.seq >= 0
+                        THEN CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id END AS id,
                    json_array(t.seq, t.message_role, t.created_at,
                               length(CAST(t.event_json AS BLOB)), length(t.event_zstd)) AS token
             FROM ]] .. events .. [[ JOIN session_windows w ON w.session_id = t.session_id

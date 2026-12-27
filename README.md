@@ -88,6 +88,10 @@ h="$out/bin/harkback"
   matches](#hybrid-search). Both modes encode the query once.
 * `explore-all` adds neighboring passages and an optional second match.
   Look for corrections and alternative explanations before citing a result.
+  In lexical mode, if the parser rejects an unquoted query such as
+  `/train`, both commands try its literal keywords once and mark the
+  response `literal: true`. The limit is 4,096 bytes and 256 distinct
+  terms. A valid query that finds nothing stays empty.
 * `updates` searches for the user's own words across conversations.
   Use a few terms the user might repeat, such as `Dover ferry`. Each term
   must appear in the same indexed user fragment. A reply cannot supply a
@@ -207,6 +211,16 @@ Clients cannot select a library path, run a sync or change the embedding
 port. The daemon searches the collection indexes and ranks the hits together.
 Indexing and manual queries run on separate threads so a slow source read
 can overlap an automatic suggestion. The manual queue holds eight requests.
+
+Prefix a request with `"v2"`, for example `["v2","read","notes","Trip.md"]`,
+to receive error codes such as `{"error":"lookup failed","code":"stale"}`.
+Unprefixed requests keep the original `{"error":"lookup failed"}` response.
+A manual request has three seconds including queue time.
+`busy` means the queue was full, `queue_timeout` means the request expired
+before it started, and `timeout` means the deadline passed during processing.
+An operation in progress can finish late. The daemon discards late results
+and tries to send the error without blocking. A dropped connection alone
+doesn't identify the cause.
 
 Automatic suggestions and manual searches each keep their own index readers.
 Each thread opens a collection on first use and checks for changes before

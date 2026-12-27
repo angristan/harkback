@@ -161,6 +161,9 @@ test "serve routes queries across collections and keeps serving after errors and
 
         for command in ["find", "explore-all"] {
             let raw = invoke(["query", socket.clone(), command.clone(), "ferry"], 0)?
+            let literal = invoke(["query", socket.clone(), command.clone(), "/ferry"], 0)?
+            assert literal.contains("\"literal\":true") && std.json.decode<Results>(literal)?.hits.len() == 2
+            reject_query(socket, [command.clone(), "?!"])?
             let found = std.json.decode<Results>(raw)?.hits
             assert found.len() == 2
             let i: u64 = if found[0].library == "east" { 0 } else { 1 }

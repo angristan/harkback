@@ -13,6 +13,36 @@ const maxBuffer = 1024 * 1024
 export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "updates" | "read"
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
+const failures = {
+  stale: "Stale reference. The source or cursor changed. Search again after sync.",
+  missing: "Missing reference. Check the source, message and filter or search again.",
+  sync: "Index changed. Retry after sync.",
+  invalid_query: "Invalid query. Use fewer keywords or check the search syntax.",
+  invalid_request: "Invalid request. Check the arguments and cursor.",
+  unavailable: "Unavailable. Check the local reader and index.",
+  encoder: "Encoder unavailable. Retry hybrid later or request lexical search.",
+  timeout: "Timed out. Try a narrower query or an exact message.",
+  queue_timeout: "Queue timeout. The reader was busy. Retry later.",
+  busy: "Queue full. Retry later.",
+  limit: "Limit exceeded. Shorten the request or narrow the lookup.",
+  disconnected: "Disconnected. The reader closed without a complete reply.",
+  cancelled: "Cancelled. The lookup was interrupted.",
+} as const
+
+class LookupError extends Error {
+  constructor(readonly code: keyof typeof failures) {
+    super("Harkback: " + failures[code])
+  }
+}
+
+// Only retain known categories in activity summaries, never a transport error.
+export function failureLabel(message?: string) {
+  for (const reason of Object.values(failures)) {
+    const label = reason.split(".")[0]
+    if (message?.startsWith(`Harkback: ${label}.`)) return label
+  }
+}
+
 export function readArgs({ library, source, message, turn, context, after, cursor }: Reference & { cursor?: string }) {
   if ([message, turn, context, after].filter(value => value !== undefined).length > 1) {
     throw new Error("Use only one of message, turn, context or after.")
@@ -37,14 +67,14 @@ function absolute(path: unknown): path is string {
 
 async function exchange(path: string, args: string[], timeout: number, signal?: AbortSignal) {
   const deadline = performance.now() + timeout
-  if (args.some(arg => arg.length > maxRequest)) throw new Error()
+  if (args.some(arg => arg.length > maxRequest)) throw new LookupError("limit")
   const request = JSON.stringify(args) + "\n"
-  if (Buffer.byteLength(request) > maxRequest) throw new Error()
+  if (Buffer.byteLength(request) > maxRequest) throw new LookupError("limit")
 
   const client = createConnection({ path })
   // A socket idle timeout would let a trickle of bytes stall every prompt.
   const cancel = () => client.destroy(new Error())
-  const timer = setTimeout(cancel, deadline - performance.now())
+  const timer = setTimeout(() => client.destroy(new LookupError("timeout")), deadline - performance.now())
   signal?.addEventListener("abort", cancel, { once: true })
   try {
     client.write(request)
@@ -52,19 +82,40 @@ async function exchange(path: string, args: string[], timeout: number, signal?: 
     let size = 0
     for await (const chunk of client) {
       size += chunk.length
-      if (size > maxBuffer) throw new Error()
+      if (size > maxBuffer) throw new LookupError("limit")
       chunks.push(chunk)
     }
     signal?.throwIfAborted()
-    if (performance.now() >= deadline) throw new Error()
+    if (performance.now() >= deadline) throw new LookupError("timeout")
     const response = Buffer.concat(chunks, size)
-    if (!client.readableEnded || !size || response.indexOf(10) !== size - 1) throw new Error()
+    if (!client.readableEnded || !size || !response.includes(10)) throw new LookupError("disconnected")
+    if (response.indexOf(10) !== size - 1) throw new Error()
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(response)
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener("abort", cancel)
     client.destroy()
   }
+}
+
+// A legacy daemon rejects the unknown v2 verb before executing anything.
+// Retry only that exact reply, on the same socket, within the original timeout.
+async function manualExchange(path: string, args: string[], timeout: number, signal?: AbortSignal) {
+  const deadline = performance.now() + timeout
+  for (const detailed of [true, false]) {
+    if (args[0] === "find-hybrid" || args[0] === "explore-hybrid") {
+      const [dir, socket] = await Promise.all([lstat(dirname(path)), lstat(path)])
+      const uid = process.getuid?.()
+      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) throw new Error()
+      if (!socket.isSocket() || socket.uid !== uid) throw new Error()
+    }
+    signal?.throwIfAborted()
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) throw new LookupError("timeout")
+    const reply = await exchange(path, detailed ? ["v2", ...args] : args, remaining, signal)
+    if (!detailed || reply !== '{"error":"lookup failed"}\n') return reply
+  }
+  throw new Error()
 }
 
 function socketPath(path: unknown) {
@@ -97,26 +148,20 @@ function configure({ socket, hybridSocket, binary, library, port }: Record<strin
 export function createLookup(options: Record<string, unknown>) {
   const config = configure(options)
   return async (command: Command, args: string[], signal?: AbortSignal) => {
+    const suggest = command === "suggest" || command === "suggest-hybrid"
     let rejectedRead = false
     try {
       signal?.throwIfAborted()
-      const suggest = command === "suggest" || command === "suggest-hybrid"
       const manualHybrid = command === "find-hybrid" || command === "explore-hybrid"
       const timeout = suggest ? 100 : 30_000
       let stdout: string
       if (manualHybrid) {
         const path = config.hybridSocket
         if (path === undefined || args.length !== 1) throw new Error()
-        // Check at use time so an offline hybrid daemon never blocks lexical lookups.
-        const [dir, socket] = await Promise.all([lstat(dirname(path)), lstat(path)])
-        const uid = process.getuid?.()
-        if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) throw new Error()
-        if (!socket.isSocket() || socket.uid !== uid) throw new Error()
-        signal?.throwIfAborted()
-        stdout = await exchange(path, [command, ...args], timeout, signal)
+        stdout = await manualExchange(path, [command, ...args], timeout, signal)
       } else if (config.socket !== undefined) {
         if (command !== "read" && args.length !== 1) throw new Error()
-        stdout = await exchange(config.socket, [command, ...args], timeout, signal)
+        stdout = await (suggest ? exchange : manualExchange)(config.socket, [command, ...args], timeout, signal)
       } else {
         if (command === "suggest-hybrid") throw new Error()
         const { binary, library, port } = config
@@ -135,12 +180,20 @@ export function createLookup(options: Record<string, unknown>) {
         stdout = (await pending).stdout
       }
       const result = JSON.parse(stdout)
+      if (result?.error === "lookup failed" && typeof result.code === "string" && Object.hasOwn(failures, result.code)) {
+        throw new LookupError(result.code as keyof typeof failures)
+      }
       rejectedRead = command === "read" && result.error === "lookup failed"
       if ("error" in result || !Array.isArray(command === "read" ? result.messages : result.hits)) throw new Error()
       if (command === "updates" && typeof result.truncated !== "boolean") throw new Error()
       return result
-    } catch {
+    } catch (error) {
       // Neither transport's diagnostics, arguments nor response belong in the session.
+      if (signal?.aborted) throw new LookupError("cancelled")
+      if (!suggest && error instanceof LookupError) throw error
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code && ["ENOENT", "ECONNREFUSED", "EACCES", "ENOTDIR"].includes(code)) throw new LookupError("unavailable")
+      if (code === "ECONNRESET" || code === "EPIPE") throw new LookupError("disconnected")
       if (rejectedRead) {
         throw new Error("Harkback could not verify this reference. The source may have changed since indexing. Skip this reference and use the current conversation or search for another source.")
       }

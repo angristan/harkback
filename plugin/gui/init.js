@@ -3,6 +3,10 @@ const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 
 const names = ["memory_search", "memory_explore", "memory_read"]
+// Saved calls can predate the server plugin. Keep the same label list as lookup.ts.
+const failures = ["Stale reference", "Missing reference", "Index changed", "Invalid query",
+  "Invalid request", "Unavailable", "Encoder unavailable", "Timed out", "Queue timeout",
+  "Queue full", "Limit exceeded", "Disconnected", "Cancelled"]
 const muted = Object.freeze({ size: 12, color: "text-muted" })
 const line = Object.freeze({ size: 12, truncate: true, minW: 0, shrink: true })
 const action = Object.freeze({
@@ -81,7 +85,8 @@ function callRow(key, call, onPress, selected = false) {
   const ref = call.opened
   const detail = call.current ? "This conversation" : ref ? sourceName(ref) : call.query || ""
   const matches = call.count == null ? "" : call.count === 1 ? "1 match" : `${call.count} matches`
-  const status = call.failed ? "Failed" : ref ? libraryName(ref.library) : call.truncated ? "Incomplete" : matches
+  const status = call.failed ? call.failure || "Failed" : ref ? libraryName(ref.library)
+    : call.truncated ? "Incomplete" : call.literal ? "Literal · " + matches : matches
   const label = [title, ref ? ref.source : detail, status].filter(Boolean).join(" · ")
   const cells = [
     ui.icon(read ? "file-document" : "magnifying-glass", { size: 14, color: "icon-weak" }),
@@ -123,9 +128,10 @@ function details(part, raw, toggle) {
     rows.push(body(state.error && state.error.message || text || "Lookup failed."))
   } else if (output && Array.isArray(output.hits) &&
       output.hits.every(hit => hit && hit.passage && typeof hit.passage.text === "string")) {
+    if (output.literal) rows.push(title("Query syntax rejected. Searched literal terms."))
     if (!output.hits.length && !output.truncated) rows.push(title("No matches"))
     for (const hit of output.hits) {
-      rows.push(title(dated(`${hit.library} / ${hit.source}`, hit.created_ms)))
+      rows.push(title(dated(hit.current_conversation ? "This conversation" : `${hit.library} / ${hit.source}`, hit.created_ms)))
       const seen = new Set()
       function passage(p, label) {
         if (!p || typeof p.text !== "string" || seen.has(p.ordinal)) return
@@ -292,6 +298,11 @@ module.exports = plugin.defineWindow(ctx => {
               const input = p.state.input
               const failed = p.state.status === "error"
               const call = { messageID: msg.id, tool: p.name, id: p.id, failed }
+              if (failed && p.state.error && typeof p.state.error.message === "string") {
+                const reason = /^Harkback: ([A-Za-z ]{1,32})\./.exec(p.state.error.message)
+                if (reason && failures.includes(reason[1])) call.failure = reason[1]
+              }
+              if (p.state.metadata && p.state.metadata.literal === true) call.literal = true
               if (p.name === "memory_read" && input && typeof input.source === "string" && typeof input.library === "string") {
                 if (!failed) call.opened = { source: input.source, library: input.library }
                 call.current = input.source === session.id

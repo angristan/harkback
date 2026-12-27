@@ -66,7 +66,10 @@ priv struct Match {
 }
 
 @derive(std.Json)
-priv struct Results { hits: Vec<Match> = [] }
+priv struct Results {
+    hits: Vec<Match> = []
+    @std.Json(omit_empty: true) literal: Option<bool> = .None
+}
 
 // In a mixed library BM25 and fusion scores have different scales.
 // Interleave each list by local rank. Break ties with the number of
@@ -162,17 +165,41 @@ priv fn parse_library_query(query: str) -> tallyho.Query fails { tallyho.Error }
     tallyho.parse_with_options(text[0..end], tallyho.ParseOptions { punctuation: true })?
 }
 
+// A pasted path can start a regex or leave an operator without an
+// operand. Retry only rejected keywords, never a valid zero-hit query,
+// a malformed quoted phrase, or an index/transport failure.
+priv fn literal_keywords(text: str) -> tallyho.Query fails { tallyho.Error } {
+    if text.contains("\"") { fail .Invalid }
+    let query = tallyho.Query {}
+    let words = Set.new<str>()
+    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
+        if !words.insert_str_view(token.text) { continue }
+        if words.len() > 256 { fail .Limit }
+        query.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: token.text.clone() })
+    }
+    if words.is_empty() { fail .Invalid }
+    move query
+}
+
 priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, query: str,
                        port: u64, semantic: bool, explore: bool, weights: Weights,
                        suggesting: bool, mut context: SearchContext) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let mixed = port != 0 && (lib.sources.any { s => s.lexical_only })
-    if mixed && (semantic || !(lib.sources.any { s => !s.lexical_only })) { fail tallyho.Error.Invalid }
+    if mixed && (semantic || !(lib.sources.any { s => !s.lexical_only })) { fail tallyho.Error.Unsupported }
     let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore,
                                          lexical_weight: weights.lexical, vector_weight: weights.vector }
+    let literal: Option<bool> = .None
     if !semantic && !suggesting {
-        request.lexical = parse_library_query(query)?
+        request.lexical = parse_library_query(query) catch {
+            tallyho.Error.Invalid => {
+                if port != 0 { fail tallyho.Error.Invalid }
+                literal = .Some(true)
+                literal_keywords(query)?
+            },
+            e => fail e,
+        }
     }
     // A collection's first result can be a weak match across the library.
     // Keep local fusion for single clauses and keyword-heavy searches.
@@ -198,7 +225,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         if context.deadline != std.u64.MAX && std.perf.now_ns() >= context.deadline { fail tallyho.Error.Limit }
         let state = bound_state(item)?
         let use_vector = port != 0 && !item.lexical_only
-        if use_vector && state.encoder != SPACE { fail tallyho.Error.Invalid }
+        if use_vector && state.encoder != SPACE { fail tallyho.Error.Unsupported }
         if state.generation == 0 && state.sources.is_empty() { continue }
         if use_vector && request.embedding.is_none() {
             if context.embedding.is_none() {
@@ -248,7 +275,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         else if a.library != b.library { a.library.cmp(b.library) } else { a.source.cmp(b.source) }
     }
     if suggesting { return move results }
-    let out = Results {}
+    let out = Results { literal }
     for hit in move results.hits {
         if out.hits.len() == 5 { break }
         out.hits.push(move hit)

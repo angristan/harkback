@@ -83,58 +83,56 @@ export default Plugin.define({
       await ctx.session.hook("context", hooks.context)
     }
 
-    async function run(command: ManualCommand, args: string[], signal: AbortSignal) {
-      const { hits, truncated, library: name, source, messages, followup, next } = await lookup(command, args, signal)
-      const result = command === "read" ? { library: name, source, messages, followup, next }
-        : command === "updates" ? { hits, truncated } : { hits }
-      const content = JSON.stringify({ warning, ...result })
-      if (command === "read") return { content }
-      const metadata = command === "updates" ? { matches: hits.length, truncated } : { matches: hits.length }
-      return { content, metadata }
+    async function run(command: ManualCommand, args: string[], signal: AbortSignal, sessionID: string) {
+      const { hits, truncated, literal, library, source, messages, followup, next } = await lookup(command, args, signal)
+      if (command === "read") return { content: JSON.stringify({ warning, library, source, messages, followup, next }) }
+      let guidance: string | undefined
+      for (const hit of hits) {
+        if (!sessionID || hit?.source !== sessionID) continue
+        hit.current_conversation = true
+        guidance = "For current_conversation hits, use the original messages and later corrections visible in this chat. Only read older messages missing from context."
+      }
+      const flags = command === "updates" ? { truncated } : literal === true ? { literal: true } : {}
+      const content = JSON.stringify({ warning, guidance, ...flags, hits })
+      return { content, metadata: { matches: hits.length, ...flags } }
     }
 
     await ctx.tool.transform((editor) => {
       for (const [name, command, description] of [
-        ["memory_search", "find", `Find past passages. Rephrase vague follow-ups with just the topic, specific alternative and current intent from this chat.${preference} Compare several plausible hits. Verify the user's decision with memory_read. To check for later changes across chats, use mode "updates" with a few shared keywords. All must match one user fragment. If truncated, a limit was reached or a source changed. Read newer mentions in context before treating them as corrections.`],
+        ["memory_search", "find", `Find past passages. Rephrase vague follow-ups with just the topic, specific alternative and current intent from this chat.${preference} Compare several plausible hits. Verify decisions from other chats with memory_read. To check for later changes across chats, use mode "updates" with a few shared keywords. All must match one user fragment. If truncated, a limit was reached or a source changed. Read newer mentions in context before treating them as corrections.`],
         ["memory_explore", "explore-all", "Repeat a regular search with the same query and mode to compare neighboring passages. Check for later corrections before citing a decision."],
       ] as const) {
         editor.add({
           name,
-          description: `${description} Defaults to lexical search. ${warning}`,
+          description: `${description} Defaults to lexical search. Prefer the current chat for current_conversation hits. ${warning}`,
           input: Schema.Struct({
             query: Schema.NonEmptyString,
             mode: Schema.optionalKey(Schema.Literals(command === "find" ? [...modes, "updates"] as const : modes)),
           }),
           options: { codemode: false },
-          async execute({ query, mode = "lexical" }, { signal }) {
-            if (mode === "lexical") return run(command, [query], signal)
+          async execute({ query, mode = "lexical" }, { signal, sessionID }) {
+            if (mode === "lexical") return run(command, [query], signal, sessionID)
             if (mode === "updates") {
               if (command !== "find") throw new Error("Use updates only with memory_search.")
-              return run("updates", [query], signal)
+              return run("updates", [query], signal, sessionID)
             }
             if (mode === "hybrid" && hybridSocket !== undefined) {
-              return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal)
+              return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal, sessionID)
             }
             if (port === undefined) throw new Error("No Harkback embedding port configured.")
             const flag = mode === "semantic" ? "--semantic" : "--hybrid"
-            return run(command, [query, flag, String(port)], signal)
+            return run(command, [query, flag, String(port)], signal, sessionID)
           },
         })
       }
 
       editor.add({
         name: "memory_read",
-        description: `Read a source page. Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after for later user messages only in this indexed source, turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
+        description: `Read a source page. For this chat, only request older messages missing from context. Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after for later user messages only in this indexed source, turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
         input: read,
         options: { codemode: false },
         async execute(input, { signal, sessionID }) {
-          const args = readArgs(input)
-          try {
-            return await run("read", args, signal)
-          } catch (error) {
-            if (input.source !== sessionID || signal.aborted) throw error
-            throw new Error("Could not verify this active conversation. It may have changed since indexing. Check the original message in the current chat.")
-          }
+          return run("read", readArgs(input), signal, sessionID)
         },
       })
     })

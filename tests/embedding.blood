@@ -442,6 +442,7 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
             let body = Request { model: PROVIDER, input: ["task: search result | query: bicycle ?"] }
             assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
             assert (try find_all(lib, "?!", 1234, false, explore)).ok().is_none()
+            assert (try find_all(lib, "/bicycle", 1234, false, explore)).ok().is_none()
             assert http.ClientStubCtrl.request_count() == 1
         }
     }
@@ -526,5 +527,55 @@ test "hybrid socket requests use one full prompt across mixed readers and a gene
         let last = http.ClientStubCtrl.requests()[2]
         assert last.timeout.total_ms > 0 && last.timeout.total_ms <= 100
         assert last.timeout.connect_ms == last.timeout.total_ms
+    }
+}
+
+test "rejected keywords retry as bounded literal terms" {
+    let query = literal_keywords("été /train train")?
+    assert query.clauses.len() == 2 && query.clauses[1].kind == "raw_term"
+    assert (try literal_keywords(" / ")).is_err()
+    let large = ""
+    for i in 0..257 { large.push(" $i") }
+    assert (try literal_keywords(large)).is_err()
+}
+
+test "socket failure codes distinguish reads, queries and sync" {
+    assert failure_code(.Uncertain, ["read"]) == "stale"
+    assert failure_code(.Missing, ["read"]) == "missing"
+    assert failure_code(.Uncertain, ["find", "term"]) == "sync"
+    assert failure_code(.Invalid, ["explore-all", "?!"]) == "invalid_query"
+    assert failure_code(.Invalid, []) == "invalid_request"
+    assert failure_code(.Io, ["read"]) == "unavailable"
+    assert lookup_error("timeout", false) == "{\"error\":\"lookup failed\"}"
+    assert lookup_error("timeout", true) == "{\"error\":\"lookup failed\",\"code\":\"timeout\"}"
+}
+
+test "incompatible vector caches and invalid reader SQL are service errors" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-errors")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let item = Collection { name: "test", source: "$root/db", cache: "$root/cache", adapter: "$root/adapter.lua" }
+        let db = bsqlite.Database.open_rw(item.source)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("CREATE TABLE example(id TEXT)")?
+        let script = "return { verify_sql = 'SELECT id FROM missing WHERE id = ?1' }"
+        std.sys.Fs.write(item.adapter, std.bytes.of_str(script))?
+        std.sys.Fs.create_dir(item.cache)?
+        let state = State { adapter: digest(script), database: std.sys.Fs.resolve(item.source)?,
+                            sources: [Mark { id: "thread", revision: "r" }] }
+        save("${item.cache}/state.json", state)?
+        let lib = Library { sources: [item] }
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        let cases: Vec<Vec<str>> = [["read", "test", "thread"], ["find-hybrid", "train"]]
+        for args in cases {
+            let context = SearchContext {}
+            let result = answer(lib, mut readers, args, 1234, mut context) catch {
+                EncoderError {} => "unexpected encoder call",
+                e => failure_code(e, args),
+            }
+            assert result == "unavailable"
+        }
     }
 }

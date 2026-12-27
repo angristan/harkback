@@ -132,7 +132,10 @@ priv fn updates(lib: Library, text: str, mut readers: Vec<Reader>, reuse: bool, 
             }
         }
         if !reuse { close_reader(readers.swap_remove(at) catch { _ => fail tallyho.Error.Corrupt }) }
-        collect_hits(state, item, move hits, mut out, deadline)?
+        collect_hits(state, item, move hits, mut out, deadline) catch {
+            tallyho.Error.Invalid => fail tallyho.Error.Corrupt,
+            e => fail e,
+        }
     }
     out.hits.sort_by { a, b =>
         if a.created_ms != b.created_ms { b.created_ms.cmp(a.created_ms) }
