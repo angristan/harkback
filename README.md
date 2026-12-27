@@ -12,8 +12,8 @@ and [opt-in automatic recall](plugin/README.md#automatic-recall-opt-in).
 
 ## Build and test
 
-[blood.nix](blood.nix) pins [blood-nix](https://github.com/grisetio/blood-nix/commit/bfb3b3e71ab768b0f80c9793b90841161c3dd7bf)
-for [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24).
+[blood.nix](blood.nix) pins [blood-nix](https://github.com/grisetio/blood-nix/commit/1184c3845963ff726629aad6be5c1450281bcdb1)
+for [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
 Nix supplies the compiler and matching packages to the build. The target is
 Linux x86-64. Tallyho's library directory is pinned by content at
 `24b1dac0b150db1a98844a642a8bd817570979b2` (0.10). After checking that
@@ -104,6 +104,13 @@ h="$out/bin/harkback"
   If `next` is present, repeat the same command with `--cursor NEXT`.
   Restart after an index change. Revision checks rely on the same metadata
   as incremental sync; run a full scan for edits that preserve it.
+
+  While an OpenCode chat is growing, you can still open an exact citation
+  if all the indexed messages and the title pass the original revision
+  check. For `--turn` and `--context`, the indexed messages must also
+  include the user message that ends the requested range. This prevents
+  a partial reply from looking complete. Whole-chat reads, new messages
+  and edits to the indexed history must wait for the next sync.
 
 ### Hybrid conversations and keyword-only notes
 
@@ -279,7 +286,7 @@ parts. Cite source and message IDs; a passage ordinal can change after an edit.
 ### OpenCode
 
 See [opencode.lua](adapters/opencode.lua). The script checks `api_version`,
-defines `discover(rows)` and `read(rows)`, and returns two SQL strings:
+defines `discover(rows)` and `read(rows)`, and returns two required SQL strings:
 
 * `inventory_sql` returns metadata for all eligible sessions. `discover`
   returns a dense array of `{id, revision}` records inside
@@ -292,8 +299,25 @@ defines `discover(rows)` and `read(rows)`, and returns two SQL strings:
   same envelope with ordered `{id, role, text}` messages. Roles are `user`
   or `assistant`. An empty message list removes prior passages for the session.
 
-The host passes SQL text columns by name and omits nulls. Both queries run
-in one read transaction. Use trusted adapters: a script can select any data
+Adapters can also supply queries for individual reads. The host binds the
+source ID as `?1` in each. Leave these out to use the full inventory and
+message queries.
+
+* `verify_sql` must give `discover` exactly the inventory rows for that
+  source, in the same order. The host checks for one matching record.
+* `message_sql` also takes the message ID as `?2`. Use it only when the
+  adapter can reconstruct that message independently. OpenClaw verifies
+  the entire 256-sequence range before decoding the selected event.
+* For append-only changes, `discover` can include a `checkpoint` string
+  of 1–128 bytes per source. OpenCode uses the last indexed sequence
+  number. `prefix_sql` and `prefix_messages_sql` take the saved checkpoint
+  as `?2` and must restrict both queries to exactly that prefix. After a
+  revision mismatch, the host checks the prefix against the saved revision
+  before reading from it. Both queries must preserve the usual visibility
+  rules and message order.
+
+The host passes SQL text columns by name and omits nulls. All queries for
+one read run in one transaction. Use trusted adapters: a script can select any data
 in that database and can mark a partial list complete. A failed query, invalid
 result, or missing completion flag stops the scan before publication.
 

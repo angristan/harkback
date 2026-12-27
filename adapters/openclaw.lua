@@ -47,31 +47,38 @@ function read(rows)
     return {complete = true, items = messages}
 end
 
-return {
-    json_column = "event",
-    -- Bound decoding even for long-lived sessions. Fixed sequence ranges
-    -- keep existing citations stable as new events arrive. Include each
-    -- storage length so a representation change also triggers extraction.
-    inventory_sql = [[
+-- Restrict verification to the requested range without changing the
+-- revision tokens or their order. Bind the session as a join key so
+-- bsqlite can use the (session_id, seq) index.
+local target = [[
+    (SELECT substr(?1, instr(?1, ':') + 1) AS sid) v
+    JOIN transcript_events t ON t.session_id = v.sid
+]]
+local range = " AND (CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id) = ?1"
+local function inventory(events, filter)
+    return [[
         SELECT id, group_concat(token, ';') AS revision FROM (
             SELECT CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id AS id,
                    json_array(t.seq, t.message_role, t.created_at,
                               length(CAST(t.event_json AS BLOB)), length(t.event_zstd)) AS token
-            FROM transcript_events t JOIN session_windows w ON w.session_id = t.session_id
-            WHERE t.message_role IN ('user', 'assistant')
+            FROM ]] .. events .. [[ JOIN session_windows w ON w.session_id = t.session_id
+            WHERE t.message_role IN ('user', 'assistant') ]] .. filter .. [[
             ORDER BY t.session_id, t.seq
         ) GROUP BY id ORDER BY id
-    ]],
-    -- Bind the session ID as a join key. With an expression on the right
-    -- of WHERE, bsqlite scans the full event table for each sequence range.
-    messages_sql = [[
-        SELECT CAST(t.seq AS TEXT) AS id, t.message_role AS role,
-               t.event_json AS event, t.event_zstd AS event_zstd
-        FROM (SELECT substr(?1, instr(?1, ':') + 1) AS sid) v
-        JOIN transcript_events t ON t.session_id = v.sid
-        JOIN session_windows w ON w.session_id = t.session_id
-        WHERE (CAST(t.seq / 256 AS INTEGER) || ':' || t.session_id) = ?1
-          AND t.message_role IN ('user', 'assistant')
-        ORDER BY t.seq
     ]]
+end
+local messages = [[
+    SELECT CAST(t.seq AS TEXT) AS id, t.message_role AS role,
+           t.event_json AS event, t.event_zstd AS event_zstd
+    FROM ]] .. target .. [[ JOIN session_windows w ON w.session_id = t.session_id
+    WHERE t.message_role IN ('user', 'assistant') ]] .. range
+
+return {
+    json_column = "event",
+    inventory_sql = inventory("transcript_events t", ""),
+    verify_sql = inventory(target, range),
+    messages_sql = messages .. " ORDER BY t.seq",
+    -- Each event stands alone. Avoid decoding up to 255 unrelated
+    -- compressed events when opening one exact citation.
+    message_sql = messages .. " AND CAST(t.seq AS TEXT) = ?2 ORDER BY t.seq"
 }

@@ -13,7 +13,8 @@ priv fn member(marks: Vec<Mark>, id: str) -> Mark fails { tallyho.Error } {
 
 // Only an indexed, still-current ID can be read. Resolve file paths from
 // fresh host discovery and bind SQL parameters within the same transaction.
-priv fn original_source(item: Collection, state: State, id: str) -> tallyho.PassageSource
+priv fn original_source(item: Collection, state: State, id: str, mode: ReadMode, message: str,
+                        mut prefix: bool) -> tallyho.PassageSource
     needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let prior = member(state.sources, id)?
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
@@ -37,8 +38,30 @@ priv fn original_source(item: Collection, state: State, id: str) -> tallyho.Pass
     let db = bsqlite.Database.open(state.database) catch { _ => fail tallyho.Error.Io }
     defer bsqlite.Database.close(move db)
     let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
-    discover(mut db, mut vm, config, mut now)?
-    if member(now.sources, id)?.revision != prior.revision { fail .Uncertain }
+    let target = if config.get_view("verify_sql").is_some() { id.clone() } else { "" }
+    discover(mut db, mut vm, config, mut now, target)?
+    if member(now.sources, id)?.revision != prior.revision {
+        // An append need not invalidate a completed exchange. Reconstruct
+        // precisely the indexed prefix, never including unindexed messages.
+        if mode is .Source || !config.get_view("prefix_sql").is_some() { fail .Uncertain }
+        let .Some(point) = prior.checkpoint else { fail .Uncertain }
+        let earlier = State { adapter: state.adapter.clone(), database: state.database.clone() }
+        discover(mut db, mut vm, config, mut earlier, id, point)?
+        if member(earlier.sources, id)?.revision != prior.revision { fail .Uncertain }
+        prefix = true
+        let earlier_source = extract(mut db, mut vm, config, id, "prefix_messages_sql", point)?
+        if mode is .Message && config.get_view("message_sql").is_some() {
+            // The exact query uses message-relative fragment offsets. Keep
+            // them relative to that same message after an append.
+            earlier_source.messages = earlier_source.messages.filter { m => m.id == message }
+        }
+        return move earlier_source
+    }
+    if mode is .Message && config.get_view("message_sql").is_some() {
+        let one = extract(mut db, mut vm, config, id, "message_sql", message)?
+        if one.messages.len() != 1 || one.messages[0].id != message { fail .Missing }
+        return move one
+    }
     extract(mut db, mut vm, config, id)?
 }
 
@@ -72,7 +95,8 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
         if pair.before != key { fail .Uncertain }
         offset = std.text.parse_u64(pair.after) catch { _ => fail tallyho.Error.Invalid }
     }
-    let source = original_source(item, state, id)?
+    let prefix = false
+    let source = original_source(item, state, id, mode, message, mut prefix)?
     if source.messages.is_empty() { fail .Missing }
     let chunks = tallyho.split_passages(source.messages,
         tallyho.PassageOptions { max_bytes: 8192, max_messages: 1 })?
@@ -96,6 +120,8 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
             limit = i
             break
         }
+        // The last exchange may have acquired replies or a correction.
+        if prefix && limit == chunks.len() { fail .Uncertain }
         offset = std.num.max(offset, first)
     }
     if offset >= limit { fail .Missing }

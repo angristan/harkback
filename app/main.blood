@@ -9,6 +9,7 @@ priv fn digest(text: [u8]) -> str {
 priv struct Mark {
     id: str
     revision: str
+    @std.Json(omit_empty: true) checkpoint: Option<str> = .None
     companion: str = ""
     @std.Json(omit_empty: true) title: Option<str> = .None
     @std.Json(omit_empty: true) updated: Option<u64> = .None

@@ -84,6 +84,14 @@ test "OpenClaw restores text from plain and packed events in sequence order" {
         assert passage.parts[0].message_id == "2" && passage.parts[0].role == "user"
         assert passage.parts[1].message_id == "10" && passage.parts[1].role == "assistant"
         assert hits(f, "hiddenpacked")?.is_empty()
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "archive")?] }))?
+        let exact: Vec<str> = ["read", config.clone(), "archive", "0:a", "--message", "10"]
+        let answer = std.json.decode<Reading>(invoke(exact, 0)?)?
+        assert answer.messages.len() == 1 && answer.messages[0].text == "Café\nTramway."
+        let _ = db.exec("UPDATE transcript_events SET created_at=9 WHERE seq=2")?
+        reject(exact)?
+        let _ = db.exec("UPDATE transcript_events SET created_at=2 WHERE seq=2")?
         let previous = read(f.state)?
         for change in [
             "event_zstd=X'0102'",
@@ -129,7 +137,14 @@ test "long OpenClaw sessions have stable sequence ranges and exact citations" {
         let second = hits(f, "mountain")?
         assert second.len() == 1 && second[0].source == "1:a:b"
         assert second[0].passage.parts[0].message_id == "256"
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "archive")?] }))?
+        let args: Vec<str> = ["read", config.clone(), "archive", "1:a:b", "--message", "256"]
+        assert invoke(args, 0)?.contains("Mountain")
+        reject(["read", config.clone(), "archive", "0:a:b", "--message", "256"])?
+        reject(["read", config.clone(), "archive", "1:a:b", "--message", "0256"])?
         let _ = db.exec("DELETE FROM transcript_events WHERE seq=256")?
+        reject(args)?
         let report = sync(f)?
         assert report.removed == 1 && report.extracted == 0
         assert hits(f, "mountain")?.is_empty()

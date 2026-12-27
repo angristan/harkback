@@ -44,15 +44,31 @@ priv fn transform(mut vm: lua.Vm, name: str, move input: lua.Value) -> Vec<lua.E
     move ordered
 }
 
-priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mut next: State)
+priv fn adapter_rows(mut db: bsqlite.Database, config: lua.Value, key: str, id: str, extra: str)
+    -> bsqlite.RowSet needs { std.sys.Fs } fails { tallyho.Error } {
+    let sql = field(config, key)?
+    if id.is_empty() { return db.query(sql) catch { _ => fail tallyho.Error.Invalid } }
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
+    if !extra.is_empty() { params.push(bsqlite.OwnedVal.text(extra)) }
+    db.query_params(sql, params.view_of()) catch { _ => fail tallyho.Error.Invalid }
+}
+
+priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mut next: State,
+                 id: str = "", checkpoint: str = "")
     needs { std.sys.Fs } fails { tallyho.Error } {
-    let sql = field(config, "inventory_sql")?
-    let rows = db.query(sql) catch { _ => fail tallyho.Error.Invalid }
+    let key = if !checkpoint.is_empty() { "prefix_sql" }
+              else if !id.is_empty() { "verify_sql" } else { "inventory_sql" }
+    let rows = adapter_rows(mut db, config, key, id, checkpoint)?
     let records = transform(mut vm, "discover", table(rows)?)?
     if records.len() > 100_000 { fail .Limit }
+    if !id.is_empty() && (records.len() != 1 || field(records[0].value, "id")? != id) { fail .Uncertain }
     for record in records {
-        let id = field(record.value, "id")?
-        let mark = Mark { id: move id, revision: digest(field(record.value, "revision")?) }
+        let mark = Mark { id: field(record.value, "id")?, revision: digest(field(record.value, "revision")?) }
+        if record.value.get_view("checkpoint").is_some() {
+            let point = field(record.value, "checkpoint")?
+            if point.len() > 128 { fail .Limit }
+            mark.checkpoint = .Some(move point)
+        }
         if record.value.get_view("title").is_some() {
             let title = field(record.value, "title")?
             if title.len() > 1024 { fail .Limit }
@@ -107,11 +123,10 @@ priv fn json_rows(rows: bsqlite.RowSet, name: str) -> lua.Value needs { std.sys.
     .Table(move records)
 }
 
-priv fn extract(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, id: str)
+priv fn extract(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, id: str,
+                key: str = "messages_sql", extra: str = "")
     -> tallyho.PassageSource needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
-    let sql = field(config, "messages_sql")?
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(id)]
-    let rows = db.query_params(sql, params.view_of()) catch { _ => fail tallyho.Error.Invalid }
+    let rows = adapter_rows(mut db, config, key, id, extra)?
     let input = if config.get_view("json_column").is_some() {
         json_rows(rows, field(config, "json_column")?)?
     } else {
