@@ -1,0 +1,189 @@
+namespace integration
+
+@derive(std.Json)
+priv struct Update {
+    library: str, source: str, passage: Passage
+    created_ms: Option<u64> = .None
+}
+@derive(std.Json)
+priv struct Updates { hits: Vec<Update>, truncated: bool }
+
+test "updates distinguish a later user correction from assistant proposals, repeats and edits" {
+    provide { std.sys.Host } {
+        let f = opencode("user-updates")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let v = vault("updates-notes")?
+        write("${v.source}/ferry.md", "Ferry Dover")?
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?, link(v, "notes")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_v2 VALUES ('c',NULL,NULL), ('d',NULL,NULL);
+            INSERT INTO session_message VALUES
+              ('a1','a','user',4,999,'{"text":"Ferry Dover?"}',100),
+              ('a2','a','assistant',5,999,'{"content":[{"type":"text","text":"Ferry Dover: Pier A."}]}',110),
+              ('a3','a','user',6,999,'{"text":"Use pier B for the Dover ferry."}',120),
+              ('a4','a','assistant',7,999,'{"content":[{"type":"text","text":"Private reply."}]}',130),
+              ('b1','b','user',4,1,'{"text":"Dover ferry: change to pier C."}',200),
+              ('c1','c','user',1,1,'{"text":"Ferry"}',300),
+              ('c2','c','assistant',2,1,'{"content":[{"type":"text","text":"Dover"}]}',301),
+              ('d1','d','user',1,1,'{"text":"Dover ferry dates?"}',NULL);
+        """)?
+        let _ = invoke(["sync-all", catalog.clone()], 0)?
+        let args: Vec<str> = ["updates", catalog.clone(), "FERRY Dover? ferry"]
+        let raw = invoke(args, 0)?
+        let page = std.json.decode<Updates>(raw)?
+        assert !page.truncated && page.hits.len() == 3
+        assert page.hits[0].library == "chat" && page.hits[0].source == "b"
+        assert (page.hits[0].created_ms ?? 0) == 200
+        assert page.hits[1].source == "a" && (page.hits[1].created_ms ?? 0) == 120
+        assert page.hits[1].passage.parts.len() == 1
+        assert page.hits[1].passage.parts[0].message_id == "a3"
+        assert page.hits[1].passage.text == "Use pier B for the Dover ferry."
+        assert page.hits[2].source == "d" && page.hits[2].created_ms.is_none()
+        assert !raw.contains("Private reply")
+        let exact: Vec<str> = ["read", catalog.clone(), "chat", "b", "--context", "b1"]
+        let read_back = std.json.decode<Reading>(invoke(exact, 0)?)?
+        assert (read_back.messages[0].created_ms ?? 0) == 200
+        let _ = db.exec("UPDATE session_message SET time_created=50 WHERE id='b1'")?
+        reject(exact)?
+        let stale = std.json.decode<Updates>(invoke(args, 0)?)?
+        assert stale.truncated && stale.hits.len() == 2 && stale.hits[0].source == "a"
+        let _ = sync(f)?
+        assert std.json.decode<Updates>(invoke(args, 0)?)?.hits[0].source == "a"
+        let _ = db.exec("UPDATE session_v2 SET parent_id='a' WHERE id='b'")?
+        let hidden = std.json.decode<Updates>(invoke(args, 0)?)?
+        assert hidden.truncated && hidden.hits.len() == 2 && hidden.hits[1].source == "d"
+        let missing = std.json.decode<Updates>(invoke(["updates", catalog.clone(), "Dover submarine"], 0)?)?
+        assert !missing.truncated && missing.hits.is_empty()
+        reject(["updates", catalog.clone(), " ? "])?
+        reject(["updates", catalog.clone(), "a b c d e f g h i j k l m n o p q"])?
+        reject(["updates", catalog.clone(), "ferry", "--hybrid", "1234"])?
+    }
+}
+
+test "after skips long anchors and replies, pages later user text, and rejects appends" {
+    provide { std.sys.Host } {
+        let f = opencode("review-after")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let text = std.text.repeat("été", 2000)
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('anchor','a','user',4,1,'{"text":"$text"}',10),
+              ('reply','a','assistant',5,1,'{"content":[{"type":"text","text":"$text"}]}',11),
+              ('offtopic','a','user',6,1,'{"text":"Autre chose ?"}',12),
+              ('filler','a','assistant',7,1,'{"content":[{"type":"text","text":"Unrelated."}]}',13),
+              ('revision','a','user',8,1,'{"text":"Non, finalement le deuxième."}',14),
+              ('body','a','user',9,1,'{"text":"$text"}',15),
+              ('last','a','assistant',10,1,'{"content":[{"type":"text","text":"Last."}]}',16);
+        """)?
+        let _ = sync(f)?
+        let args: Vec<str> = ["read", catalog.clone(), "chat", "a", "--after", "anchor"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert page.messages[0].id == "offtopic" && page.messages[1].id == "revision"
+        assert (page.messages[1].created_ms ?? 0) == 14 && page.followup.is_none()
+        let .Some(cursor) = page.next.clone() else { assert false; return }
+        for flag in ["--context", "--turn", "--message"] {
+            reject(["read", catalog.clone(), "chat", "a", flag.clone(), "anchor", "--cursor", cursor.clone()])?
+            reject(["read", catalog.clone(), "chat", "a", "--after", "anchor", flag.clone(), "m1"])?
+        }
+        reject(["read", catalog.clone(), "chat", "a", "--after", "reply", "--cursor", cursor.clone()])?
+        reject(["read", catalog.clone(), "chat", "a", "--after", "hidden"])?
+        let body = ""
+        while true {
+            for part in page.messages {
+                assert part.role == "user"
+                if part.id == "body" {
+                    assert part.start == body.len() && (part.created_ms ?? 0) == 15
+                    body.push(part.text)
+                }
+            }
+            let .Some(next) = page.next.clone() else { break }
+            let more = invoke(["read", catalog.clone(), "chat", "a", "--cursor", next.clone(), "--after", "anchor"], 0)?
+            page = std.json.decode<Reading>(more)?
+        }
+        assert body == text
+        let exact: Vec<str> = ["read", catalog.clone(), "chat", "a", "--message", "body"]
+        let .Some(split) = std.json.decode<Reading>(invoke(exact, 0)?)?.next else { assert false; return }
+        let _ = db.exec("UPDATE session_message SET time_created=19 WHERE id='body'")?
+        let _ = sync(f)?
+        exact.push("--cursor")
+        exact.push(move split)
+        reject(exact)?
+        reject(["read", catalog.clone(), "chat", "a", "--after", "anchor", "--cursor", cursor.clone()])?
+        let .Some(fresh) = std.json.decode<Reading>(invoke(args, 0)?)?.next else { assert false; return }
+        for id in ["body", "last"] {
+            let tail = invoke(["read", catalog.clone(), "chat", "a", "--after", id.clone()], 0)?
+            let empty = std.json.decode<Reading>(tail)?
+            assert empty.messages.is_empty() && empty.next.is_none()
+        }
+        let _ = db.exec("INSERT INTO session_message VALUES ('added','a','user',11,1,'{\"text\":\"Wait.\"}',17)")?
+        reject(args)?
+        reject(["read", catalog.clone(), "chat", "a", "--after", "anchor", "--cursor", fresh.clone()])?
+        let _ = sync(f)?
+        reject(["read", catalog.clone(), "chat", "a", "--after", "anchor", "--cursor", fresh.clone()])?
+        let tail = invoke(["read", catalog.clone(), "chat", "a", "--after", "last"], 0)?
+        assert std.json.decode<Reading>(tail)?.messages[0].id == "added"
+    }
+}
+
+test "updates report a bounded result and keep equal source ids in separate collections" {
+    provide { std.sys.Host } {
+        let one = opencode("updates-east")?
+        let two = opencode("updates-west")?
+        let db = seed(one)?
+        defer bsqlite.Database.close(move db)
+        let other = seed(two)?
+        defer bsqlite.Database.close(move other)
+        let path = "${one.root}/lib"
+        write(path, std.json.encode(Catalog { sources: [link(one, "east")?, link(two, "west")?] }))?
+        for i in 1..13 {
+            let _ = db.exec("""
+                INSERT INTO session_v2 VALUES ('s$i',NULL,NULL);
+                INSERT INTO session_message VALUES ('u$i','s$i','user',1,1,'{"text":"Prochaine séance"}',$i);
+            """)?
+        }
+        let _ = invoke(["sync-all", path.clone()], 0)?
+        let page = std.json.decode<Updates>(invoke(["updates", path.clone(), "séance"], 0)?)?
+        assert page.truncated && page.hits.len() == 10
+        assert page.hits[0].source == "s12" && page.hits[9].source == "s3"
+        let both = std.json.decode<Updates>(invoke(["updates", path.clone(), "café"], 0)?)?
+        assert both.hits.len() == 2 && !both.truncated
+        assert both.hits[0].library == "east" && both.hits[1].library == "west"
+        let legacy = std.text.replace(read(one.adapter)?, "times_sql =", "unused_sql =")
+        write(one.adapter, std.text.replace(legacy, "verify_sql =", "old_verify_sql ="))?
+        reject(["updates", path.clone(), "séance"])?
+        let _ = sync(one)?
+        let undated = std.json.decode<Updates>(invoke(["updates", path.clone(), "séance"], 0)?)?
+        assert undated.hits.len() == 10
+        for hit in undated.hits { assert hit.created_ms.is_none() }
+    }
+}
+
+test "updates distinguish a partial scan from a complete empty search" {
+    provide { std.sys.Host } {
+        let f = opencode("partial-scan")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let padding = std.text.repeat("x ", 600)
+        let text = std.text.repeat("Dover $padding. ", 260)
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('proposal','a','assistant',4,1,'{"content":[{"type":"text","text":"$text"}]}',1),
+              ('question','a','user',5,1,'{"text":"$padding. $padding. Le ferry de Dieppe."}',2),
+              ('response','a','assistant',6,1,'{"content":[{"type":"text","text":"Dover."}]}',3);
+        """)?
+        let _ = sync(f)?
+        let broad = std.json.decode<Updates>(invoke(["updates", catalog.clone(), "Dover"], 0)?)?
+        assert broad.truncated && broad.hits.is_empty()
+        let narrow = std.json.decode<Updates>(invoke(["updates", catalog.clone(), "ferry Dieppe"], 0)?)?
+        assert !narrow.truncated && narrow.hits.len() == 1
+        assert narrow.hits[0].passage.parts[0].start > 0
+        assert !narrow.hits[0].passage.text.contains("Dover")
+    }
+}

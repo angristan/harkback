@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
 import { once } from "node:events"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
@@ -7,6 +7,22 @@ import { dirname, join } from "node:path"
 import { createLookup, readArgs } from "../plugin/lookup"
 
 const failure = "Harkback lookup failed."
+
+// Capture the real tool registrations without installing the OpenCode host.
+async function manual(options: object) {
+  const identity = (value: any) => value
+  mock.module("@opencode/plugin", () => ({ Plugin: { define: identity } }))
+  mock.module("effect", () => ({ Schema: {
+    Struct: identity, Array: identity, optionalKey: identity, Literals: identity, decodeUnknownSync: identity,
+  } }))
+  const plugin = (await import("../plugin/index")).default
+  const tools: Record<string, any> = {}
+  await plugin.setup({
+    options, rpc: { register() {} }, session: { hook() {} },
+    tool: { hook() {}, transform: (edit: Function) => edit({ add: (tool: any) => tools[tool.name] = tool }) },
+  } as any)
+  return tools
+}
 
 async function daemon(reply: (peer: Socket, request: string) => void, run: (path: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "harkback-"))
@@ -45,20 +61,71 @@ test("socket paths are absolute and fit sockaddr_un; port is CLI-only", () => {
   expect(() => createLookup({ binary: "/bin/test", library: "/index", port: 0 })).toThrow()
 })
 
-test("read filters are exclusive and turn IDs follow message ID rules", () => {
+test("read filters are exclusive and follow message ID rules", () => {
   const ref = { library: "chat", source: "thread" }
   expect(readArgs(ref)).toEqual(["chat", "thread"])
   expect(readArgs({ ...ref, message: "m1" })).toEqual(["chat", "thread", "--message", "m1"])
   expect(readArgs({ ...ref, turn: "m1", cursor: "two" })).toEqual(["chat", "thread", "--turn", "m1", "--cursor", "two"])
   expect(readArgs({ ...ref, context: "m2", cursor: "two" })).toEqual(["chat", "thread", "--context", "m2", "--cursor", "two"])
-  for (const filters of [{ message: "m1", turn: "m1" }, { context: "m1", turn: "m1" }, { context: "m1", message: "m1" }]) {
+  expect(readArgs({ ...ref, after: "m2", cursor: "two" })).toEqual(["chat", "thread", "--after", "m2", "--cursor", "two"])
+  for (const filters of [
+    { message: "m1", turn: "m1" }, { context: "m1", turn: "m1" }, { context: "m1", message: "m1" },
+    { after: "m1", turn: "m1" }, { after: "m1", message: "m1" }, { after: "m1", context: "m1" },
+  ]) {
     expect(() => readArgs({ ...ref, ...filters })).toThrow("only one")
   }
   for (const id of ["", "..", "a/b", "a\0b"]) {
     expect(() => readArgs({ ...ref, turn: id })).toThrow("Invalid Harkback identifier")
     expect(() => readArgs({ ...ref, context: id })).toThrow("Invalid Harkback identifier")
     expect(() => readArgs({ ...ref, message: id })).toThrow("Invalid Harkback identifier")
+    expect(() => readArgs({ ...ref, after: id })).toThrow("Invalid Harkback identifier")
   }
+})
+
+test("manual follow-ups use explicit hybrid queries; updates and later user messages stay on the primary socket", async () => {
+  const primary: string[][] = []
+  const hybrid: string[][] = []
+  const query = "night train sleeper refund conditions"
+  const keywords = "sleeper refund"
+  const ref = { library: "chat", source: "thread" }
+  const text = "Sleeper refund approved."
+  const part = { message_id: "u2", role: "user", start: 0, end: text.length }
+  const updates = { hits: [{ ...ref, created_ms: 1000, passage: { ordinal: 4, text, parts: [part] } }], truncated: true }
+  const page = { ...ref, messages: [{ id: "u2", role: "user", text, created_ms: 1000 }], next: "two" }
+  await daemon((peer, request) => {
+    const args = JSON.parse(request)
+    primary.push(args)
+    const response = args[0] === "updates" ? updates : args[0] === "read" ? page : { hits: [] }
+    peer.end(JSON.stringify(response) + "\n")
+  }, async socket => {
+    const basic = await manual({ socket })
+    expect(basic.memory_search.input.mode).toEqual(["lexical", "updates"])
+    expect(basic.memory_explore.input.mode).toEqual(["lexical"])
+    expect(basic.memory_search.description).not.toContain("Prefer hybrid")
+    await daemon((peer, request) => {
+      hybrid.push(JSON.parse(request))
+      peer.end('{"hits":[]}\n')
+    }, async hybridSocket => {
+      const { memory_search: search, memory_explore: explore, memory_read: read } = await manual({ socket, hybridSocket })
+      expect(search.input.mode).toEqual(["lexical", "hybrid", "updates"])
+      expect(explore.input.mode).toEqual(["lexical", "hybrid"])
+      expect(search.description).toContain("Prefer hybrid")
+      expect(read.input).toHaveProperty("after")
+      const ctx = { signal: new AbortController().signal }
+      await search.execute({ query }, ctx)
+      await search.execute({ query, mode: "hybrid" }, ctx)
+      await explore.execute({ query, mode: "hybrid" }, ctx)
+      const input = { query: keywords, mode: "updates" }
+      await expect(explore.execute(input, ctx)).rejects.toThrow("memory_search")
+      const result = await search.execute(input, ctx)
+      expect(JSON.parse(result.content)).toMatchObject(updates)
+      expect(result.metadata).toEqual({ matches: 1, truncated: true })
+      const later = await read.execute({ ...ref, after: "u1" }, ctx)
+      expect(JSON.parse(later.content)).toMatchObject(page)
+      expect(primary).toEqual([["find", query], ["updates", keywords], ["read", "chat", "thread", "--after", "u1"]])
+      expect(hybrid).toEqual([["find-hybrid", query], ["explore-hybrid", query]])
+    })
+  })
 })
 
 test("one Unix connection per query, including multiline suggestions and paged reads", async () => {
@@ -161,6 +228,12 @@ test("reject dropped, malformed, extra, and error responses without diagnostics"
   })
 })
 
+test("updates require an explicit truncation flag", async () => {
+  await daemon(peer => peer.end('{"hits":[]}\n'), async socket => {
+    await expect(createLookup({ socket })("updates", ["sleeper refund"])).rejects.toThrow(failure)
+  })
+})
+
 test("a rejected read gives recovery guidance without echoing the response", async () => {
   await daemon(peer => peer.end('{"error":"lookup failed","detail":"private"}\n'), async socket => {
     const read = createLookup({ socket })("read", ["chat", "private"])
@@ -228,6 +301,8 @@ test("standalone mode keeps the library argument, hybrid flags and suggestion st
     await writeFile(binary, `#!/bin/sh
 case "$*" in
   "suggest /index --hybrid 9932") read -r line || :; [ "$line" = "ski boots" ] || exit 1 ;;
+  "updates /index sleeper refund") [ "$#" = 3 ] || exit 1; echo '{"hits":[],"truncated":false}'; exit 0 ;;
+  "read /index chat thread --after u1 --cursor two") echo '{"library":"chat","source":"thread","messages":[]}'; exit 0 ;;
   "find /index tram --semantic 9932"|"find /index tram --hybrid 9932"|"find /index tram"|"find-hybrid /index tram") ;;
   *) exit 1 ;;
 esac
@@ -238,6 +313,15 @@ echo '{"hits":[]}'
     expect(await lookup("suggest", ["ski boots"])).toEqual({ hits: [] })
     expect(await lookup("find", ["tram", "--semantic", "9932"])).toEqual({ hits: [] })
     expect(await lookup("find", ["tram", "--hybrid", "9932"])).toEqual({ hits: [] })
+    const { memory_search: search, memory_explore: explore, memory_read: read } = await manual(options)
+    expect(search.input.mode).toEqual(["lexical", "semantic", "hybrid", "updates"])
+    expect(explore.input.mode).toEqual(["lexical", "semantic", "hybrid"])
+    const ctx = { signal: new AbortController().signal }
+    await search.execute({ query: "tram", mode: "hybrid" }, ctx)
+    const updates = await search.execute({ query: "sleeper refund", mode: "updates" }, ctx)
+    expect(JSON.parse(updates.content)).toMatchObject({ hits: [], truncated: false })
+    const later = await read.execute({ library: "chat", source: "thread", after: "u1", cursor: "two" }, ctx)
+    expect(JSON.parse(later.content).messages).toEqual([])
     await expect(lookup("find-hybrid", ["tram"])).rejects.toThrow(failure)
     const offline = createLookup({ binary, library: "/index", socket: join(dir, "missing") })
     await expect(offline("find", ["tram"])).rejects.toThrow(failure)

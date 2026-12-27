@@ -34,6 +34,12 @@ test "Hermes follows visible revisions and can recover compacted originals once"
         assert passage.text == "Harbour?\nMarina."
         assert passage.parts[0].message_id == "8"
         assert passage.parts[1].message_id == "10"
+        let library = "${f.root}/library"
+        write(library, std.json.encode(Catalog { sources: [link(f, "hermes")?] }))?
+        let recent = std.json.decode<Updates>(invoke(["updates", library.clone(), "harbour"], 0)?)?
+        assert recent.hits.len() == 1 && (recent.hits[0].created_ms ?? 0) == 7000
+        let original = invoke(["read", library.clone(), "hermes", "a", "--context", "8"], 0)?
+        assert (std.json.decode<Reading>(original)?.messages[1].created_ms ?? 0) == 9000
         write(f.adapter, std.text.replace(read(f.adapter)?, "include_compacted = false", "include_compacted = true"))?
         assert sync(f)?.extracted == 1
         assert hits(f, "hinterland")?[0].passage.parts[0].message_id == "1"
@@ -52,6 +58,8 @@ test "Hermes follows visible revisions and can recover compacted originals once"
         assert sync(f)?.extracted == 1
         assert hits(f, "hinterland")?.is_empty()
         let _ = db.exec("UPDATE sessions SET hidden=1 WHERE id='a'")?
+        let hidden = std.json.decode<Updates>(invoke(["updates", library.clone(), "estuary"], 0)?)?
+        assert hidden.hits.is_empty() && hidden.truncated
         assert sync(f)?.removed == 1
         assert hits(f, "marina")?.is_empty()
     }
@@ -89,6 +97,9 @@ test "OpenClaw restores text from plain and packed events in sequence order" {
         let exact: Vec<str> = ["read", config.clone(), "archive", "0:a", "--message", "10"]
         let answer = std.json.decode<Reading>(invoke(exact, 0)?)?
         assert answer.messages.len() == 1 && answer.messages[0].text == "Café\nTramway."
+        assert (answer.messages[0].created_ms ?? 0) == 1
+        let changes = std.json.decode<Updates>(invoke(["updates", config.clone(), "itinerary"], 0)?)?
+        assert changes.hits.len() == 1 && (changes.hits[0].created_ms ?? 0) == 2
         let _ = db.exec("UPDATE transcript_events SET created_at=9 WHERE seq=2")?
         reject(exact)?
         let _ = db.exec("UPDATE transcript_events SET created_at=2 WHERE seq=2")?

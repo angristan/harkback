@@ -38,6 +38,30 @@ coverage. It cannot establish whether a reader would notice a correction
 or resolve conflicting statements. A short note often fits in one passage,
 so finding the right note can also retrieve a superseded proposal.
 
+## Explicit follow-up searches
+
+Run `"$bench/bin/replay" "$out/bin/harkback" contextual` from the repository
+root. This offline replay uses the 20 fictional OpenCode conversations from
+`recall.json` and `fusion.json`. It compares `find` on each literal follow-up
+in [dialogue.json](dialogue.json) with the explicit query in `rewrite`.
+For example, when the last question was about the drivers' queue,
+“And the other group?” becomes “ferry pedestrians queue location”.
+
+On mini (27 December 2026), the release CLI returned:
+
+| Lexical query | First source | Source in top five | Answer in first passage |
+| --- | ---: | ---: | ---: |
+| Literal follow-up | 2/20 | 7/20 | 1/20 |
+| Explicit query | 18/20 | 19/20 | 11/20 |
+| Literal, two alternatives only | 1/12 | 4/12 | 0/12 |
+| Explicit, two alternatives only | 11/12 | 12/12 | 5/12 |
+
+These queries were written by hand with the target topics known, including
+translations. The replay measures retrieval given those queries. It does
+not measure how often a live agent resolves the right subject, or whether
+it notices a correction. The full archive and encoder are excluded. Check
+the original conversation even when the first source looks right.
+
 ## Results on mini, 25 December 2026
 
 | Adapter | Mode | First source / 16 | Primary / 16 | Extra via explore | Search median |

@@ -1,10 +1,10 @@
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { ToolHooks } from "@opencode/plugin/promise/tool"
 
-export type Reference = { library: string; source: string; message?: string; turn?: string; context?: string }
+export type Reference = { library: string; source: string; message?: string; turn?: string; context?: string; after?: string }
 type Call = {
   id: string; messageID: string; tool: string; failed: boolean
-  opened?: Reference; count?: number; current?: boolean; query?: string
+  opened?: Reference; count?: number; current?: boolean; query?: string; updates?: boolean; truncated?: boolean
 }
 type Activity = { prompt: string; suggested: Reference[]; ms?: number; calls: Call[]; omitted: number }
 
@@ -61,7 +61,8 @@ export function activity() {
           call.opened = { library, source }
         }
       } else if (tool !== "memory_read") {
-        const query = (event.input as { query?: unknown } | undefined)?.query
+        const { query, mode } = (event.input ?? {}) as { query?: unknown; mode?: unknown }
+        if (mode === "updates") call.updates = true
         if (typeof query === "string") {
           const text = query.replace(/\s+/g, " ").trim()
           call.query = text.length <= 160 ? text : text.slice(0, 159).replace(/[\uD800-\uDBFF]$/, "") + "…"
@@ -69,6 +70,7 @@ export function activity() {
         if (event.status === "completed") {
           const count = event.result?.metadata?.matches
           if (Number.isSafeInteger(count) && count >= 0) call.count = count
+          if (call.updates && event.result?.metadata?.truncated === true) call.truncated = true
         }
       }
       item.calls.push(call)

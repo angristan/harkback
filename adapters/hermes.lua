@@ -69,17 +69,26 @@ function read(rows)
     return {complete = true, items = messages}
 end
 
-return {
-    json_column = "event",
-    inventory_sql = [[
+local function inventory(filter)
+    return [[
         SELECT id, group_concat(token, ';') AS revision FROM (
             SELECT s.id AS id,
                    json_array(s.transcript_revision, s.rewind_count, m.id, m.timestamp,
                               m.role, m.active, m.message_uid) AS token
-    ]] .. eligible .. [[
+    ]] .. eligible .. filter .. [[
             ORDER BY s.id, m.id
         ) GROUP BY id ORDER BY id
-    ]],
+    ]]
+end
+
+return {
+    json_column = "event",
+    inventory_sql = inventory(""),
+    verify_sql = inventory(" AND m.session_id = ?1"),
+    times_sql = [[
+        SELECT CAST(m.id AS TEXT) AS id,
+               CAST(CAST(m.timestamp * 1000 AS INTEGER) AS TEXT) AS created_ms
+    ]] .. eligible .. " AND m.session_id = ?1",
     -- Hermes prefixes structured content with NUL + "json:". Slice as
     -- bytes: SQLite text functions can stop at the leading NUL.
     messages_sql = [[

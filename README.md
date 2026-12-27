@@ -88,6 +88,17 @@ h="$out/bin/harkback"
   matches](#hybrid-search). Both modes encode the query once.
 * `explore-all` adds neighboring passages and an optional second match.
   Look for corrections and alternative explanations before citing a result.
+* `updates` searches for the user's own words across conversations.
+  Use a few terms the user might repeat, such as `Dover ferry`. Each term
+  must appear in the same indexed user fragment. A reply cannot supply a
+  missing term. Queries accept 1–16 distinct tokens and up to 4,096 bytes.
+  The engine examines up to 256 matching passages per collection before
+  filtering by role. It keeps the last matching fragment it saw in each
+  source, checks the source revision and returns up to ten sources.
+  Dated hits come first, newest first. Library and source IDs break ties.
+  `truncated: true` means the scan or result limit was exceeded, or a
+  source changed and was skipped. Even an empty result can be incomplete.
+  Try narrower terms, another spelling or a hybrid search for paraphrases.
 * `read` takes a hit's `library` and `source`. It checks the adapter and
   recorded revision, then reconstructs messages from the original source.
   Use `--message ID` to read one message. To read a question and its replies,
@@ -99,6 +110,11 @@ h="$out/bin/harkback"
   and up to one more exchange. `followup` identifies the next user message
   when present. Compare the exchanges before citing a decision: the next
   question may change topics, and a correction may come later.
+  Use `--after ID` to page through all later user messages in that source,
+  even if they never mention the topic again. It accepts a user or assistant
+  message ID and returns `messages: []` if there are no later user messages.
+  For OpenClaw, one source covers only 256 sequence numbers.
+  Use `updates` to check other ranges and conversations.
   Choose one filter and repeat it for every page.
   A page contains up to 16 fragments and 8,192 text bytes.
   If `next` is present, repeat the same command with `--cursor NEXT`.
@@ -109,8 +125,25 @@ h="$out/bin/harkback"
   if all the indexed messages and the title pass the original revision
   check. For `--turn` and `--context`, the indexed messages must also
   include the user message that ends the requested range. This prevents
-  a partial reply from looking complete. Whole-chat reads, new messages
+  a partial reply from looking complete. Whole-chat reads, `--after`, new messages
   and edits to the indexed history must wait for the next sync.
+
+For example, after discussing the car and pedestrian queues, resolve
+“And the other group?” from the current conversation before searching.
+If the last answer covered cars, try:
+
+```sh
+"$h" find library.json 'ferry pedestrians queue location'
+"$h" read library.json chat "$source" --context "$message"
+"$h" read library.json chat "$source" --after "$message"
+"$h" updates library.json 'ferry'
+```
+
+Use the search hit's library, source and `message_id` in the read commands.
+Open a possible correction with `--context` to see what the user meant.
+A more recent question about the ferry may leave the decision unchanged.
+`created_ms` on read fragments and update hits dates that message in Unix
+milliseconds when available. File adapters leave it out.
 
 ### Hybrid conversations and keyword-only notes
 
@@ -161,6 +194,7 @@ sync reports, try:
 ```sh
 "$h" query "$socket" find 'ferry'
 "$h" query "$socket" explore-all 'ferry'
+"$h" query "$socket" updates 'Dover ferry'
 printf '%s' 'ferry schedule' | "$h" query "$socket" suggest
 "$h" query "$socket" read notes 'Trips/Dover.md'
 ```
@@ -296,9 +330,10 @@ defines `discover(rows)` and `read(rows)`, and returns two required SQL strings:
   up to 128 characters from `session_v2.title` and the latest indexed message
   update time. An assistant message with an empty inline content array
   and no stored text parts still contributes its ID, role and position.
-  Its timestamp is ignored so finishing a tool call leaves earlier
+  Its update time is ignored so finishing a tool call leaves earlier
   citations valid. Adding text to either representation changes the
-  revision. Re-sync after updating the adapter.
+  revision. The adapter also tracks `session_message.time_created`.
+  Re-sync after updating the adapter.
 * `messages_sql` receives one bound session ID (`?1`). `read` returns the
   same envelope with ordered `{id, role, text}` messages. Roles are `user`
   or `assistant`. An empty message list removes prior passages for the session.
@@ -309,6 +344,12 @@ message queries.
 
 * `verify_sql` must give `discover` exactly the inventory rows for that
   source, in the same order. The host checks for one matching record.
+* `times_sql` returns two text columns, `id` and `created_ms`, in that
+  order. Use the same message IDs as `read`, one per timestamp. Use Unix
+  milliseconds as decimal text, or NULL for unknown dates. The inventory
+  revision must cover these times. OpenCode and OpenClaw store milliseconds;
+  Hermes stores seconds. The host checks revisions and looks up times
+  in the same transaction. Adapters without this query still work.
 * `message_sql` also takes the message ID as `?2`. Use it only when the
   adapter can reconstruct that message independently. OpenClaw verifies
   the entire 256-sequence range before decoding the selected event.

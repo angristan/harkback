@@ -13,10 +13,10 @@ priv fn member(marks: Vec<Mark>, id: str) -> Mark fails { tallyho.Error } {
 
 // Only an indexed, still-current ID can be read. Resolve file paths from
 // fresh host discovery and bind SQL parameters within the same transaction.
-priv fn original_source(item: Collection, state: State, id: str, mode: ReadMode, message: str,
-                        mut prefix: bool) -> tallyho.PassageSource
+priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadMode, message: str,
+                        mut prefix: bool, mut times: Map<str, u64>) -> tallyho.PassageSource
     needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
-    let prior = member(state.sources, id)?
+    let id = prior.id
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
     if digest(script) != state.adapter { fail .Uncertain }
     let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
@@ -40,10 +40,11 @@ priv fn original_source(item: Collection, state: State, id: str, mode: ReadMode,
     let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
     let target = if config.get_view("verify_sql").is_some() { id.clone() } else { "" }
     discover(mut db, mut vm, config, mut now, target)?
+    if config.get_view("times_sql").is_some() { times = message_times(mut db, config, id)? }
     if member(now.sources, id)?.revision != prior.revision {
         // An append need not invalidate a completed exchange. Reconstruct
         // precisely the indexed prefix, never including unindexed messages.
-        if mode is .Source || !config.get_view("prefix_sql").is_some() { fail .Uncertain }
+        if mode is .Source || mode is .After || !config.get_view("prefix_sql").is_some() { fail .Uncertain }
         let .Some(point) = prior.checkpoint else { fail .Uncertain }
         let earlier = State { adapter: state.adapter.clone(), database: state.database.clone() }
         discover(mut db, mut vm, config, mut earlier, id, point)?
@@ -66,7 +67,10 @@ priv fn original_source(item: Collection, state: State, id: str, mode: ReadMode,
 }
 
 @derive(std.Json)
-priv struct Fragment { id: str, role: str, text: str, start: u64, end: u64 }
+priv struct Fragment {
+    id: str, role: str, text: str, start: u64, end: u64
+    @std.Json(omit_empty: true) created_ms: Option<u64> = .None
+}
 
 @derive(std.Json)
 priv struct Reading {
@@ -78,16 +82,19 @@ priv struct Reading {
 }
 
 @derive(Copy)
-priv enum ReadMode { Source, Message, Turn, Context }
+priv enum ReadMode { Source, Message, Turn, Context, After }
 
 priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor: str) -> Reading
     needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
     let state = bound_state(item)?
+    let prior = member(state.sources, id)?
     // Bind the offset to this source, adapter, view and index snapshot.
+    // A metadata-only sync may preserve the passage index generation.
     let fields: Vec<str> = [item.name.clone(), state.database.clone(), state.adapter.clone(),
-                                     state.manifest.clone(), id.clone(), message.clone()]
+                            state.manifest.clone(), id.clone(), prior.revision.clone(), message.clone()]
     if mode is .Turn { fields.push("turn") }
     if mode is .Context { fields.push("context") }
+    if mode is .After { fields.push("after") }
     let key = digest(std.json.encode(fields))
     let offset: u64 = 0
     if !cursor.is_empty() {
@@ -96,13 +103,26 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
         offset = std.text.parse_u64(pair.after) catch { _ => fail tallyho.Error.Invalid }
     }
     let prefix = false
-    let source = original_source(item, state, id, mode, message, mut prefix)?
+    let times = Map.new<str, u64>()
+    let source = original_source(item, state, prior, mode, message, mut prefix, mut times)?
     if source.messages.is_empty() { fail .Missing }
     let chunks = tallyho.split_passages(source.messages,
         tallyho.PassageOptions { max_bytes: 8192, max_messages: 1 })?
     let out = Reading { library: item.name.clone(), source: id.clone() }
     let bytes: u64 = 0
     let limit = chunks.len()
+    // Review later user messages even when they never repeat the subject.
+    // Resolve the anchor before accepting an empty tail or a continuation.
+    if mode is .After {
+        let first: u64 = 0
+        while first < limit && chunks[first].parts[0].message_id != message { first += 1 }
+        if first == limit { fail .Missing }
+        let role = chunks[first].parts[0].role
+        if role != "user" && role != "assistant" { fail .Missing }
+        while first < limit && chunks[first].parts[0].message_id == message { first += 1 }
+        if cursor.is_empty() { offset = first }
+        else if offset < first || offset >= limit || chunks[offset].parts[0].role != "user" { fail .Invalid }
+    }
     if mode is .Turn || mode is .Context {
         // Recompute the whole range and follow-up ID even on continuation pages.
         let first: u64 = 0
@@ -124,10 +144,11 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
         if prefix && limit == chunks.len() { fail .Uncertain }
         offset = std.num.max(offset, first)
     }
-    if offset >= limit { fail .Missing }
+    if offset >= limit && !(mode is .After) { fail .Missing }
     for i in offset..limit {
         let chunk = chunks[i]
         let part = chunk.parts[0]
+        if mode is .After && part.role != "user" { continue }
         if mode is .Message && part.message_id != message {
             if out.messages.is_empty() { continue }
             break
@@ -139,10 +160,10 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
         bytes += chunk.text.len()
         out.messages.push(Fragment {
             id: part.message_id.clone(), role: part.role.clone(), text: chunk.text.clone(),
-            start: part.start, end: part.end
+            start: part.start, end: part.end, created_ms: times.lookup(part.message_id)
         })
     }
-    if out.messages.is_empty() { fail .Missing }
+    if out.messages.is_empty() && !(mode is .After) { fail .Missing }
     move out
 }
 
@@ -161,6 +182,7 @@ priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2) -> Reading
                 "--message" => .Message,
                 "--turn" => .Turn,
                 "--context" => .Context,
+                "--after" => .After,
                 _ => fail tallyho.Error.Invalid,
             }
             message = args[i + 1].clone()

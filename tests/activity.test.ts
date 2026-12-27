@@ -316,3 +316,69 @@ test("a failed read of the active conversation shows its saved error", async () 
   await row.props.onPress()
   expect(gui.specs.dialog.render().children[2].children).toContain("Saved failure")
 })
+
+test("updates keep their query, UTC timestamps and truncation notice when reopened from history", async () => {
+  const gui = desktop()
+  const log = activity()
+  log.prompt(prompt as any)
+  log.context(context() as any)
+  const input = { query: "sleeper refund", mode: "updates" }
+  const metadata = { matches: 2, truncated: true }
+  log.after({ ...call, input, result: { metadata } } as any)
+  gui.set(log.list(sessionID))
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  expect(gui.footer().children[2].props.label).toBe("Updates · sleeper refund · Incomplete")
+  const hit = { library: "chat", source: "thread", created_ms: 1000, passage: { ordinal: 4, text: "Refund approved." } }
+  const output = { hits: [hit, { ...hit, source: "older", created_ms: undefined }], truncated: true }
+  const message = { ...saved, content: [{ ...part, state: { ...part.state, input, metadata,
+    content: [{ type: "text", text: JSON.stringify(output) }] } }] }
+  gui.pages.push({ data: [message, { type: "user" }] }, { data: message })
+  gui.specs.menu.run(saved.id, { sessionId: "s", role: "assistant" })
+  await gui.flush()
+  const row = gui.specs.dialog.render().children[1]
+  expect(row.props.label).toBe("Updates · sleeper refund · Incomplete")
+  await row.props.onPress()
+  const details = gui.specs.dialog.render().children[2].children
+  expect(details[0].children[0]).toBe(input.query)
+  expect(details.slice(1)).toEqual(["chat / thread · 1970-01-01 00:00:01.000 UTC", "Refund approved.",
+    "chat / older", "Refund approved.", "Incomplete search. A limit was reached or a source changed."])
+  details[0].children[1].props.onPress()
+  expect(gui.specs.dialog.render().children[2].children[1]).toContain('"mode": "updates"')
+})
+
+test("a truncated scan with no user hits cannot rule out a correction", async () => {
+  const gui = desktop()
+  gui.set([{ prompt: "u", suggested: [], calls: [{ ...call, updates: true }] }])
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  gui.pages.push({ data: { ...saved, content: [{ ...part, state: { ...part.state,
+    input: { query: "ferry", mode: "updates" },
+    content: [{ type: "text", text: JSON.stringify({ hits: [], truncated: true }) }] } }] } })
+  await gui.footer().children[2].props.onPress()
+  const text = JSON.stringify(gui.specs.dialog.render())
+  expect(text).toContain("Incomplete search")
+  expect(text).not.toContain("No matches")
+})
+
+test("after reads label the anchor, dated fragments and empty results", async () => {
+  const gui = desktop()
+  const tool = "memory_read"
+  const input = { library: "chat", source: "thread", after: "u1" }
+  gui.set([{ prompt: "u", suggested: [], calls: [{ ...call, tool }] }])
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const inspect = async (messages: object[]) => {
+    gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: { ...part.state, input,
+      content: [{ type: "text", text: JSON.stringify({ messages }) }] } }] } })
+    await gui.footer().children[2].props.onPress()
+    return gui.specs.dialog.render().children[2].children
+  }
+  const details = await inspect([{ role: "user", text: "Second.", created_ms: 0 }, { role: "user", text: "Third." }])
+  expect(details[0].children[0]).toBe("chat / thread / After: u1")
+  expect(details.slice(1)).toEqual(["user · 1970-01-01 00:00:00.000 UTC", "Second.", "user", "Third."])
+  expect((await inspect([])).slice(1)).toEqual(["No later user messages in this indexed source."])
+})

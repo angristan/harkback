@@ -12,7 +12,10 @@ priv struct Result { library: str, source: str, passage: Passage, after: Vec<Pas
 @derive(std.Json)
 priv struct Results { hits: Vec<Result> }
 @derive(std.Json)
-priv struct Fragment { id: str, role: str, text: str, start: u64, end: u64 }
+priv struct Fragment {
+    id: str, role: str, text: str, start: u64, end: u64
+    created_ms: Option<u64> = .None
+}
 @derive(std.Json)
 priv struct Reading {
     messages: Vec<Fragment>
@@ -58,6 +61,7 @@ test "unified lookup follows citations to authoritative notes and individual mes
         reject(["read", config.clone(), "notes", "a.md", "--turn", "body"])?
         for id in ["title", "body"] {
             reject(["read", config.clone(), "notes", "a.md", "--context", id.clone()])?
+            reject(["read", config.clone(), "notes", "a.md", "--after", id.clone()])?
         }
         reject(["read", config.clone(), "chat", "a", "--message", "hidden"])?
         reject(["read", config.clone(), "chat", "sub"])?
@@ -82,7 +86,7 @@ test "read a user turn with consecutive replies, stopping before the next questi
         let db = seed(f)?
         defer bsqlite.Database.close(move db)
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('a2','a','assistant',4,1,'{"content":[{"type":"text","text":"Near the station."}]}'),
               ('q2','a','user',5,1,'{"text":"Unanswered?"}'),
               ('q3','a','user',6,1,'{"text":"Another topic?"}'),
@@ -138,7 +142,7 @@ test "context pages keep one follow-up across split user messages and stop befor
         defer bsqlite.Database.close(move db)
         let text = std.text.repeat("été", 2000)
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('ask','a','user',4,1,'{"text":"$text"}'),
               ('reply','a','assistant',5,1,'{"content":[{"type":"text","text":"First."}]}'),
               ('again','a','user',6,1,'{"text":"$text"}'),
@@ -167,7 +171,7 @@ test "context pages keep one follow-up across split user messages and stop befor
         let rest = std.json.decode<Reading>(end)?
         assert rest.next.is_none() && rest.messages[0].start == start.messages[0].end
         let _ = db.exec("""
-            INSERT INTO session_message VALUES ('tail','a','user',10,2,'{"text":"Unindexed."}');
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES ('tail','a','user',10,2,'{"text":"Unindexed."}');
         """)?
         assert invoke(exact, 0)? == end
         let ids: Vec<str> = []
@@ -203,7 +207,7 @@ test "turn cursors stay inside the same exchange across long questions and repli
         defer bsqlite.Database.close(move db)
         let text = std.text.repeat("été", 2000)
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('ask','a','user',4,1,'{"text":"$text"}'),
               ('reply','a','assistant',5,1,'{"content":[{"type":"text","text":"$text"}]}'),
               ('other','a','user',6,1,'{"text":"Next topic?"}');
@@ -256,7 +260,7 @@ test "verified OpenCode prefixes serve only exact messages and closed exchanges 
         let config = "${f.root}/library.json"
         write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('q2','a','user',4,1,'{"text":"Second?"}'),
               ('answer','a','assistant',5,1,'{"content":[{"type":"text","text":"Correction."}]}'),
               ('q3','a','user',6,1,'{"text":"Third?"}');
@@ -270,7 +274,7 @@ test "verified OpenCode prefixes serve only exact messages and closed exchanges 
         let both = invoke(context, 0)?
         assert both.contains("Correction.")
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('tail','a','assistant',7,2,'{"content":[{"type":"text","text":"Unindexed."}]}');
         """)?
         assert invoke(message, 0)? == original
@@ -314,7 +318,7 @@ test "finishing a textless tool call preserves citations until readable content 
         let config = "${f.root}/library.json"
         write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('q2','a','user',4,2,'{"text":"Next?"}'),
               ('call','a','assistant',5,3,'{"content":[]}');
             INSERT INTO session_part VALUES ('call','a',0,'tool',3,'{"text":"private"}');
@@ -332,7 +336,7 @@ test "finishing a textless tool call preserves citations until readable content 
         assert sync(f)?.extracted == 0
         let _ = db.exec("""
             UPDATE session_message SET time_updated=5 WHERE id='call';
-            INSERT INTO session_message VALUES ('next','a','user',6,6,'{"text":"More?"}');
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES ('next','a','user',6,6,'{"text":"More?"}');
         """)?
         assert invoke(message, 0)? == original
         assert invoke(turn, 0)? == exchange
@@ -349,7 +353,7 @@ test "finishing a textless tool call preserves citations until readable content 
             reject(turn)?
             let _ = db.exec("""
                 DELETE FROM session_message WHERE id='call';
-                INSERT INTO session_message VALUES ('call','a','assistant',5,5,'{"content":[]}');
+                INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES ('call','a','assistant',5,5,'{"content":[]}');
                 UPDATE session_part SET type='tool' WHERE message_id='call';
             """)?
             assert invoke(message, 0)? == original

@@ -81,6 +81,7 @@ priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, port: u64
     needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
     if (args.any { arg => arg.contains("\u{0000}") }) { fail tallyho.Error.Invalid }
     if args.len() == 2 {
+        if args[0] == "updates" { return std.json.encode(updates(lib, args[1], mut readers, true, context.deadline)?) }
         let hybrid = hybrid_request(args)
         if hybrid && port == 0 { fail tallyho.Error.Invalid }
         let suggesting = suggestion(args[0])

@@ -11,6 +11,7 @@ const read = Schema.Struct({
   message: Schema.optionalKey(Schema.NonEmptyString),
   turn: Schema.optionalKey(Schema.NonEmptyString),
   context: Schema.optionalKey(Schema.NonEmptyString),
+  after: Schema.optionalKey(Schema.NonEmptyString),
   cursor: Schema.optionalKey(Schema.NonEmptyString),
 })
 
@@ -44,12 +45,9 @@ export default Plugin.define({
   async setup(ctx) {
     const { port, autoRecall, socket, hybridSocket, followupRecall } = ctx.options
     const lookup = createLookup(ctx.options)
-    const search = Schema.Struct({
-      query: Schema.NonEmptyString,
-      mode: Schema.optionalKey(Schema.Literals(socket === undefined
-        ? ["lexical", "semantic", "hybrid"]
-        : hybridSocket === undefined ? ["lexical"] : ["lexical", "hybrid"])),
-    })
+    const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
+      : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
+    const preference = hybridSocket !== undefined || port !== undefined ? " Prefer hybrid for these follow-ups." : ""
     const hybrid = autoRecall === "experimental-hybrid"
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
       throw new Error('Harkback autoRecall must be a boolean, "references" or "experimental-hybrid".')
@@ -86,24 +84,34 @@ export default Plugin.define({
     }
 
     async function run(command: ManualCommand, args: string[], signal: AbortSignal) {
-      const { hits, library: name, source, messages, followup, next } = await lookup(command, args, signal)
-      const result = command === "read" ? { library: name, source, messages, followup, next } : { hits }
+      const { hits, truncated, library: name, source, messages, followup, next } = await lookup(command, args, signal)
+      const result = command === "read" ? { library: name, source, messages, followup, next }
+        : command === "updates" ? { hits, truncated } : { hits }
       const content = JSON.stringify({ warning, ...result })
-      return command === "read" ? { content } : { content, metadata: { matches: hits.length } }
+      if (command === "read") return { content }
+      const metadata = command === "updates" ? { matches: hits.length, truncated } : { matches: hits.length }
+      return { content, metadata }
     }
 
     await ctx.tool.transform((editor) => {
       for (const [name, command, description] of [
-        ["memory_search", "find", "Find matching passages in the configured library."],
-        ["memory_explore", "explore-all", "Repeat the same query and mode to see neighboring passages. Check for later corrections before citing a decision that may have changed."],
+        ["memory_search", "find", `Find past passages. Rephrase vague follow-ups with just the topic, specific alternative and current intent from this chat.${preference} Compare several plausible hits. Verify the user's decision with memory_read. To check for later changes across chats, use mode "updates" with a few shared keywords. All must match one user fragment. If truncated, a limit was reached or a source changed. Read newer mentions in context before treating them as corrections.`],
+        ["memory_explore", "explore-all", "Repeat a regular search with the same query and mode to compare neighboring passages. Check for later corrections before citing a decision."],
       ] as const) {
         editor.add({
           name,
           description: `${description} Defaults to lexical search. ${warning}`,
-          input: search,
+          input: Schema.Struct({
+            query: Schema.NonEmptyString,
+            mode: Schema.optionalKey(Schema.Literals(command === "find" ? [...modes, "updates"] as const : modes)),
+          }),
           options: { codemode: false },
           async execute({ query, mode = "lexical" }, { signal }) {
             if (mode === "lexical") return run(command, [query], signal)
+            if (mode === "updates") {
+              if (command !== "find") throw new Error("Use updates only with memory_search.")
+              return run("updates", [query], signal)
+            }
             if (mode === "hybrid" && hybridSocket !== undefined) {
               return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal)
             }
@@ -116,7 +124,7 @@ export default Plugin.define({
 
       editor.add({
         name: "memory_read",
-        description: `Read a source page. Pass one message_id as context to see a user or assistant message, its consecutive replies and the next exchange. Check that followup for revisions or a topic change; later changes may exist. Use turn for just a user message and its replies, or message for one message. Repeat the same filter with next as cursor. ${warning}`,
+        description: `Read a source page. Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after for later user messages only in this indexed source, turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
         input: read,
         options: { codemode: false },
         async execute(input, { signal, sessionID }) {

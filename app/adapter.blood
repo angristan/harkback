@@ -53,6 +53,26 @@ priv fn adapter_rows(mut db: bsqlite.Database, config: lua.Value, key: str, id: 
     db.query_params(sql, params.view_of()) catch { _ => fail tallyho.Error.Invalid }
 }
 
+// Time is evidence about one message, never a proxy based on the last
+// edit of its source. Unknown dates stay absent, including on file adapters.
+priv fn message_times(mut db: bsqlite.Database, config: lua.Value, id: str) -> Map<str, u64>
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    let rows = adapter_rows(mut db, config, "times_sql", id, "")?
+    if rows.columns.len() != 2 || rows.columns[0].name != "id" || rows.columns[1].name != "created_ms" { fail .Invalid }
+    let times = Map.new<str, u64>()
+    for i in 0..rows.len() {
+        let .Some(key) = rows.cell(i, 0) else { fail .Invalid }
+        let .Some(value) = rows.cell(i, 1) else { fail .Invalid }
+        if value is .Null { continue }
+        let .Some(name) = key.as_str() else { fail .Invalid }
+        let .Some(stamp) = value.as_str() else { fail .Invalid }
+        let ms = std.text.parse_u64(stamp) catch { _ => fail tallyho.Error.Invalid }
+        if name.is_empty() || times.contains(name) || ms > 253402300799999 { fail .Invalid }
+        times.insert(name.clone(), ms)
+    }
+    move times
+}
+
 priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mut next: State,
                  id: str = "", checkpoint: str = "")
     needs { std.sys.Fs } fails { tallyho.Error } {

@@ -51,7 +51,7 @@ local inventory_sql = [[
                      AND json_type(m.data, '$.content') = 'array'
                      AND json_array_length(m.data, '$.content') = 0
                 THEN NULL ELSE CAST(m.time_updated AS TEXT) END AS updated,
-           json_array(m.id, m.type, m.seq, p.ordinal, p.time_updated) AS revision
+           json_array(m.id, m.type, m.seq, p.ordinal, p.time_updated, m.time_created) AS revision
     FROM session_v2 s
     JOIN session_message m ON m.session_id = s.id
     LEFT JOIN session_part p ON p.session_id = s.id AND p.message_id = m.id
@@ -89,6 +89,10 @@ local messages = [[
 local by_message = " ORDER BY seq, section, ordinal"
 return {
     inventory_sql = inventory_sql .. order,
+    times_sql = [[
+        SELECT id, CAST(time_created AS TEXT) AS created_ms FROM session_message
+        WHERE session_id = ?1 AND type IN ('user', 'assistant')
+    ]],
     verify_sql = single .. order,
     prefix_sql = single .. through .. order,
     messages_sql = messages .. by_message,

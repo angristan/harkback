@@ -12,7 +12,8 @@ point `package` at this directory. Use absolute paths on the OpenCode server.
 Enable the Harkback GUI plugin in OpenCode Desktop if it asks for trust.
 Click **Memory** below a reply to see which references the plugin suggested,
 how long automatic recall took and which searches or reads the agent ran.
-Search rows show the query and match count. Click a suggested source to
+Search rows show the query and match count. **Updates** marks a search
+for matching user messages. Click a suggested source to
 reveal its full path and message ID, when available.
 **Source read** means a completed `memory_read` in the same turn opened
 that library and source. It may have opened a different message or found
@@ -77,7 +78,7 @@ Only explicit manual hybrid searches use `hybridSocket`. Its parent
 directory must be private and owned by the user running OpenCode, as
 must the socket. Keep both paths under trusted directories. If the
 encoder or vector index is unavailable, the call fails. Retry with
-keywords on the default lexical mode. `memory_read` and automatic
+keywords on the default lexical mode. `updates` searches, `memory_read` and automatic
 suggestions always use `socket`. The indexes update independently,
 so a recent change may appear in one before the other.
 
@@ -105,24 +106,43 @@ If the two methods prefer different passages in a hit, inspect both
 
 ## Use the tools
 
-1. Call `memory_search` with `query` and optional `mode` (default `lexical`).
-2. If a decision may have changed, call `memory_explore` with the same
-   query and mode. Check neighboring passages for corrections before
-   citing the decision. A close match can describe an earlier proposal.
-3. Pass a hit's `library` name and `source` ID to `memory_read`. For
-   conversations, pass a user or assistant part's `message_id` as `context`.
-   The reader starts at that message, includes consecutive assistant
-   replies and continues through at most one more exchange. `followup`
-   identifies the next user message, even if it falls on a later page.
-   Desktop marks it **Next exchange**. Check whether it changes the earlier
-   answer or starts another topic. Corrections can also appear further on.
-   For a narrower read, pass a user ID as `turn` to stop before the next
-   question, or any message ID as `message` for that message alone.
-   To continue a page, pass `next` as `cursor` and repeat the same filter.
-   Reopen the source if its index changed between pages.
+Update the Harkback binary or primary daemon before the plugin. Older
+readers may reject `updates`, `--after` or `--context`.
 
-Update the Harkback binary or daemon before the plugin. Older readers
-reject the `--context` filter.
+1. Call `memory_search` with `query` and optional `mode` (default `lexical`).
+   For a vague follow-up, use just enough of the current conversation to
+   name the subject, distinguish the alternative and say what the user wants
+   to know. Prefer `hybrid` for these queries when configured. The agent
+   writes the query explicitly. The plugin sends it as written.
+2. Compare several plausible hits. To see neighboring passages, repeat a
+   regular search with `memory_explore` using the same query and mode.
+3. Verify what the user decided. Pass the hit's `library`, `source` and
+   a user or assistant part's `message_id` as `context` to `memory_read`.
+   The reader includes that message, consecutive assistant replies and at
+   most one more exchange. `followup` identifies the next user message,
+   even on a later page. Desktop marks it **Next exchange**. Check whether
+   it revises the decision or changes the subject.
+
+To check further in the same source, pass the original `message_id` as
+`after`. This lists only later user messages in source order. An empty
+`messages` array means the indexed source has no later user messages.
+Use `turn` for one user message and its replies or `message` for a single
+message. Choose only one filter. Repeat it with `next` as `cursor` to
+continue a page. Reopen the source if its index changed between pages.
+
+To check across conversations, call `memory_search` with `mode: "updates"`
+and a few distinctive keywords likely to appear in both versions. All query
+tokens must match literally in the same indexed user fragment. Harkback
+checks up to 256 matching passages per collection before filtering by role.
+It returns the last matching user fragment it saw per source, up to 10
+sources, with dated matches first. `truncated: true` means a limit was
+reached or a changed source was skipped. Narrow the query or retry after
+sync. This mode uses no embedding service and is unavailable in
+`memory_explore`. Read each candidate in context. A newer mention may
+leave the decision unchanged, and a correction can use different words.
+
+Update hits and read fragments can include `created_ms` (Unix milliseconds).
+Desktop shows these timestamps in UTC when available.
 
 Only enable the plugin where the agent may read the entire configured library.
 The plugin logs no content. In standalone mode, manual queries and IDs

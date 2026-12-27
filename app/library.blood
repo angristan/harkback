@@ -100,10 +100,8 @@ priv fn close_reader(move reader: Reader) {
     tallyho.close(move index)
 }
 
-priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: State,
-                       q: tallyho.PassageQuery, rerank: bool = false) -> SearchPage
+priv fn reader_for(mut readers: Vec<Reader>, root: str) -> u64
     needs { std.sys.Fs } fails { tallyho.Error } {
-    if !reuse { return lookup(root, state, q, rerank)? }
     for i in 0..readers.len() {
         if readers[i].root != root { continue }
         let _ = tallyho.reload_if_changed("$root/index", mut readers[i].index) catch {
@@ -114,11 +112,19 @@ priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: 
                 fail e
             }
         }
-        return search_index(readers[i].index, state, q, rerank)?
+        return i
     }
     let index = tallyho.open_index("$root/index")?
     readers.push_linear(Reader { root: root.clone(), index: move index })
-    search_index(readers[readers.len() - 1].index, state, q, rerank)?
+    readers.len() - 1
+}
+
+priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: State,
+                       q: tallyho.PassageQuery, rerank: bool = false) -> SearchPage
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    if !reuse { return lookup(root, state, q, rerank)? }
+    let at = reader_for(mut readers, root)?
+    search_index(readers[at].index, state, q, rerank)?
 }
 
 priv fn suggest(lib: Library, query: str, port: u64) -> Results

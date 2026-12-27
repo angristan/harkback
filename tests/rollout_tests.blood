@@ -39,6 +39,14 @@ test "Codex indexes visible events once and rolls back attachment turns" {
         assert hits(f, "hiddenpayload")?.is_empty()
         assert hits(f, "obsoletepayload")?.is_empty()
         assert sync(f)?.extracted == 0
+        let path = "${f.root}/library"
+        write(path, std.json.encode(Catalog { sources: [link(f, "code")?] }))?
+        let query: Vec<str> = ["updates", path.clone(), "Où"]
+        let found = std.json.decode<Updates>(invoke(query, 0)?)?
+        assert !found.truncated && found.hits.len() == 1 && found.hits[0].created_ms.is_none()
+        std.sys.Fs.remove("${f.source}/$name")?
+        let gone = std.json.decode<Updates>(invoke(query, 0)?)?
+        assert gone.truncated && gone.hits.is_empty()
     }
 }
 

@@ -85,12 +85,12 @@ test "serve pages turns and context at the fragment limit with distinct cursors"
         defer bsqlite.Database.close(move db)
         for i in 4..19 {
             let _ = db.exec("""
-                INSERT INTO session_message VALUES
+                INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
                   ('reply$i','a','assistant',$i,1,'{"content":[{"type":"text","text":"Still replying."}]}');
             """)?
         }
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('next','a','user',19,1,'{"text":"Next question?"}'),
               ('answer','a','assistant',20,1,'{"content":[{"type":"text","text":"Next answer."}]}'),
               ('later','a','user',21,1,'{"text":"Another question?"}');
@@ -127,6 +127,13 @@ test "serve pages turns and context at the fragment limit with distinct cursors"
         let follow = std.json.decode<Reading>(invoke(context, 0)?)?
         assert (follow.followup ?? "") == "next" && follow.next.is_none()
         assert follow.messages.len() == 2 && follow.messages[0].id == "next" && follow.messages[1].id == "answer"
+        let later = invoke(["query", socket.clone(), "read", "chat", "a", "--after", "m2"], 0)?
+        let questions = std.json.decode<Reading>(later)?
+        assert questions.messages.len() == 2 && questions.messages[1].id == "later"
+        let results = invoke(["query", socket.clone(), "updates", "question"], 0)?
+        let changes = std.json.decode<Updates>(results)?
+        assert changes.hits.len() == 1 && changes.hits[0].passage.parts[0].message_id == "later"
+        reject_query(socket, ["updates", "question", "bad"])?
     }
 }
 

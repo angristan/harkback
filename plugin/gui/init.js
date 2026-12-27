@@ -50,8 +50,17 @@ function libraryName(name) {
 }
 
 function anchor(ref) {
+  if (ref.after) return `After: ${ref.after}`
   if (ref.context) return `Context: ${ref.context}`
   return ref.turn ? `Turn: ${ref.turn}` : ref.message
+}
+
+function dated(label, ms) {
+  if (!Number.isSafeInteger(ms)) return label
+  const time = new Date(ms)
+  if (!Number.isFinite(time.getTime())) return label
+  const date = time.toISOString().replace("T", " ").replace("Z", " UTC")
+  return label ? `${label} · ${date}` : date
 }
 
 function suggested(ref, index, open, opened, onPress) {
@@ -68,11 +77,11 @@ function suggested(ref, index, open, opened, onPress) {
 
 function callRow(key, call, onPress, selected = false) {
   const read = call.tool === "memory_read"
-  const title = read ? "Read" : call.tool === "memory_explore" ? "Explore" : "Search"
+  const title = read ? "Read" : call.tool === "memory_explore" ? "Explore" : call.updates ? "Updates" : "Search"
   const ref = call.opened
   const detail = call.current ? "This conversation" : ref ? sourceName(ref) : call.query || ""
   const matches = call.count == null ? "" : call.count === 1 ? "1 match" : `${call.count} matches`
-  const status = call.failed ? "Failed" : ref ? libraryName(ref.library) : matches
+  const status = call.failed ? "Failed" : ref ? libraryName(ref.library) : call.truncated ? "Incomplete" : matches
   const label = [title, ref ? ref.source : detail, status].filter(Boolean).join(" · ")
   const cells = [
     ui.icon(read ? "file-document" : "magnifying-glass", { size: 14, color: "icon-weak" }),
@@ -114,9 +123,9 @@ function details(part, raw, toggle) {
     rows.push(body(state.error && state.error.message || text || "Lookup failed."))
   } else if (output && Array.isArray(output.hits) &&
       output.hits.every(hit => hit && hit.passage && typeof hit.passage.text === "string")) {
-    if (!output.hits.length) rows.push(title("No matches"))
+    if (!output.hits.length && !output.truncated) rows.push(title("No matches"))
     for (const hit of output.hits) {
-      rows.push(title(`${hit.library} / ${hit.source}`))
+      rows.push(title(dated(`${hit.library} / ${hit.source}`, hit.created_ms)))
       const seen = new Set()
       function passage(p, label) {
         if (!p || typeof p.text !== "string" || seen.has(p.ordinal)) return
@@ -130,11 +139,14 @@ function details(part, raw, toggle) {
       passage(hit.second_match && hit.second_match.passage, "Another match")
       passage(hit.other_passage, "Related passage")
     }
+    if (output.truncated) rows.push(title("Incomplete search. A limit was reached or a source changed."))
   } else if (output && Array.isArray(output.messages) &&
       output.messages.every(m => m && typeof m.text === "string" && typeof m.role === "string")) {
+    if (input.after && !output.messages.length) rows.push(title("No later user messages in this indexed source."))
     for (const m of output.messages) {
       if (output.followup && m.id === output.followup && !m.start) rows.push(title("Next exchange"))
-      if (m.role !== "note") rows.push(title(m.role))
+      const label = dated(m.role === "note" ? "" : m.role, m.created_ms)
+      if (label) rows.push(title(label))
       rows.push(body(m.text))
     }
     if (output.next) rows.push(title("This call retrieved one page. More text was available."))
@@ -285,6 +297,8 @@ module.exports = plugin.defineWindow(ctx => {
                 call.current = input.source === session.id
               } else if (p.name !== "memory_read") {
                 if (input && typeof input.query === "string") call.query = input.query.replace(/\s+/g, " ").trim()
+                if (input && input.mode === "updates") call.updates = true
+                if (call.updates && p.state.metadata && p.state.metadata.truncated === true) call.truncated = true
                 if (p.state.metadata && typeof p.state.metadata.matches === "number") call.count = p.state.metadata.matches
               }
               calls.push(call)

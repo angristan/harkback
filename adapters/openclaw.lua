@@ -76,6 +76,10 @@ local messages = [[
 return {
     json_column = "event",
     inventory_sql = inventory("transcript_events t", ""),
+    times_sql = [[
+        SELECT CAST(t.seq AS TEXT) AS id, CAST(t.created_at AS TEXT) AS created_ms
+        FROM ]] .. target .. [[ JOIN session_windows w ON w.session_id = t.session_id
+        WHERE t.message_role IN ('user', 'assistant') ]] .. range,
     verify_sql = inventory(target, range),
     messages_sql = messages .. " ORDER BY t.seq",
     -- Each event stands alone. Avoid decoding up to 255 unrelated

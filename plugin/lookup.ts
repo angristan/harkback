@@ -10,14 +10,14 @@ import { validID } from "./recall"
 const exec = promisify(execFile)
 const maxRequest = 32768
 const maxBuffer = 1024 * 1024
-export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "read"
+export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "updates" | "read"
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
-export function readArgs({ library, source, message, turn, context, cursor }: Reference & { cursor?: string }) {
-  if ([message, turn, context].filter(value => value !== undefined).length > 1) {
-    throw new Error("Use only one of message, turn or context.")
+export function readArgs({ library, source, message, turn, context, after, cursor }: Reference & { cursor?: string }) {
+  if ([message, turn, context, after].filter(value => value !== undefined).length > 1) {
+    throw new Error("Use only one of message, turn, context or after.")
   }
-  const id = message ?? turn ?? context
+  const id = message ?? turn ?? context ?? after
   // A note's source ID can include subdirectories, e.g. Paris/Plan.md.
   if (!validID(library) || !source.split("/").every(validID) || (id !== undefined && !validID(id))) {
     throw new Error("Invalid Harkback identifier.")
@@ -26,6 +26,7 @@ export function readArgs({ library, source, message, turn, context, cursor }: Re
   if (message !== undefined) args.push("--message", message)
   if (turn !== undefined) args.push("--turn", turn)
   if (context !== undefined) args.push("--context", context)
+  if (after !== undefined) args.push("--after", after)
   if (cursor !== undefined) args.push("--cursor", cursor)
   return args
 }
@@ -136,6 +137,7 @@ export function createLookup(options: Record<string, unknown>) {
       const result = JSON.parse(stdout)
       rejectedRead = command === "read" && result.error === "lookup failed"
       if ("error" in result || !Array.isArray(command === "read" ? result.messages : result.hits)) throw new Error()
+      if (command === "updates" && typeof result.truncated !== "boolean") throw new Error()
       return result
     } catch {
       // Neither transport's diagnostics, arguments nor response belong in the session.

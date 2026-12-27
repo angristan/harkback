@@ -1,0 +1,146 @@
+namespace harkback
+
+// A manual check for contrary evidence. Return the user's own words;
+// whether they revise a decision is for the reader to determine.
+@derive(std.Json)
+priv struct UpdateHit {
+    library: str
+    source: str
+    @std.Json(omit_empty: true) created_ms: Option<u64> = .None
+    passage: tallyho.PassageChunk
+}
+
+@derive(std.Json)
+priv struct Updates { hits: Vec<UpdateHit> = [], truncated: bool = false }
+
+priv fn user_match(doc: tallyho.TypedDocument, words: Set<str>, name: str)
+    -> Option<UpdateHit> fails { tallyho.Error } {
+    let parts = std.json.decode<Vec<tallyho.PassagePart>>(doc.stored) catch { _ => fail tallyho.Error.Corrupt }
+    if parts.is_empty() { fail .Corrupt }
+    // A user message always starts a passage; a split message may start
+    // several. Don't let a reply supply even one missing term.
+    let part = parts[0]
+    if part.role != "user" { return .None }
+    let source = ""
+    let ordinal = std.u64.MAX
+    let body = ""
+    for field in doc.fields {
+        if field.name == "source" && field.value is .Keyword(s) { source = s.clone() }
+        if field.name == "ordinal" && field.value is .I64(n) && n >= 0 { ordinal = n.to_u64() }
+        if field.name == "body" && field.value is .Text(s) { body = s.clone() }
+    }
+    if source.is_empty() || ordinal == std.u64.MAX || part.end <= part.start { fail .Corrupt }
+    let size = part.end - part.start
+    if size > body.len() || !body.is_char_boundary(size) { fail .Corrupt }
+    let text = body[0..size]
+    if overlap(words, text)? != words.len() { return .None }
+    .Some(UpdateHit {
+        library: name.clone(), source: move source,
+        passage: tallyho.PassageChunk { ordinal, text: text.clone(), parts: [part.clone()] }
+    })
+}
+
+// Never attach a live timestamp to stale words. Verify visibility and
+// revision in the same transaction. An active chat may have changed;
+// flag incomplete results and continue checking the other sources.
+priv fn collect_hits(state: State, item: Collection, move hits: Vec<UpdateHit>,
+                     mut out: Updates, deadline: u64)
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    if hits.is_empty() { return }
+    let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
+    if digest(script) != state.adapter { fail .Uncertain }
+    let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
+    vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
+    let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
+    let now = State { adapter: state.adapter.clone(), database: state.database.clone() }
+    if state.directory {
+        let files: Vec<FileStamp> = []
+        walk(state.database, "", 0, mut files)?
+        discover_files(files, mut vm, mut now)?
+        let after: Vec<FileStamp> = []
+        walk(state.database, "", 0, mut after)?
+        if files != after { out.truncated = true; return }
+        for hit in move hits {
+            if same_revision(state, now, hit.source)? { out.hits.push(move hit) }
+            else { out.truncated = true }
+        }
+        return
+    }
+    let targeted = config.get_view("verify_sql").is_some()
+    let dated = config.get_view("times_sql").is_some()
+    let db = bsqlite.Database.open(state.database) catch { _ => fail tallyho.Error.Io }
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
+    if !targeted { discover(mut db, mut vm, config, mut now)? }
+    for hit in move hits {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+        if targeted {
+            now.sources.clear()
+            discover(mut db, mut vm, config, mut now, hit.source) catch {
+                tallyho.Error.Uncertain => { out.truncated = true; continue },
+                e => fail e,
+            }
+        }
+        if !same_revision(state, now, hit.source)? { out.truncated = true; continue }
+        if dated {
+            let times = message_times(mut db, config, hit.source)?
+            hit.created_ms = times.lookup(hit.passage.parts[0].message_id)
+        }
+        out.hits.push(move hit)
+    }
+}
+
+priv fn same_revision(state: State, now: State, id: str) -> bool fails { tallyho.Error } {
+    let prior = member(state.sources, id)?
+    let current = member(now.sources, id) catch {
+        tallyho.Error.Missing => return false,
+        e => fail e,
+    }
+    current.revision == prior.revision
+}
+
+priv fn updates(lib: Library, text: str, mut readers: Vec<Reader>, reuse: bool, deadline: u64 = std.u64.MAX) -> Updates
+    needs { std.sys.Fs } fails { tallyho.Error } {
+    if text.len() > 4096 { fail .Invalid }
+    let query = tallyho.Query { limit: 256, tags: [tallyho.Field { name: "scope", value: "local" }] }
+    let words = Set.new<str>()
+    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
+        if words.insert_str_view(token.text) {
+            if words.len() > 16 { fail .Invalid }
+            query.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: token.text.clone(), occur: "must" })
+        }
+    }
+    if words.len() == 0 { fail .Invalid }
+    let out = Updates {}
+    for item in lib.sources {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+        let state = bound_state(item)?
+        if state.generation == 0 && state.sources.is_empty() { continue }
+        let at = reader_for(mut readers, item.cache)?
+        if tallyho.stats(readers[at].index).generation != state.generation { fail .Uncertain }
+        let page = tallyho.search(readers[at].index, query)?
+        if page.total > page.hits.len() { out.truncated = true }
+        let hits: Vec<UpdateHit> = []
+        let positions = Map.new<str, u64>()
+        for hit in page.hits {
+            let doc = tallyho.get_typed(readers[at].index, hit.id)?
+            let .Some(candidate) = user_match(doc, words, item.name)? else { continue }
+            let pos = positions.ensure_str(candidate.source, hits.len())
+            if pos == hits.len() { hits.push(move candidate) }
+            else if hits[pos].passage.ordinal < candidate.passage.ordinal {
+                let _ = hits.replace(pos, move candidate) catch { _ => fail tallyho.Error.Corrupt }
+            }
+        }
+        if !reuse { close_reader(readers.swap_remove(at) catch { _ => fail tallyho.Error.Corrupt }) }
+        collect_hits(state, item, move hits, mut out, deadline)?
+    }
+    out.hits.sort_by { a, b =>
+        if a.created_ms != b.created_ms { b.created_ms.cmp(a.created_ms) }
+        else if a.library != b.library { a.library.cmp(b.library) } else { a.source.cmp(b.source) }
+    }
+    if out.hits.len() > 10 {
+        out.truncated = true
+        out.hits = out.hits.slice(0, 10)
+    }
+    move out
+}

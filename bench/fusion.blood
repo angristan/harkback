@@ -115,6 +115,50 @@ priv fn compare(binary: str, port: str, path: str, queries: Vec<Probe>, mixed: b
     }
 }
 
+// Compare the agent's explicit query with the literal follow-up on the
+// same fictional conversations, without an encoder or a live assistant.
+priv fn contextual(binary: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error, std.sys.Nonzero } {
+    let corpus = std.json.decode<Corpus>(std.sys.Fs.read_text("bench/recall.json")?)?
+    let pairs = std.json.decode<Corpus>(std.sys.Fs.read_text("bench/fusion.json")?)?
+    let pair_ids = Set.new<str>()
+    for source in pairs.sources {
+        let _ = pair_ids.insert_str_view(source.id)
+        corpus.sources.push(source.clone())
+    }
+    let probes = std.json.decode<Probes>(std.sys.Fs.read_text("bench/dialogue.json")?)?
+    let dir = std.r#test.TempDir.with_prefix("harkback-contextual")?
+    defer { std.r#test.TempDir.close_quiet(move dir) }
+    let root = std.r#test.TempDir.path(dir)
+    seed(root, corpus.sources)?
+    let path = "$root/library.json"
+    let link = Link {
+        name: "opencode", cache: std.sys.Fs.resolve("$root/chat")?,
+        source: std.sys.Fs.resolve("$root/source.db")?, adapter: std.sys.Fs.resolve("adapters/opencode.lua")?
+    }
+    std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(Library { sources: [move link] })))?
+    let _ = cli(binary, ["sync-all", path.clone()])?
+    for mode in ["literal", "rewrite"] {
+        let all = Counts {}
+        let alternatives = Counts {}
+        for q in mut probes.queries {
+            if q.kind != "followup" { continue }
+            if q.rewrite.is_empty() { fail std.Malformed { at: 0 } }
+            q.library = "opencode"
+            let query = if mode == "literal" { q.text.clone() } else { q.rewrite.clone() }
+            let start = std.sys.Clock.now()
+            let raw = cli(binary, ["find", path.clone(), move query])?
+            let micros = (std.sys.Clock.now() - start) / 1000
+            let page = std.json.decode<Ranked>(raw)?
+            observe(mut all, page, q, micros)
+            if !(corpus.sources.any { s => s.id == q.source }) { fail std.Malformed { at: 0 } }
+            if pair_ids.contains(q.source) { observe(mut alternatives, page, q, micros) }
+        }
+        summary("$mode all", mut all)?
+        summary("$mode alternatives", mut alternatives)?
+    }
+}
+
 priv fn fusion(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error, std.sys.Nonzero } {
     if args.len() == 5 {

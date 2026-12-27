@@ -248,6 +248,10 @@ priv fn run(args: Vec<str>)
         let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
         result = recall(args[1], args[2], port)?
         if result.is_empty() { return }
+    } else if args.len() == 3 && args[0] == "updates" {
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        result = std.json.encode(updates(library(args[1])?, args[2], mut readers, false)?)
     } else if (args.len() == 4 || args.len() == 6 || args.len() == 8) && args[0] == "read" {
         result = std.json.encode(read_from(library(args[1])?, args)?)
     } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--embed")) &&
@@ -267,11 +271,12 @@ priv fn run(args: Vec<str>)
         std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed PORT]")
         std.sys.Stdio.eprintln("       harkback serve LIBRARY SOCKET SECONDS [--embed PORT]")
-        std.sys.Stdio.eprintln("       harkback query SOCKET (find|explore-all|find-hybrid|explore-hybrid) QUERY")
+        std.sys.Stdio.eprintln("       harkback query SOCKET (find|explore-all|find-hybrid|explore-hybrid|updates) QUERY")
         std.sys.Stdio.eprintln("       harkback query SOCKET (read|suggest|suggest-hybrid) [ARGS...]")
         std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
         std.sys.Stdio.eprintln("       harkback suggest LIBRARY [--hybrid PORT] < QUERY")
-        std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID | --turn USER_ID | --context ID] [--cursor NEXT]")
+        std.sys.Stdio.eprintln("       harkback updates LIBRARY QUERY")
+        std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID | --turn USER_ID | --context ID | --after ID] [--cursor NEXT]")
         fail tallyho.Error.Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }

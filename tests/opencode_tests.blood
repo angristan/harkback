@@ -16,13 +16,13 @@ priv fn seed(f: Fixture) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlit
         CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, title TEXT);
         CREATE TABLE session_message(
           id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT,
-          time_updated INT NOT NULL, data TEXT NOT NULL);
+          time_updated INT NOT NULL, data TEXT NOT NULL, time_created INT);
         CREATE TABLE session_part(
           message_id TEXT, session_id TEXT, ordinal INT, type TEXT,
           time_updated INT NOT NULL, data TEXT NOT NULL,
           PRIMARY KEY(message_id, ordinal));
         INSERT INTO session_v2 VALUES ('a',NULL,'Paris trip'), ('b',NULL,NULL), ('sub','a',NULL);
-        INSERT INTO session_message VALUES
+        INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
           ('m1','a','user',1,1,'{"text":"$question"}'),
           ('m2','a','assistant',2,1,'{"content":[]}'),
           ('hidden','a','synthetic',3,1,'{"text":"syntheticpayload"}'),
@@ -84,7 +84,7 @@ test "WAL changes become visible only after commit" {
         assert !hits(f, "lyon")?.is_empty()
         assert hits(f, "montmartre")?.is_empty()
         let _ = db.exec("""
-            INSERT INTO session_message VALUES ('m5','a','user',4,1,'{"text":"Météorite"}')
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES ('m5','a','user',4,1,'{"text":"Météorite"}')
         """)?
         let added = sync(f)?
         assert added.index.unchanged == 1 && added.index.upserts == 1
@@ -183,7 +183,7 @@ test "a retry reconciles additions interrupted after publication" {
         let previous = read(f.state)?
         let _ = db.exec("""
             INSERT INTO session_v2 VALUES ('c',NULL,NULL);
-            INSERT INTO session_message VALUES ('m5','c','user',1,1,'{"text":"Meridian"}');
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES ('m5','c','user',1,1,'{"text":"Meridian"}');
         """)?
         let _ = sync(f)?
         assert !hits(f, "meridian")?.is_empty()
@@ -264,7 +264,7 @@ test "a mismatched state restore blocks sync, rescan and search" {
         let _ = sync(f)?
         let previous = read(f.state)?
         let _ = db.exec("""
-            INSERT INTO session_message VALUES ('m5','a','user',4,1,'{"text":"Meridian"}')
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES ('m5','a','user',4,1,'{"text":"Meridian"}')
         """)?
         let _ = sync(f)?
         write(f.state, previous)?
@@ -294,7 +294,7 @@ test "explore includes the correction following a proposal without expanding ord
         let db = seed(f)?
         defer bsqlite.Database.close(move db)
         let _ = db.exec("""
-            INSERT INTO session_message VALUES
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data) VALUES
               ('m5','a','user',4,1,'{"text":"Change of venue?"}'),
               ('m6','a','assistant',5,1,'{"content":[{"type":"text","text":"Lyon instead."}]}')
         """)?

@@ -145,6 +145,7 @@
       "text": "Et s’il y a du vent, je le stabilise comment ?",
       "answer": "a sandbag from each tripod",
       "kind": "followup",
+      "rewrite": "outdoor cinema screen wind stabilise",
       "previous": "Je dois installer l’écran pour la projection en plein air ce soir. Je le mets face à la pelouse ?"
     },
     {
@@ -152,6 +153,7 @@
       "text": "What's the number on ours?",
       "answer": "AX714",
       "kind": "followup",
+      "rewrite": "telescope reservation collection number",
       "previous": "I'm picking up the telescope for the evening on the lawn. The club has several ready for collection."
     },
     {
@@ -159,6 +161,7 @@
       "text": "On met quoi dessus, et où exactement ?",
       "answer": "stamps their initials into the base",
       "kind": "followup",
+      "rewrite": "pottery mugs identify after firing",
       "previous": "On vient de façonner nos tasses et on aimerait pouvoir les reconnaître après la cuisson."
     },
     {
@@ -166,6 +169,7 @@
       "text": "Can you remind me of the item number?",
       "answer": "AX741",
       "kind": "followup",
+      "rewrite": "oven temperature order item number",
       "previous": "I'm looking for the order we placed to check the temperature in the oven that burnt the loaves."
     },
     {
@@ -173,6 +177,7 @@
       "text": "Comment je repère une fuite lente ?",
       "answer": "pressure drop between two gauge readings an hour apart",
       "kind": "followup",
+      "rewrite": "bicycle tyre slow leak test",
       "previous": "Je m’occupe des pneus des vélos de location avant qu’ils repartent avec d’autres clients."
     },
     {
@@ -180,6 +185,7 @@
       "text": "Which number should we look for?",
       "answer": "LK382",
       "kind": "followup",
+      "rewrite": "two person kayak boat number",
       "previous": "My partner and I want to rent a single boat big enough for us to paddle together on the lake."
     },
     {
@@ -187,6 +193,7 @@
       "text": "How can I take them up just for tonight?",
       "answer": "ourlet provisoire à grands points",
       "kind": "followup",
+      "rewrite": "pantalon location raccourcir provisoirement",
       "previous": "The trousers I rented for the play are too long and the shop says I can't cut them."
     },
     {
@@ -194,6 +201,7 @@
       "text": "Tu me conseilles quel modèle ?",
       "answer": "violon un quart",
       "kind": "followup",
+      "rewrite": "violon enfant taille modèle",
       "previous": "Ma fille commence le violon à la rentrée et je voudrais lui emprunter un instrument à sa taille."
     },
     {
@@ -201,6 +209,7 @@
       "text": "And the other group?",
       "answer": "courtyard behind the clock tower",
       "kind": "followup",
+      "rewrite": "ferry pedestrians queue location",
       "previous": "I'm directing drivers and people walking onto the ferry to separate queues. Where do the drivers wait now?"
     },
     {
@@ -208,6 +217,7 @@
       "text": "Et l’autre, elle commence où ?",
       "answer": "old customs ramp",
       "kind": "followup",
+      "rewrite": "ferry car queue location",
       "previous": "À l’embarcadère, je dois indiquer les deux files, voitures et piétons. Où commence celle des piétons depuis le changement ?"
     },
     {
@@ -215,6 +225,7 @@
       "text": "Et pour les autres ?",
       "answer": "tray number followed by the slot number",
       "kind": "followup",
+      "rewrite": "digitised slides filename convention",
       "previous": "Je classe les images tirées des diapos et des négatifs. Pour celles qui viennent des négatifs, comment on nomme les fichiers maintenant ?"
     },
     {
@@ -222,6 +233,7 @@
       "text": "And the other batch?",
       "answer": "roll number followed by the frame number",
       "kind": "followup",
+      "rewrite": "digitised negatives file naming",
       "previous": "I've digitised a batch of negatives and a batch of slides. What goes in the filenames for the slides now that we've dropped dates?"
     },
     {
@@ -229,6 +241,7 @@
       "text": "And the other one?",
       "answer": "Sunday from two to four in the afternoon",
       "kind": "followup",
+      "rewrite": "choir recording time confirmed",
       "previous": "I'm updating the calendar for the two groups making recordings at the hall, the singers and the string players. Which slot did we confirm for the strings?"
     },
     {
@@ -236,6 +249,7 @@
       "text": "Et l’autre groupe, c’est quand ?",
       "answer": "Saturday from six to eight in the evening",
       "kind": "followup",
+      "rewrite": "quartet recording schedule",
       "previous": "Je refais le planning des prises de son pour le quatuor et la chorale à la mairie. Quel créneau a été confirmé pour la chorale ?"
     },
     {
@@ -243,6 +257,7 @@
       "text": "Et sur l’autre ?",
       "answer": "first cattle grid",
       "kind": "followup",
+      "rewrite": "short race route turnaround",
       "previous": "Je place les bénévoles aux demi-tours des deux parcours de la course, le petit et le grand. Sur le grand, où fait-on repartir les coureurs vers le village maintenant ?"
     },
     {
@@ -250,6 +265,7 @@
       "text": "And the other one?",
       "answer": "disused fire lookout",
       "kind": "followup",
+      "rewrite": "long race route turnaround",
       "previous": "Both race routes have changed. I've got a sign for the longer distance and one for the shorter one. Where does the shorter route turn back now?"
     },
     {
@@ -257,6 +273,7 @@
       "text": "Which way should the other one go?",
       "answer": "grille de la roseraie",
       "kind": "followup",
+      "rewrite": "marché entrée fleuriste",
       "previous": "Two suppliers are coming to the market before it opens, one with bouquets and one with fruit. Which entrance do I give the fruit seller?"
     },
     {
@@ -264,6 +281,7 @@
       "text": "Et le deuxième, je l’envoie par où ?",
       "answer": "porche des bateliers",
       "kind": "followup",
+      "rewrite": "marché entrée marchand de fruits",
       "previous": "Au marché ce matin, j’attends d’abord le fleuriste, puis le marchand de fruits. Quelle entrée faut-il indiquer au premier ?"
     },
     {
@@ -271,6 +289,7 @@
       "text": "Et pour l’autre modèle ?",
       "answer": "double ourlet cousu à la main",
       "kind": "followup",
+      "rewrite": "écharpe lin finition extrémités",
       "previous": "Je prépare les consignes pour les deux modèles d’écharpes, celui en lin et celui en laine. Quelle finition a-t-on retenue pour les bouts de celui en laine ?"
     },
     {
@@ -278,6 +297,7 @@
       "text": "And the other one?",
       "answer": "franges torsadées par paires",
       "kind": "followup",
+      "rewrite": "écharpe laine finition extrémités",
       "previous": "I'm making a wool scarf and a linen one. What did we settle on for the ends of the linen one after trying the samples?"
     },
     {
