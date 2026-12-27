@@ -49,6 +49,22 @@ priv fn collect_hits(state: State, item: Collection, move hits: Vec<UpdateHit>,
     if hits.is_empty() { return }
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
     if digest(script) != state.adapter { fail .Uncertain }
+    if state.archive is .Some(stamp) {
+        if (try archive_stamp(state.database)).ok() != .Some(stamp.clone()) { out.truncated = true; return }
+        for i in 0..hits.len() {
+            if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+            let row = cached_record(item.cache, member(state.sources, hits[i].source)?)?
+            for j in 0..row.times.len() {
+                if row.source.messages[j].id == hits[i].passage.parts[0].message_id {
+                    hits[i].created_ms = row.times[j]
+                    break
+                }
+            }
+        }
+        if (try archive_stamp(state.database)).ok() != .Some(stamp.clone()) { out.truncated = true; return }
+        for hit in move hits { out.hits.push(move hit) }
+        return
+    }
     let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
     vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
     let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }

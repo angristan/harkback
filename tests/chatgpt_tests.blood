@@ -1,37 +1,171 @@
 namespace integration
 
-test "ChatGPT preserves branch order, citation times and snapshot revisions" {
+priv fn export_zip(f: Fixture, data: str, second: str = "", first: str = "conversations.json")
+    needs { std.sys.Fs } fails { zip.Error, std.sys.IoError } {
+    let archive = zip.Archive.new()
+    if !second.is_empty() { archive.put("conversations-001.json", second, .Stored)? }
+    archive.put(first, data, .Deflated)?
+    archive.put("user.json", "private", .Stored)?
+    std.sys.Fs.write(f.source, zip.Archive.to_bytes(archive))?
+}
+
+test "ChatGPT reads both layouts in parent order with stable IDs, dates and active text only" {
     provide { std.sys.Host } {
-        let f = fixture("chatgpt", "chatgpt", "archive.sqlite")?
-        create_db(f.source, """
-            CREATE TABLE chats(id TEXT PRIMARY KEY, title TEXT, updated INTEGER, revision TEXT NOT NULL);
-            CREATE TABLE messages(chat TEXT, seq INTEGER, id TEXT, role TEXT, text TEXT, created_ms INTEGER,
-                                  PRIMARY KEY(chat,seq), UNIQUE(chat,id));
-            INSERT INTO chats VALUES ('a','Trip',9000,'v1'),('b',NULL,NULL,'v2');
-            INSERT INTO messages VALUES
-              ('a',2,'u2','user','Take the ferry instead.',NULL),
-              ('a',0,'u1','user','Train to Dover?',1100),
-              ('a',1,'a1','assistant','The night train.',1000),
-              ('b',0,'u1','user','Separate conversation.',1200);
-        """)?
+        let f = fixture("chatgpt", "chatgpt", "export.zip")?
+        let a = """
+            {"id":"a","title":"Trip","update_time":9.5,"current_node":"last","mapping":{
+                "last":{"id":"last","parent":"answer","message":{"id":"u2","author":{"role":"user"},
+                    "content":{"content_type":"text","parts":["The ferry instead."]}}},
+                "answer":{"id":"answer","parent":"hidden","message":{"id":"a1","author":{"role":"assistant"},
+                    "content":{"content_type":"text","parts":["Night","train."]},"create_time":1}},
+                "other":{"id":"other","parent":"u","message":{"id":"other","author":{"role":"assistant"},
+                    "content":{"content_type":"text","parts":["discarded"]}}},
+                "root":{"id":"root","parent":null,"message":null},
+                "u":{"id":"u","parent":"root","message":{"id":"u1","author":{"role":"user"},"recipient":"all",
+                    "content":{"content_type":"multimodal_text","parts":[{"content_type":"image_asset_pointer","text":"private"},
+                    {"content_type":"audio_transcription","text":"Où à Dover ?"}]},"create_time":3.125}},
+                "hidden":{"id":"hidden","parent":"tool","message":{"author":{"role":"user"},
+                    "metadata":{"is_visually_hidden_from_conversation":true},"content":{"content_type":"text","parts":["private"]}}},
+                "tool":{"id":"tool","parent":"thoughts","message":{"author":{"role":"assistant"},
+                    "recipient":"browser","content":{"content_type":"text","parts":["private"]}}},
+                "thoughts":{"id":"thoughts","parent":"u","message":{"author":{"role":"assistant"},
+                    "content":{"content_type":"thoughts","parts":["private"]}}}
+            }}
+        """
+        let b = """
+            {"id":"b","title":null,"current_node":"q","mapping":{"q":{"id":"q","parent":null,
+             "message":{"id":"u1","author":{"role":"user"},"content":{"content_type":"text","parts":["Separate conversation."]}}}}}
+        """
+        export_zip(f, "[$a,$b]")?
         assert sync(f)?.discovered == 2
         assert sync(f)?.extracted == 0
         let hit = hits(f, "Dover")?[0]
         assert hit.source == "a" && hit.passage.parts[0].message_id == "u1"
+        let records = "${f.cache}/records.jsonl"
+        assert (std.sys.Fs.stat(records)?.mode & 0o077u16) == 0
+        let text = read(records)?
+        assert !text.contains("private") && !text.contains("discarded") && !text.contains("image_asset_pointer")
         let path = "${f.root}/library"
         write(path, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
         let args: Vec<str> = ["read", path.clone(), "chat", "a", "--context", "u1"]
         let page = std.json.decode<Reading>(invoke(args, 0)?)?
         assert page.followup == .Some("u2") && page.messages.len() == 3
+        assert page.messages[0].text == "Où à Dover ?"
         assert page.messages[1].id == "a1" && page.messages[1].created_ms == .Some(1000)
-        assert page.messages[2].created_ms.is_none()
+        assert page.messages[1].text == "Night\ntrain." && page.messages[2].created_ms.is_none()
         let exact: Vec<str> = ["read", path.clone(), "chat", "b", "--message", "u1"]
         assert std.json.decode<Reading>(invoke(exact, 0)?)?.messages[0].text == "Separate conversation."
         let query: Vec<str> = ["updates", path.clone(), "Dover"]
         let found = std.json.decode<Updates>(invoke(query, 0)?)?
-        assert found.hits.len() == 1 && found.hits[0].created_ms == .Some(1100)
-        create_db(f.source, "UPDATE chats SET revision='new' WHERE id='a'")?
+        assert found.hits.len() == 1 && found.hits[0].created_ms == .Some(3125)
+        // Repack in reverse order without changing any messages.
+        export_zip(f, "[$b]", "[$a]", "conversations-000.json")?
         reject(args)?
-        assert sync(f)?.extracted == 1
+        let stale = std.json.decode<Updates>(invoke(query, 0)?)?
+        assert stale.truncated && stale.hits.is_empty()
+        assert sync(f)?.extracted == 0
+        assert std.json.decode<Reading>(invoke(args, 0)?)?.messages.len() == 3
+        write(records, read(records)?.replace("Dover", "Diver"))?
+        reject(args)?
+        assert rescan(f)?.extracted == 2
+        let edited = a.replace("Dover", "Calais")
+        export_zip(f, "[$edited]")?
+        let changed = sync(f)?
+        assert changed.removed == 1 && changed.extracted == 1 && hits(f, "Dover")?.is_empty()
+        reject(exact)?
+        assert std.json.decode<Reading>(invoke(args, 0)?)?.messages[0].text == "Où à Calais ?"
+        std.sys.Fs.remove(records)?
+        reject(args)?
+        let _ = sync(f)?
+        assert std.json.decode<Reading>(invoke(args, 0)?)?.messages.len() == 3
+    }
+}
+
+test "incomplete ZIPs and damaged conversations preserve the last good publication" {
+    provide { std.sys.Host } {
+        let f = fixture("zip-broken", "chatgpt", "export.zip")?
+        let chat = """
+            {"id":"c","title":null,"current_node":"a","mapping":{"a":{"id":"a","parent":null,"message":{
+                "author":{"role":"user"},"id":"m","content":{"content_type":"text","parts":["Dover"]}}}}}
+        """
+        export_zip(f, "[$chat]")?
+        let _ = sync(f)?
+        let state = read(f.state)?
+        let records = read("${f.cache}/records.jsonl")?
+        for broken in [
+            "[]", "[$chat] trailing", "[$chat,$chat]", "[$chat,{}]",
+            chat.replace("\"parent\":null", "\"parent\":\"a\""),
+            chat.replace("\"parent\":null", "\"parent\":\"gone\""),
+            chat.replace("\"title\":null", "\"title\":\"${std.text.repeat("é", 513)}\""),
+        ] {
+            let data = if broken.starts_with("[") { broken.clone() } else { "[$broken]" }
+            export_zip(f, data)?
+            reject_sync(f)?
+        }
+        export_zip(f, "[$chat]", "[]")?
+        reject_sync(f)?
+        export_zip(f, "[$chat]", "", "conversations-001.json")?
+        reject_sync(f)?
+        write(f.source, "damaged")?
+        reject_sync(f)?
+        assert read(f.state)? == state && read("${f.cache}/records.jsonl")? == records
+        assert hits(f, "Dover")?.len() == 1
+    }
+}
+
+test "ZIP member selection and projection belong to the runtime adapter" {
+    provide { std.sys.Host } {
+        let f = fixture("zip-custom", "chatgpt", "notes.zip")?
+        let script = """
+            function discover(rows) return {complete=true, items={{id="notes.json"}}} end
+            function read(file)
+                assert(file.id == "notes.json")
+                return {complete=true, id=file.data.key, items={{id="m",role="user",text=file.data.body}}}
+            end
+            return {input="zip",format="json-array"}
+        """
+        write(f.adapter, script)?
+        export_zip(f, "[{\"key\":\"one\",\"body\":\"benches\"}]", "", "notes.json")?
+        assert sync(f)?.extracted == 1 && hits(f, "benches")?[0].source == "one"
+        write(f.adapter, script.replace("file.data.body", "\"gardens\""))?
+        assert sync(f)?.extracted == 1 && hits(f, "gardens")?.len() == 1
+        write(f.adapter, script.replace("notes.json", "absent.json"))?
+        reject_sync(f)?
+        write(f.adapter, script.replace("id=\"notes.json\"", "id=\"notes.json\"},{id=\"notes.json\""))?
+        reject_sync(f)?
+        write(f.adapter, script)?
+        export_zip(f, "[{\"key\":\"one\",\"body\":\"a\",\"body\":\"b\"}]", "", "notes.json")?
+        reject_sync(f)?
+    }
+}
+
+test "ChatGPT distinguishes hidden or invalid delivery flags from an explicit visible message" {
+    provide { std.sys.Host } {
+        let f = fixture("zip-visibility", "chatgpt", "export.zip")?
+        let chat = """
+            [{"id":"a","title":null,"current_node":"a","mapping":{
+              "a":{"id":"a","parent":"b","message":{"author":{"role":"user"},"id":"a",
+                   "metadata":{"is_visually_hidden_from_conversation":false},"channel":null,
+                   "content":{"content_type":"text","parts":["visible"]}}},
+              "b":{"id":"b","parent":"c","message":{"author":{"role":"user"},"id":"b",
+                   "metadata":{"is_visually_hidden_from_conversation":null},
+                   "content":{"content_type":"text","parts":["private"]}}},
+              "c":{"id":"c","parent":null,"message":{"author":{"role":"assistant"},"id":"c",
+                   "recipient":false,"content":{"content_type":"text","parts":["private"]}}}
+            }}]
+        """
+        export_zip(f, chat)?
+        assert sync(f)?.discovered == 1
+        assert hits(f, "visible")?.len() == 1 && hits(f, "private")?.is_empty()
+        let cached = read("${f.cache}/records.jsonl")?
+        assert !cached.contains("private")
+        for bad in [
+            chat.replace("\"role\":\"user\"", "\"missing\":\"user\""),
+            chat.replace("[\"visible\"]", "[{\"content_type\":\"audio_transcription\"}]"),
+        ] {
+            export_zip(f, bad)?
+            reject_sync(f)?
+        }
+        assert read("${f.cache}/records.jsonl")? == cached
     }
 }

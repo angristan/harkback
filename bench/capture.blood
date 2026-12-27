@@ -59,11 +59,8 @@ priv fn collect(item: Collection) -> Group needs { std.sys.Fs, std.sys.Process }
     let old = State { adapter: "", database: path.clone() }
     let next = State { adapter: digest(script), database: path.clone() }
     let report = Report {}
-    let batch = if notes {
-        scan_files(path, mut vm, config, old, mut next, mut report)?
-    } else {
-        scan_db(path, mut vm, config, old, mut next, mut report)?
-    }
+    let records = std.bytes.Bytes.new()
+    let batch = scan_source(input_kind(config, notes)?, path, mut vm, config, old, mut next, mut report, mut records)?
     Group { name: item.name.clone(), notes, sources: move batch.sources }
 }
 

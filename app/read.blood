@@ -19,6 +19,15 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
     let id = prior.id
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
     if digest(script) != state.adapter { fail .Uncertain }
+    if state.archive is .Some(stamp) {
+        if archive_stamp(state.database)? != stamp { fail .Uncertain }
+        let row = cached_record(item.cache, prior)?
+        for i in 0..row.times.len() {
+            if row.times[i] is .Some(ms) { times.insert(row.source.messages[i].id.clone(), ms) }
+        }
+        if archive_stamp(state.database)? != stamp { fail .Uncertain }
+        return move row.source
+    }
     let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
     vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
     let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }

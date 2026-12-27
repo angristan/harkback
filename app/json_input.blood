@@ -8,6 +8,7 @@ priv const ZSTD_TIMEOUT_NS: u64 = 5_000_000_000
 priv struct JsonBudget {
     bytes: u64 = JSON_BYTES
     nodes: u64 = 262_144
+    distinct_null: bool = false
 }
 
 priv fn append_json(mut entries: Vec<lua.Entry>, move value: lua.Value) {
@@ -18,9 +19,13 @@ priv fn append_json(mut entries: Vec<lua.Entry>, move value: lua.Value) {
 priv fn json_value(node: std.json.DocNode, mut budget: JsonBudget) -> lua.Value fails { tallyho.Error } {
     if budget.nodes == 0 { fail .Limit }
     budget.nodes -= 1
-    // JSON null maps to false, indistinguishable from JSON false. Lua nil
-    // would delete object members and punch holes in arrays and JSONL rows.
-    if node.is_null() { return .Bool(false) }
+    // Preserve positions. Existing file and SQL adapters use false for null.
+    // New archive inputs distinguish null from a genuine boolean with a
+    // table key that cannot occur in a JSON array or object.
+    if node.is_null() {
+        if budget.distinct_null { return .Table([lua.Entry { key: .Bool(true), value: .Bool(true) }]) }
+        return .Bool(false)
+    }
     if node.as_bool() is .Some(b) { return .Bool(b) }
     if node.as_str() is .Some(s) { return lua.Value.from_str(s) }
     if node.is_number() {

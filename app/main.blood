@@ -11,6 +11,7 @@ priv struct Mark {
     revision: str
     @std.Json(omit_empty: true) checkpoint: Option<str> = .None
     companion: str = ""
+    @std.Json(omit_empty: true) span: Option<Span> = .None
     @std.Json(omit_empty: true) title: Option<str> = .None
     @std.Json(omit_empty: true) updated: Option<u64> = .None
 }
@@ -20,6 +21,7 @@ priv struct State {
     adapter: str
     database: str
     directory: bool = false
+    @std.Json(omit_empty: true) archive: Option<str> = .None
     encoder: str = ""
     generation: u64 = 0
     manifest: str = ""
@@ -118,6 +120,25 @@ priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut ne
     move batch
 }
 
+priv fn input_kind(config: lua.Value, directory: bool) -> str fails { tallyho.Error } {
+    let input = if config.get_view("input").is_some() { field(config, "input")? } else { "sqlite" }
+    if input == "zip" {
+        if directory || field(config, "format")? != "json-array" { fail .Invalid }
+    } else if input != (if directory { "files" } else { "sqlite" }) { fail .Invalid }
+    move input
+}
+
+priv fn scan_source(input: str, path: str, mut vm: lua.Vm, config: lua.Value, old: State,
+                    mut next: State, mut report: Report, mut records: std.bytes.Bytes)
+    -> tallyho.PassageBatch needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    if input == "zip" {
+        next.archive = .Some(archive_stamp(path)?)
+        return scan_zip(path, mut vm, old, mut next, mut report, mut records)?
+    }
+    if input == "files" { return scan_files(path, mut vm, config, old, mut next, mut report)? }
+    scan_db(path, mut vm, config, old, mut next, mut report)?
+}
+
 priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     -> Report needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
     let path = std.sys.Fs.resolve(source_path) catch { _ => fail tallyho.Error.Io }
@@ -127,9 +148,8 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
     vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
     let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
-    let input = if config.get_view("input").is_some() { field(config, "input")? } else { "sqlite" }
-    if input != (if directory { "files" } else { "sqlite" }) { fail .Invalid }
-    if directory {
+    let input = input_kind(config, directory)?
+    if directory || input == "zip" {
         let cache = std.sys.Fs.resolve(root) catch { _ => fail tallyho.Error.Io }
         if path == "/" || cache == "/" || cache == path ||
            cache.starts_with("$path/") || path.starts_with("$cache/") { fail .Invalid }
@@ -148,15 +168,19 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     if full {
         old.adapter = ""
     }
-    let batch = if directory {
-        scan_files(path, mut vm, config, old, mut next, mut report)?
-    } else {
-        scan_db(path, mut vm, config, old, mut next, mut report)?
+    let records = std.bytes.Bytes.new()
+    if input == "zip" && old.adapter == next.adapter && old.pending.is_empty() &&
+       old.archive == .Some(archive_stamp(path)?) && archive_present(root, old) {
+        report.discovered = old.sources.len()
+        report.index.generation = old.generation
+        return move report
     }
+    let batch = scan_source(input, path, mut vm, config, old, mut next, mut report, mut records)?
     let state = "$root/state.json"
     if batch.sources.is_empty() && batch.deletes.is_empty() {
         report.index.generation = old.generation
-        if old.adapter != next.adapter {
+        if old.adapter != next.adapter || next.archive.is_some() {
+            save_records(root, records, next)?
             next.manifest = manifest(root)?
             next.generation = old.generation
             save(state, next)?
@@ -178,6 +202,9 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     for source in batch.sources {
         if pending.insert_str_view(source.id) { old.pending.push(source.id.clone()) }
     }
+    // A changed archive or failed cache write must leave the last index searchable.
+    // Concurrent readers verify the digest of each record against their own state.
+    save_records(root, records, next)?
     old.adapter = ""
     save(state, old)?
     let .Some(receipt) = tallyho.publish_passages(move plan, vectors)? else { fail .Uncertain }

@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "watch", caps: [.Clock, .Env, .Fs], allow_ffi: true }
         Dep { name: "lua" }
+        Dep { name: "zip" }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "tallyho", caps: [.Fs, .Scheduler] }

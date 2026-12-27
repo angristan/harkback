@@ -1,0 +1,120 @@
+namespace harkback
+
+// A record is the adapter's output. Keep only that projection in the cache,
+// never the raw JSON, other ZIP entries or adapter-supplied filesystem paths.
+@derive(std.Json, Copy)
+priv struct Span { offset: u64, size: u64 }
+
+@derive(std.Json)
+priv struct ArchiveRecord {
+    source: tallyho.PassageSource
+    times: Vec<Option<u64>>
+    title: Option<str>
+    updated: Option<u64>
+}
+
+priv fn archive_stamp(path: str) -> str needs { std.sys.Fs } fails { tallyho.Error } {
+    let info = std.sys.Fs.lstat(path) catch { _ => fail tallyho.Error.Io }
+    if !(info.kind is .File) { fail .Io }
+    file_stamp(info)
+}
+
+priv fn project_record(mut vm: lua.Vm, name: str, raw: [u8], mut next: State, mut cache: std.bytes.Bytes)
+    fails { tallyho.Error } {
+    if next.sources.len() >= 100_000 { fail .Limit }
+    let budget = JsonBudget { distinct_null: true }
+    let data = parse_json(raw, mut budget)?
+    let input = lua.Value.Table([property("id", name), lua.Entry { key: lua.Value.from_str("data"), value: move data }])
+    let output = vm.call("read", [move input]) catch { _ => fail tallyho.Error.Invalid }
+    vm.collect()
+    let rows = completed(output)?
+    let mark = Mark { id: field(output, "id")?, revision: "" }
+    metadata(output, mut mark)?
+    let times: Vec<Option<u64>> = []
+    for row in rows {
+        if row.value.get_view("created_ms").is_some() {
+            let time = std.text.parse_u64(field(row.value, "created_ms")?) catch { _ => fail tallyho.Error.Invalid }
+            if time > 253402300799999 { fail .Invalid }
+            times.push(.Some(time))
+        } else { times.push(.None) }
+    }
+    let record = ArchiveRecord { source: messages(mark.id, rows, false)?, times: move times,
+                                 title: mark.title.clone(), updated: mark.updated }
+    let text = std.json.encode(record)
+    if text.len() > JSON_BYTES || cache.len() + text.len() + 1 > 268_435_456 { fail .Limit }
+    mark.span = .Some(Span { offset: cache.len(), size: text.len() })
+    mark.revision = digest(text)
+    cache.push_str(text)
+    cache.push_byte('\n')
+    next.sources.push(move mark)
+}
+
+priv fn decode_record(raw: [u8], mark: Mark) -> ArchiveRecord fails { tallyho.Error } {
+    if digest(raw) != mark.revision { fail .Corrupt }
+    let row = std.json.decode_bytes<ArchiveRecord>(raw) catch { _ => fail tallyho.Error.Corrupt }
+    if row.source.id != mark.id || row.source.messages.len() != row.times.len() { fail .Corrupt }
+    move row
+}
+
+priv fn scan_zip(path: str, mut vm: lua.Vm, old: State, mut next: State, mut report: Report,
+                 mut cache: std.bytes.Bytes) -> tallyho.PassageBatch needs { std.sys.Fs } fails { tallyho.Error } {
+    let opts = zip.Options { max_archive_bytes: 1_073_741_824, max_inflated_bytes: 2_147_483_648 }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, opts.max_archive_bytes) catch { _ => fail tallyho.Error.Io }
+    let archive = zip.Archive.from_bytes_with(bytes, opts) catch { _ => fail tallyho.Error.Invalid }
+    let members: Vec<lua.Entry> = []
+    for entry in archive.entries() { append_json(mut members, .Table([property("id", entry.path)])) }
+    let selected = transform(mut vm, "discover", .Table(move members))?
+    let seen = Set.new<str>()
+    for member in selected {
+        let name = field(member.value, "id")?
+        if !seen.insert_str_view(name) { fail .Invalid }
+        let plain = archive.bytes(name, opts) catch { _ => fail tallyho.Error.Invalid }
+        let array = std.json.Cursor.new(plain)
+        while (array.next_elem() catch { _ => fail tallyho.Error.Invalid }) is .Some(item) {
+            let raw = item.raw() catch { _ => fail tallyho.Error.Invalid }
+            project_record(mut vm, name, raw, mut next, mut cache)?
+        }
+        if !array.at_end() { fail .Invalid }
+    }
+    if next.sources.is_empty() { fail .Invalid }
+    if next.archive != .Some(archive_stamp(path)?) { fail .Uncertain }
+    let batch = tallyho.PassageBatch { scope: "local" }
+    let changed = changes(old, next, mut batch, mut report)?
+    for i in changed {
+        let mark = next.sources[i]
+        let .Some(span) = mark.span else { fail .Corrupt }
+        let row = decode_record(cache.view_of()[span.offset..span.offset + span.size], mark)?
+        include_source(mut batch, move row.source)
+    }
+    move batch
+}
+
+priv fn cached_record(root: str, mark: Mark) -> ArchiveRecord needs { std.sys.Fs } fails { tallyho.Error } {
+    let .Some(span) = mark.span else { fail .Corrupt }
+    if span.size > JSON_BYTES { fail .Corrupt }
+    let fd = std.sys.Fs.open("$root/records.jsonl", .ReadNonBlockNoFollow) catch { _ => fail tallyho.Error.Io }
+    defer std.sys.Fs.close_quiet(move fd)
+    let raw = std.sys.Fs.read_exact_at(fd, span.offset, span.size) catch { _ => fail tallyho.Error.Corrupt }
+    decode_record(raw, mark)?
+}
+
+priv fn archive_present(root: str, state: State) -> bool needs { std.sys.Fs } {
+    if state.sources.is_empty() { return false }
+    let .Some(last) = state.sources[state.sources.len() - 1].span else { return false }
+    let .Ok(info) = try std.sys.Fs.lstat("$root/records.jsonl") else { return false }
+    info.kind is .File && info.len > last.offset && info.len - last.offset - 1 == last.size
+}
+
+priv fn save_records(root: str, records: std.bytes.Bytes, state: State) needs { std.sys.Fs } fails { tallyho.Error } {
+    let .Some(stamp) = state.archive else { return }
+    let staged = std.sys.AtomicFile.create("$root/records.jsonl", 0o600u32) catch { _ => fail tallyho.Error.Io }
+    if (try staged.write_all(records.view_of())).is_err() {
+        std.sys.AtomicFile.abort(move staged)
+        fail .Io
+    }
+    if (try archive_stamp(state.database)).ok() != .Some(stamp.clone()) {
+        std.sys.AtomicFile.abort(move staged)
+        fail .Uncertain
+    }
+    std.sys.AtomicFile.commit_durable(move staged, .Stable) catch { _ => fail .Io }
+}

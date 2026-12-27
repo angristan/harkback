@@ -1,9 +1,10 @@
 # Harkback
 
 Harkback searches OpenCode conversations and Obsidian notes locally. It
-also reads selected archives from Hermes, OpenClaw, Codex and Vibe. The
-originals stay in place. Harkback writes a separate Tallyho search cache
-for each collection. It never writes generated memories to your vault.
+also reads selected archives from ChatGPT, Hermes, OpenClaw, Codex and
+Vibe. The originals stay in place. Harkback writes a separate Tallyho
+search cache for each collection. It never writes generated memories to
+your vault.
 
 Start with a [library](#search-a-library) for cross-source search. Use
 [one cache](#search-one-cache) to try an adapter in isolation. The optional
@@ -285,7 +286,9 @@ uses six hours. Harkback also forces a full rescan after 24 hours of uptime.
 * **SQLite:** watch the database and its `-wal` and `-journal` siblings
   through their parent directory. Ignore `-shm` reader activity. Allow
   twelve quiet seconds for a batch of writes. A continuous stream of
-  changes can defer either kind of sync for up to thirty seconds.
+  changes can defer a sync for up to thirty seconds.
+* **ZIPs:** watch the parent directory for changes to the archive, including
+  replacements. Sync after twelve quiet seconds.
 * **Adapters:** saving or replacing the Lua script schedules a sync for
   each collection that uses it. No watch callback is required. Restart
   after editing `library.json` or retargeting a symlink.
@@ -413,10 +416,37 @@ they cannot provide an atomic filesystem snapshot or protect against
 deliberate path swaps. Traversal is limited to 64 levels and 100,000 entries.
 The Lua VM or Tallyho batch size can impose lower limits.
 
+### ZIP archives
+
+Set `{input = "zip", format = "json-array"}` to read one ZIP per collection.
+The host loads the ZIP in memory and calls `discover(rows)` with member
+names as `{id}` records. Return the selected names in the usual
+`{complete = true, items = ...}` envelope. Each selected member must contain
+a JSON array. The host inflates one member at a time and passes each element
+to `read({id = member_name, data = element})` separately.
+
+Return `{complete = true, id = source_id, items = messages}` for each
+element. Source IDs must be unique across the ZIP. Optional `title` and
+`updated` describe the source. Messages contain `id`, `role` (`user` or
+`assistant`), `text` and optional `created_ms`. Both timestamps use Unix
+milliseconds as decimal strings. The adapter can return an empty message
+list. An empty inventory or a malformed record aborts sync.
+
+Harkback stores the returned records in `records.jsonl` inside the cache.
+An unchanged ZIP and adapter skip decompression on sync. Reads check the
+ZIP's file metadata, read the requested record by byte range and verify
+its digest. A changed ZIP requires sync before citation reads resume.
+Keep the cache together and use `rescan` to rebuild damaged records.
+
+Limits: 1 GiB ZIP, 2 GiB total declared uncompressed size, 16,384 members,
+64 MiB per member (including unselected members), 100,000 sources, 16 MiB
+per encoded record and 256 MiB of records per cache. The JSON decoding
+limits below apply separately to each input element.
+
 ### Historical adapters
 
-* [ChatGPT](adapters/chatgpt.md) imports single-file and sharded ZIP exports
-  into private SQLite snapshots. One Lua adapter reads both formats.
+* [ChatGPT](adapters/chatgpt.md) reads single-file and sharded exports
+  directly from the original ZIP.
 * [Hermes and OpenClaw](adapters/history.md) read selected SQLite events.
   Hermes supports opt-in compacted originals. OpenClaw accepts compressed
   events and splits large sessions into fixed sequence ranges.
@@ -436,9 +466,10 @@ files, `{input = "files", format = "jsonl"}` supplies `file.data` for
 can add `companion` with another listed file's ID. Its metadata contributes
 to the revision and its decoded contents arrive as `file.companion`.
 
-JSON decoding allows 16 MiB and 262,144 values per file or per SQLite
-source, with depth limited to 64. Null becomes Lua `false` to preserve
-array positions. An empty object carries a boolean key `[false] = true`
+JSON decoding allows 16 MiB and 262,144 values per file, ZIP array element
+or SQLite source, with depth limited to 64. ZIP inputs represent JSON null
+as a table with `[true] = true` to distinguish it from boolean false. Other
+inputs use Lua `false` for null. An empty object carries `[false] = true`
 to distinguish it from an empty array. Duplicate JSON keys are rejected.
 The Nix build supplies the absolute path to the Zstandard decoder.
 
@@ -581,8 +612,10 @@ and the conversation around them. No command injects context automatically.
 ### Incremental sync
 
 Sync checks revisions and reconstructs messages for new or changed
-sources. For assistant messages without stored text, OpenCode's adapter
-also checks whether the inline content array is empty during each scan.
+sources. When a ZIP changes, Harkback runs the adapter on all selected
+elements and updates the index for changed records. For assistant messages
+without stored text, OpenCode's adapter also checks whether the inline
+content array is empty during each scan.
 Editing the script invalidates every revision. Use `rescan`
 for edits that preserve timestamps. A lock serializes syncs. Before publishing,
 the engine records possible additions in `state.json` and invalidates the

@@ -21,7 +21,7 @@ pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "hark
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" src/pkg
   cd src
-  cp -r ${blood.source}/pkg/{walk,watch,bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
+  cp -r ${blood.source}/pkg/{walk,watch,zip,bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
   cp -r ${tallyho} tallyho
   # Pass a mutable slice element to helpers before mutating nested maps.
   chmod u+w tallyho

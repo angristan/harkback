@@ -31,6 +31,10 @@ priv fn transform(mut vm: lua.Vm, name: str, move input: lua.Value) -> Vec<lua.E
     let args = [move input]
     let result = vm.call(name, args) catch { _ => fail tallyho.Error.Invalid }
     vm.collect()
+    completed(result)?
+}
+
+priv fn completed(result: lua.Value) -> Vec<lua.Entry> fails { tallyho.Error } {
     let .Some(done) = result.get_view("complete") else { fail .Invalid }
     if !(done is .Bool(true)) { fail .Invalid }
     let .Some(items) = result.get_view("items") else { fail .Invalid }
@@ -73,6 +77,18 @@ priv fn message_times(mut db: bsqlite.Database, config: lua.Value, id: str) -> M
     move times
 }
 
+priv fn metadata(row: lua.Value, mut mark: Mark) fails { tallyho.Error } {
+    if row.get_view("title").is_some() {
+        let title = field(row, "title")?
+        if title.len() > 1024 { fail .Limit }
+        mark.title = .Some(move title)
+    }
+    if row.get_view("updated").is_some() {
+        let stamp = field(row, "updated")?
+        mark.updated = .Some(std.text.parse_u64(stamp) catch { _ => fail tallyho.Error.Invalid })
+    }
+}
+
 priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mut next: State,
                  id: str = "", checkpoint: str = "")
     needs { std.sys.Fs } fails { tallyho.Error } {
@@ -89,15 +105,7 @@ priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mu
             if point.len() > 128 { fail .Limit }
             mark.checkpoint = .Some(move point)
         }
-        if record.value.get_view("title").is_some() {
-            let title = field(record.value, "title")?
-            if title.len() > 1024 { fail .Limit }
-            mark.title = .Some(move title)
-        }
-        if record.value.get_view("updated").is_some() {
-            let stamp = field(record.value, "updated")?
-            mark.updated = .Some(std.text.parse_u64(stamp) catch { _ => fail tallyho.Error.Invalid })
-        }
+        metadata(record.value, mut mark)?
         next.sources.push(move mark)
     }
 }

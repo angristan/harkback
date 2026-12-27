@@ -15,11 +15,11 @@ pkgs.runCommand "harkback-prototype-tests" {
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" src/{pkg,tests,fixtures}
   cd src
-  cp -r ${blood.source}/pkg/{bsqlite,verify} pkg/
+  cp -r ${blood.source}/pkg/{bsqlite,verify,zip} pkg/
   cp ${./tests}/{package,*_tests}.blood tests/
   cp -r ${./adapters} adapters
   ln -s ${harkback}/bin/harkback harkback
-  echo 'Workspace { members: ["pkg/verify", "pkg/bsqlite", "tests"] }' > workspace.blood
+  echo 'Workspace { members: ["pkg/verify", "pkg/zip", "pkg/bsqlite", "tests"] }' > workspace.blood
   blood test --engine native --timeout 60 integration
   blood check integration
   blood lint integration
