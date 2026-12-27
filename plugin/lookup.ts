@@ -14,8 +14,6 @@ export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hy
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
 const failures = {
-  changed: "Transcript changed. Repeat the read without a cursor.",
-  transcript: "Transcript unavailable. Check the local OpenCode connection.",
   stale: "Stale reference. The source or cursor changed. Search again after sync.",
   missing: "Missing reference. Check the source, message and filter or search again.",
   sync: "Index changed. Retry after sync.",
@@ -31,7 +29,7 @@ const failures = {
   cancelled: "Cancelled. The lookup was interrupted.",
 } as const
 
-export class LookupError extends Error {
+class LookupError extends Error {
   constructor(readonly code: keyof typeof failures) {
     super("Harkback: " + failures[code])
   }

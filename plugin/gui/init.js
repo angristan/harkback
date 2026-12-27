@@ -4,7 +4,7 @@ const ui = require("@opencode/ui")
 
 const names = ["memory_search", "memory_explore", "memory_read"]
 // Saved calls can predate the server plugin. Keep the same label list as lookup.ts.
-const failures = ["Transcript unavailable", "Transcript changed", "Stale reference", "Missing reference", "Index changed", "Invalid query",
+const failures = ["Stale reference", "Missing reference", "Index changed", "Invalid query",
   "Invalid request", "Unavailable", "Encoder unavailable", "Timed out", "Queue timeout",
   "Queue full", "Limit exceeded", "Disconnected", "Cancelled"]
 const muted = Object.freeze({ size: 12, color: "text-muted" })
@@ -148,14 +148,12 @@ function details(part, raw, toggle) {
     if (output.truncated) rows.push(title("Incomplete search. A limit was reached or a source changed."))
   } else if (output && Array.isArray(output.messages) &&
       output.messages.every(m => m && typeof m.text === "string" && typeof m.role === "string")) {
-    if (output.current_conversation) rows.push(title("Read directly from OpenCode"))
-    if (input.after && !output.messages.length) rows.push(title(output.current_conversation
-      ? "No later user messages in this conversation." : "No later user messages in this indexed source."))
+    if (input.after && !output.messages.length) rows.push(title("No later user messages in this indexed source."))
     for (const m of output.messages) {
       if (output.followup && m.id === output.followup && !m.start) rows.push(title("Next exchange"))
       const label = dated(m.role === "note" ? "" : m.role, m.created_ms)
       if (label) rows.push(title(label))
-      rows.push(m.text ? body(m.text) : title("No message text"))
+      rows.push(body(m.text))
     }
     if (output.next) rows.push(title("This call retrieved one page. More text was available."))
   } else {
@@ -307,7 +305,7 @@ module.exports = plugin.defineWindow(ctx => {
               if (p.state.metadata && p.state.metadata.literal === true) call.literal = true
               if (p.name === "memory_read" && input && typeof input.source === "string" && typeof input.library === "string") {
                 if (!failed) call.opened = { source: input.source, library: input.library }
-                call.current = !!(p.state.metadata && p.state.metadata.current_conversation === true)
+                call.current = input.source === session.id
               } else if (p.name !== "memory_read") {
                 if (input && typeof input.query === "string") call.query = input.query.replace(/\s+/g, " ").trim()
                 if (input && input.mode === "updates") call.updates = true
