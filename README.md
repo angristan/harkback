@@ -1,4 +1,4 @@
-# Harkback
+# <img src="docs/brand/harkback.svg" width="432" alt="Harkback">
 
 Harkback searches OpenCode conversations and Obsidian notes locally. It
 also reads selected archives from ChatGPT, Hermes, OpenClaw, Codex and
