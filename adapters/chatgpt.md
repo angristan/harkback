@@ -34,5 +34,5 @@ text contributes no search hit or turn boundary. The original ZIP retains
 all of these.
 
 Mixed layouts, gaps in the sequence of numbered files, duplicate chat IDs
-and broken parent chains abort sync. The [ZIP input limits](../README.md#zip-archives)
+and broken parent chains abort sync. The [ZIP input limits](../docs/adapters.md#zip-archives)
 apply to both layouts.

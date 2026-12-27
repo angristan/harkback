@@ -1,12 +1,22 @@
-# Replay synthetic retrieval queries
+# Retrieval benchmarks
 
-Start with a trusted EmbeddingGemma 2 endpoint that implements the
-[local embedding contract](../README.md#local-semantic-and-hybrid-search).
-Set `out` using the [pinned build instructions](../README.md#build-and-test).
-From the repository root, run:
+[Build Harkback](../README.md#try-it) and the replay tool from the checkout:
 
 ```sh
 bench=$(nix-build --no-out-link bench.nix)
+```
+
+The [follow-up benchmark](#explicit-follow-up-searches) runs offline.
+For the other search modes, start a trusted [local encoder](../docs/search.md)
+on port 9932.
+
+[Search quality](#keyword-semantic-and-hybrid-search) · [Recall](#selective-recall) ·
+[Hybrid weights](#hybrid-weights-and-passages) · [Passage selection](#passage-selection-and-embedding-precision) ·
+[Archive snapshots](#testing-against-an-archive-snapshot) · [Plugin suggestions](#what-the-plugin-suggested)
+
+## Keyword, semantic and hybrid search
+
+```sh
 "$bench/bin/replay" "$out/bin/harkback" 9932
 ```
 
@@ -38,31 +48,7 @@ coverage. It cannot establish whether a reader would notice a correction
 or resolve conflicting statements. A short note often fits in one passage,
 so finding the right note can also retrieve a superseded proposal.
 
-## Explicit follow-up searches
-
-Run `"$bench/bin/replay" "$out/bin/harkback" contextual` from the repository
-root. This offline replay uses the 20 fictional OpenCode conversations from
-`recall.json` and `fusion.json`. It compares `find` on each literal follow-up
-in [dialogue.json](dialogue.json) with the explicit query in `rewrite`.
-For example, when the last question was about the drivers' queue,
-“And the other group?” becomes “ferry pedestrians queue location”.
-
-On 27 December 2026, the release CLI returned:
-
-| Lexical query | First source | Source in top five | Answer in first passage |
-| --- | ---: | ---: | ---: |
-| Literal follow-up | 2/20 | 7/20 | 1/20 |
-| Explicit query | 18/20 | 19/20 | 11/20 |
-| Literal, two alternatives only | 1/12 | 4/12 | 0/12 |
-| Explicit, two alternatives only | 11/12 | 12/12 | 5/12 |
-
-These queries were written by hand with the target topics known, including
-translations. The replay measures retrieval given those queries. It does
-not measure how often a live agent resolves the right subject, or whether
-it notices a correction. The full archive and encoder are excluded. Check
-the original conversation even when the first source looks right.
-
-## Results, 25 December 2026
+### Search results, 25 December 2026
 
 | Adapter | Mode | First source / 16 | Primary / 16 | Extra via explore | Search median |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -98,9 +84,33 @@ advanced by 1.40 seconds during replay. In this initial run, 84 successful
 requests produced 108 vectors: 28 passages, 72 searches and eight follow-ups.
 The service took 226 ms to start and warm up, outside the table timings.
 
+## Explicit follow-up searches
+
+Run `"$bench/bin/replay" "$out/bin/harkback" contextual` from the repository
+root. This offline replay uses the 20 fictional OpenCode conversations from
+`recall.json` and `fusion.json`. It compares `find` on each literal follow-up
+in [dialogue.json](dialogue.json) with the explicit query in `rewrite`.
+For example, when the last question was about the drivers' queue,
+“And the other group?” becomes “ferry pedestrians queue location”.
+
+On 27 December 2026, the release CLI returned:
+
+| Lexical query | First source | Source in top five | Answer in first passage |
+| --- | ---: | ---: | ---: |
+| Literal follow-up | 2/20 | 7/20 | 1/20 |
+| Explicit query | 18/20 | 19/20 | 11/20 |
+| Literal, two alternatives only | 1/12 | 4/12 | 0/12 |
+| Explicit, two alternatives only | 11/12 | 12/12 | 5/12 |
+
+These queries were written by hand with the target topics known, including
+translations. The replay measures retrieval given those queries. It does
+not measure how often a live agent resolves the right subject, or whether
+it notices a correction. The full archive and encoder are excluded. Check
+the original conversation even when the first source looks right.
+
 ## Selective recall
 
-The same runner now also measures `recall --semantic` on the original
+The runner measures `recall --semantic` on the original
 questions and [16 further probes](holdout.json) against the same eight
 topics. The extra set tests new wording and missing information within
 known topics. The selection rules were fixed before scoring this set.
@@ -115,7 +125,7 @@ questions separately. `bytes` includes the JSON and newline across all
 responses. Timings include standalone reference codes, which take the
 lexical path without calling the encoder.
 
-The [rules](../README.md#selective-recall) use a cosine floor and a lead
+The [rules](../docs/search.md#selective-recall) use a cosine floor and a lead
 over the next source. Neither measures whether a passage contains the
 requested fact. In the original corpus the kayak note scored 0.817 for a
 question about a deposit, even though the note gives no deposit amount.
@@ -208,7 +218,7 @@ they cannot tell whether a reader would resolve a contradiction correctly.
 
 ### Mixed libraries
 
-To test a [mixed library](../README.md#hybrid-conversations-and-keyword-only-notes),
+To test a [mixed library](../docs/search.md#hybrid-conversations-and-keyword-only-notes),
 run the fixture or supply a library and the same probe format as above.
 The fixture puts the first member of each pair in OpenCode and the
 second in Obsidian. It indexes six conversations with vectors and six
@@ -590,7 +600,7 @@ Keep automatic hybrid and follow-up recall opt-in.
 
 ## Experimental automatic suggestions
 
-Keep [hybrid recall](../plugin/README.md#experimental-hybrid-recall)
+Keep [hybrid recall](../docs/recall.md#experimental-hybrid-recall)
 opt-in. In a separate synthetic trial, it recovered many paraphrases
 but also suggested the wrong context for a rental question. The user
 asked about hanging a mirror in a flat. The suggestion described
