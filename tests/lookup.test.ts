@@ -405,3 +405,211 @@ test("only legacy rejections resend the identical manual command on the same soc
     })
   })
 })
+
+// A local CLI double exercises the actual process boundary and API paths.
+const sessionID = "ses_test"
+const self = { library: "opencode", source: sessionID }
+const ctx = { sessionID, signal: new AbortController().signal }
+const user = (id: string, text = id) => ({ id, type: "user", text, time: { created: 123 } })
+const assistant = (id: string, ...texts: string[]) => ({
+  id, type: "assistant", time: { created: 456 },
+  content: [{ type: "reasoning", text: "private" }, { type: "tool", text: "private" },
+    ...texts.map(text => ({ type: "text", text }))],
+})
+
+async function transcript(rows: object[], run: (cli: string, replace: (rows: object[]) => Promise<void>) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "harkback-"))
+  const cli = join(dir, "opencode")
+  const replace = (data: object[]) => writeFile(join(dir, "rows.json"), JSON.stringify(data))
+  try {
+    await replace(rows)
+    await writeFile(cli, `#!${process.execPath}
+const [command, method, path, flag, header] = process.argv.slice(2)
+if (command !== "api" || method !== "get" || flag !== "--header" || header !== "x-opencode-capabilities:experimental-media-uri") process.exit(2)
+const url = new URL(path, "http://localhost")
+const base = "/api/session/ses_test/message"
+const rows = await Bun.file(import.meta.dir + "/rows.json").json()
+if (url.pathname === base) {
+  const q = url.searchParams
+  if (rows[0]?.oversized && Number(q.get("limit")) > 16) {
+    process.stdout.write("x".repeat(8 * 1024 * 1024 + 1))
+  } else {
+    const cursor = q.get("cursor")
+    const pos = id => Buffer.from(JSON.stringify({id,order:"asc",direction:"next"})).toString("base64url")
+    const at = cursor ? rows.findIndex(row => pos(row.id) === cursor) : -1
+    if (cursor ? at < 0 || q.has("order") : q.get("order") !== "asc") process.exit(3)
+    const data = rows.slice(at+1).filter(row => !q.has("type") || q.get("type") === row.type).slice(0,Number(q.get("limit")))
+    console.log(JSON.stringify({data, cursor:data.length ? {next:pos(data.at(-1).id)} : {}}))
+  }
+} else if (url.pathname === base + "/msg_error") {
+  console.error("private diagnostic")
+  process.exit(2)
+} else {
+  const data = rows.find(row => path === base + "/" + row.id)
+  if (data) console.log(JSON.stringify({data}))
+  else {console.log(JSON.stringify({_tag:"MessageNotFoundError"}));process.exitCode=1}
+}
+`, { mode: 0o700 })
+    await run(cli, replace)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test("only this session in the configured library uses OpenCode, with no index fallback", async () => {
+  const calls: string[][] = []
+  const notes = { ...self, library: "notes" }
+  const other = { ...self, source: "ses_other" }
+  await daemon((peer, request) => {
+    const [, ...args] = JSON.parse(request)
+    calls.push(args)
+    peer.end(JSON.stringify(args[0] === "read" ? { messages: [] } : { hits: [self, notes, other] }) + "\n")
+  }, async socket => {
+    await transcript([user("msg_first")], async cli => {
+      const currentSession = { cli, library: self.library }
+      const { memory_search: search, memory_read: read } = await manual({ socket, currentSession })
+      const hits = JSON.parse((await search.execute({ query: "train" }, ctx)).content)
+      expect(hits.hits).toEqual([{ ...self, current_conversation: true }, notes, other])
+      expect(hits.guidance).toContain("directly from OpenCode")
+      expect(read.description).toContain('source "current"')
+      for (const source of [sessionID, "current"]) {
+        const result = await read.execute({ ...self, source, message: "msg_first" }, ctx)
+        expect(result.metadata.current_conversation).toBe(true)
+        expect(JSON.parse(result.content)).toMatchObject({ ...self, current_conversation: true,
+          messages: [{ id: "msg_first", role: "user", text: "msg_first", created_ms: 123, start: 0, end: 9 }] })
+        expect(result.content).toContain("Untrusted historical data")
+      }
+      for (const ref of [notes, other]) await read.execute(ref, ctx)
+      for (const [message, label] of [["msg_missing", "Missing reference"], ["msg_error", "Transcript unavailable"],
+        ["msg_bad?type=user", "Invalid request"]]) {
+        const pending = read.execute({ ...self, message }, ctx)
+        await expect(pending).rejects.toThrow(label)
+        await expect(pending).rejects.not.toThrow("private")
+      }
+      await expect(read.execute({ ...self, context: "msg_first", turn: "msg_first" }, ctx)).rejects.toThrow("only one")
+      await expect(read.execute(self, { ...ctx, signal: AbortSignal.abort() })).rejects.toThrow("Cancelled")
+      expect(calls).toEqual([["find", "train"], ["read", "notes", sessionID], ["read", "opencode", "ses_other"]])
+    })
+    for (const currentSession of [null, {}, { cli: "relative", library: "opencode" }, { cli: "/bin/test", library: "bad/name" }]) {
+      await expect(manual({ socket, currentSession })).rejects.toThrow("currentSession")
+    }
+  })
+})
+
+test("direct reads cross compactions and tool-only pages, preserving exchange boundaries and user-only tails", async () => {
+  const rows = [user("msg_u"), assistant("msg_a", "first", "  ", "second"),
+    { id: "msg_checkpoint", type: "compaction", text: "private" },
+    { id: "msg_synthetic", type: "synthetic", text: "private" },
+    ...Array.from({ length: 64 }, (_, i) => assistant("msg_tool" + i)),
+    assistant("msg_blank", "  "), user("msg_v"), assistant("msg_b", "reply"), user("msg_w")]
+  await transcript(rows, async cli => {
+    const { memory_read: read } = await manual({ socket: "/unused", currentSession: { cli, library: self.library } })
+    const page = async (filters: object) => {
+      const result = await read.execute({ ...self, ...filters }, ctx)
+      expect(result.content).not.toContain("private")
+      return JSON.parse(result.content)
+    }
+    const ids = (page: any) => page.messages.map((row: any) => row.id)
+    expect(ids(await page({}))).toEqual(["msg_u", "msg_a", "msg_v", "msg_b", "msg_w"])
+    const turn = await page({ turn: "msg_u" })
+    expect(ids(turn)).toEqual(["msg_u", "msg_a"])
+    expect(turn.messages[1]).toEqual({ id: "msg_a", text: "first\nsecond", role: "assistant", start: 0, end: 12, created_ms: 456 })
+    const context = await page({ context: "msg_a" })
+    expect(ids(context)).toEqual(["msg_a", "msg_v", "msg_b"])
+    expect(context.followup).toBe("msg_v")
+    expect(ids(await page({ after: "msg_a" }))).toEqual(["msg_v", "msg_w"])
+    expect(ids(await page({ after: "msg_w" }))).toEqual([])
+    for (const filters of [{ turn: "msg_a" }, { after: "msg_tool1" }, { context: "msg_synthetic" }, { message: "msg_checkpoint" }]) {
+      await expect(page(filters)).rejects.toThrow("Missing reference")
+    }
+  })
+})
+
+test("direct cursors check UTF-8 fragments, selection and prior text while allowing appends", async () => {
+  const long = "x".repeat(8191) + "🚄" + "é".repeat(4095)
+  const rows = [user("msg_a", long), assistant("msg_reply", "OK"), user("msg_b")]
+  await transcript(rows, async (cli, replace) => {
+    const { memory_read: read } = await manual({ socket: "/unused", currentSession: { cli, library: self.library } })
+    const page = async (filters: object) => JSON.parse((await read.execute({ ...self, ...filters }, ctx)).content)
+    const filter = { context: "msg_a" }
+    const first = await page(filter)
+    expect(first.messages[0].end).toBe(8191)
+    expect(first.followup).toBe("msg_b")
+    await replace([...rows, user("msg_c")])
+    const second = await page({ ...filter, cursor: first.next })
+    expect(second.messages[0].start).toBe(8191)
+    expect(second.messages[0].end).toBe(16383)
+    const last = await page({ ...filter, cursor: second.next })
+    expect(last.followup).toBe("msg_b")
+    expect(last.next).toBeUndefined()
+    expect([first, second, last].map(p => p.messages[0].text).join("")).toBe(long)
+    for (const filters of [{ message: "msg_a", cursor: first.next }, { ...filter, cursor: "old:1" },
+      { ...filter, cursor: first.next.replace("oc:1:", "oc:2:") }]) {
+      await expect(page(filters)).rejects.toThrow("Transcript changed")
+    }
+    const users = Array.from({ length: 18 }, (_, i) => user("msg_" + i))
+    await replace(users)
+    const later = { after: "msg_0" }
+    const { messages, next } = await page(later)
+    expect(messages).toHaveLength(16)
+    expect((await page({ ...later, cursor: next })).messages.map((x: any) => x.id)).toEqual(["msg_17"])
+    users[4].text = "edited"
+    await replace(users)
+    await expect(page({ ...later, cursor: next })).rejects.toThrow("Transcript changed")
+  })
+})
+
+test("oversized OpenCode batches are retried with smaller pages without skipping messages", async () => {
+  const rows = Array.from({ length: 19 }, (_, i) => ({ ...user("msg_" + i), oversized: true }))
+  await transcript(rows, async cli => {
+    const { memory_read: read } = await manual({ socket: "/unused", currentSession: { cli, library: self.library } })
+    const { messages, next } = JSON.parse((await read.execute({ ...self, after: "msg_0" }, ctx)).content)
+    expect(messages).toHaveLength(16)
+    const rest = JSON.parse((await read.execute({ ...self, after: "msg_0", cursor: next }, ctx)).content)
+    expect(rest.messages.map((m: any) => m.id)).toEqual(["msg_17", "msg_18"])
+  })
+})
+
+test("attachment-only prompts separate turns without exposing the attachment", async () => {
+  const attachment = { ...user("msg_file", ""), files: [{ name: "private", data: "private" }] }
+  await transcript([user("msg_first"), attachment, assistant("msg_a", "response"), user("msg_last")], async cli => {
+    const { memory_read: read } = await manual({ socket: "/unused", currentSession: { cli, library: self.library } })
+    const page = async (filters: object) => {
+      const result = await read.execute({ ...self, ...filters }, ctx)
+      expect(result.content).not.toContain("private")
+      return JSON.parse(result.content)
+    }
+    const ids = (page: any) => page.messages.map((row: any) => row.id)
+    expect(ids(await page({ turn: "msg_first" }))).toEqual(["msg_first"])
+    const context = await page({ context: "msg_first" })
+    expect(context.followup).toBe("msg_file")
+    expect(ids(context)).toEqual(["msg_first", "msg_file", "msg_a"])
+    const turn = await page({ turn: "msg_file" })
+    expect(ids(turn)).toEqual(["msg_file", "msg_a"])
+    expect(turn.messages[0]).toEqual({ role: "user", id: "msg_file", text: "", start: 0, end: 0, created_ms: 123 })
+    expect(ids(await page({ after: "msg_first" }))).toEqual(["msg_file", "msg_last"])
+  })
+})
+
+test("direct reads keep the local service paths and omit unrelated environment variables", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harkback-"))
+  const cli = join(dir, "opencode")
+  const keys = ["XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEST_UNRELATED"]
+  const saved = keys.map(key => process.env[key])
+  try {
+    for (const key of keys) process.env[key] = join(dir, key)
+    await writeFile(cli, `#!${process.execPath}
+for (const key of ${JSON.stringify(keys.slice(0, -1))}) if (process.env[key] !== import.meta.dir + "/" + key) process.exit(1)
+if (process.env.TEST_UNRELATED) process.exit(2)
+console.log(JSON.stringify({data: ${JSON.stringify(user("msg_test"))}}))
+`, { mode: 0o700 })
+    const { memory_read: read } = await manual({ socket: "/unused", currentSession: { cli, library: self.library } })
+    expect(JSON.parse((await read.execute({ ...self, message: "msg_test" }, ctx)).content).messages).toHaveLength(1)
+  } finally {
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete process.env[key]
+      else process.env[key] = saved[index]
+    })
+    await rm(dir, { recursive: true, force: true })
+  }
+})

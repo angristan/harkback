@@ -11,7 +11,7 @@ type Call = {
 type Activity = { prompt: string; suggested: Reference[]; ms?: number; calls: Call[]; omitted: number }
 
 // Keep short row labels and pointers. Fetch full saved calls only on demand.
-export function activity() {
+export function activity(currentLibrary?: string) {
   const prompts = new Map<string, string>()
   const active = new Map<string, string>()
   const turns = new Map<string, Activity>()
@@ -62,7 +62,10 @@ export function activity() {
       }
       if (tool === "memory_read" && event.input) {
         const { library, source } = event.input as Reference
-        if (source === event.sessionID) call.current = true
+        const current = currentLibrary
+          ? library === currentLibrary && (source === event.sessionID || source === "current")
+          : source === event.sessionID
+        if (current) call.current = true
         if (event.status === "completed" && typeof library === "string" && typeof source === "string" && library.length + source.length <= 512) {
           call.opened = { library, source }
         }

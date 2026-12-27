@@ -371,9 +371,9 @@ test("after reads label the anchor, dated fragments and empty results", async ()
   gui.footer()
   await gui.flush()
   gui.footer().children[0].props.onPress()
-  const inspect = async (messages: object[]) => {
+  const inspect = async (messages: object[], direct = false) => {
     gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: { ...part.state, input,
-      content: [{ type: "text", text: JSON.stringify({ messages }) }] } }] } })
+      content: [{ type: "text", text: JSON.stringify({ messages, current_conversation: direct }) }] } }] } })
     await gui.footer().children[2].props.onPress()
     return gui.specs.dialog.render().children[2].children
   }
@@ -381,6 +381,7 @@ test("after reads label the anchor, dated fragments and empty results", async ()
   expect(details[0].children[0]).toBe("chat / thread / After: u1")
   expect(details.slice(1)).toEqual(["user · 1970-01-01 00:00:00.000 UTC", "Second.", "user", "Third."])
   expect((await inspect([])).slice(1)).toEqual(["No later user messages in this indexed source."])
+  expect((await inspect([], true)).slice(1)).toEqual(["Read directly from OpenCode", "No later user messages in this conversation."])
 })
 
 test("live and saved rows show the same failure and literal retry labels", async () => {
@@ -411,4 +412,25 @@ test("live and saved rows show the same failure and literal retry labels", async
   gui.specs.menu.run(saved.id, { sessionId: "s", role: "assistant" })
   await gui.flush()
   expect(gui.specs.dialog.render().children.slice(1).map((row: any) => row.props.label)).toEqual([...labels, "Search · /train · Failed"])
+})
+
+test("live and saved reads distinguish another library with the same source ID", async () => {
+  const gui = desktop()
+  const log = activity("opencode")
+  log.prompt(prompt as any)
+  log.context(context() as any)
+  const content = [{ library: "notes", source: sessionID }, { library: "opencode", source: "current" }].map((input, i) => {
+    const tool = "memory_read", id = "part" + i
+    const metadata = i ? { current_conversation: true } : {}
+    log.after({ ...call, tool, id, input, result: { metadata } } as any)
+    return { ...part, id, name: tool, state: { ...part.state, input, metadata } }
+  })
+  const entries = log.list(sessionID)
+  expect(entries[0].calls.map(c => !!c.current)).toEqual([false, true])
+  gui.pages.push({ data: [{ ...saved, content }, { type: "user" }] })
+  gui.specs.menu.run(saved.id, { sessionId: sessionID, role: "assistant" })
+  await gui.flush()
+  const rows = gui.specs.dialog.render().children.slice(1)
+  expect(rows[0].children).not.toContain("This conversation")
+  expect(rows[1].children).toContain("This conversation")
 })
