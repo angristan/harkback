@@ -35,6 +35,33 @@ memory calls**. This checks up to 256 recent session messages on demand.
 OpenCode may truncate saved output. Automatic suggestions cannot be
 reconstructed from the transcript.
 
+## Local recall metrics
+
+Set `metricsDir` to an absolute path in a trusted, private location to
+enable daily UTC `YYYY-MM-DD.jsonl` files. Omit it to disable recording.
+Use a dedicated directory without symlinks. The plugin creates the directory
+with mode 0700 and files with mode 0600. It appends across plugin reloads.
+Remove old files when you no longer need them.
+
+Each lookup records its kind, outcome, duration in milliseconds and result
+count when available. Search and exploration include the mode. Reads mark
+the current chat with `self`. The first nonempty read of each source
+suggested in the same turn sets `opened` to true. A read may target a
+different message or result from a separate search. An open cannot prove
+that a suggestion influenced the answer.
+
+Automatic lookups record `ok` for suggestions, `empty` for abstentions and
+`failed` for lookup errors. Skipped prompts and cached retries add no rows.
+The files omit prompts, queries, source names, identifiers and error text.
+Recording is best effort: the plugin drops writes on I/O errors, unsafe
+permissions or a full queue. Reloading can lose in-flight activity.
+
+To count lookups by kind and outcome for one day:
+
+```sh
+jq -sr 'group_by([.kind,.outcome])[] | [.[0].kind, .[0].outcome, length] | @tsv' "$metricsDir/$(date -u +%F).jsonl"
+```
+
 ## Connect to a local daemon
 
 For lexical search, set `socket` to the running Harkback daemon's Unix socket
@@ -122,11 +149,12 @@ readers may reject `updates`, `--after` or `--context`.
    writes the query explicitly. The plugin sends it as written.
 2. Compare several plausible hits. To see neighboring passages, repeat a
    regular search with `memory_explore` using the same query and mode.
-3. For hits marked `current_conversation: true`, check the original messages
-   and later corrections visible in this chat. For missing messages, use
-   `opencode.session.read` when available or the [OpenCode message API](https://opencode.ai/docs/build/api).
-   The index can lag behind a live chat.
-   For other chats, verify what the user decided. Pass the hit's `library`, `source` and
+3. Search, exploration and updates exclude the current conversation after
+   ranking, so the plugin may return fewer hits than the CLI. For missing
+   messages from this chat, use `opencode.session.read` when available or
+   the [OpenCode message API](https://opencode.ai/docs/build/api).
+   Existing citations still work with `memory_read` if the reader can
+   verify them. For other chats, verify what the user decided. Pass the hit's `library`, `source` and
    a user or assistant part's `message_id` as `context` to `memory_read`.
    The reader includes that message, consecutive assistant replies and at
    most one more exchange. `followup` identifies the next user message,
@@ -222,7 +250,13 @@ assistant text. For partial matches, the plugin counts distinctive words and
 at most one exact number. Three or more nearby terms must cover at least half the query.
 Two nearby words can suffice in a note or user message if they cover at
 least two thirds. Across lines, at least three words must cover two thirds
-of the query within 96 words of one message. Terms with digits must match exactly
+of the query within 96 words of one message. With at least four candidates
+and three distinctive terms, partial matches must also cover at least half
+the weight of those terms. The plugin gives more weight to words that
+appear in fewer of the returned sources. It counts a word once per hit
+across all its passages, credits configured aliases and excludes the
+active chat from the sample.
+Terms with digits must match exactly
 within the shorter window. The plugin skips message fragments marked as
 examples with phrases such as “if I mention…” or “for example…”. These heuristics can miss useful
 records and still admit incidental mentions.

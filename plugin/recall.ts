@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
+import type { Metric } from "./metrics"
 import type { Reference } from "./activity"
 
 type Part = { message_id: string; role: string; start: number; end: number }
@@ -129,7 +130,46 @@ function illustrative(text: string) {
   return example.test(text) || hypothetical.test(text)
 }
 
-function localMatch(text: string, terms: string[], extra: Alias[], role: string, related: boolean) {
+// Estimate relative rarity from the passages already returned by the one
+// lookup. These are ranked candidates, not global document frequencies.
+// Delay tokenization until a partial match would otherwise qualify.
+function partialCoverage(hits: readonly Hit[], terms: string[], extra: Alias[]) {
+  const focus = terms.filter(distinctive)
+  if (hits.length < 4 || focus.length < 3) return
+  let weights: Map<string, number> | undefined
+  let total = 0
+  return (matched: string[]) => {
+    if (!weights) {
+      const counts = new Map(focus.map(t => [t, 0]))
+      for (const hit of hits) {
+        const seen = new Set<string>()
+        for (const p of [hit.passage, hit.other_passage, hit.second_match?.passage]) {
+          if (!p) continue
+          const tokens = words(p.text)
+          for (const w of tokens) if (counts.has(w)) seen.add(w)
+          for (const { from, to } of extra) {
+            if (tokens.some((w, j) => w === to[0] && to.every((word, k) => tokens[j + k] === word))) {
+              for (const w of from) if (counts.has(w)) seen.add(w)
+            }
+          }
+        }
+        for (const w of seen) counts.set(w, counts.get(w)! + 1)
+      }
+      weights = new Map()
+      for (const [w, count] of counts) {
+        const weight = Math.log((hits.length + 1) / (count + 1))
+        weights.set(w, weight)
+        total += weight
+      }
+    }
+    let covered = 0
+    for (const w of matched) covered += weights.get(w) ?? 0
+    return covered * 2 >= total
+  }
+}
+
+function localMatch(text: string, terms: string[], extra: Alias[], role: string, related: boolean,
+  covers?: (matched: string[]) => boolean) {
   // A demonstration can span several list items in the same fragment.
   if (illustrative(text)) return 0
   const lines = text.split(/\r?\n/).map(words)
@@ -163,7 +203,7 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
       // tighter coverage for scattered matches or a pair of words.
       const count = matched.filter(distinctive).length + numberBonus
       const required = close && count >= 3 ? terms.length / 2 : terms.length * 2 / 3
-      if (count >= minimum && count >= required) best = 2
+      if (count >= minimum && count >= required && (!covers || covers(matched))) best = 2
     }
     return best
   }
@@ -180,7 +220,8 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
 
 // Passage offsets are UTF-8 bytes within each original message. Splits are
 // joined by one newline. Never attribute a neighboring reply to the user.
-function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean, support?: (body: string) => boolean): Candidate | undefined {
+function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
+  { support, covers }: { support?: (body: string) => boolean; covers?: (matched: string[]) => boolean } = {}): Candidate | undefined {
   let best: Candidate | undefined
   for (const p of [hit.passage, hit.other_passage, hit.second_match?.passage]) {
     if (!p) continue
@@ -199,7 +240,7 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean, 
         }
         continue
       }
-      const strength = localMatch(text, terms, extra, part.role, related)
+      const strength = localMatch(text, terms, extra, part.role, related, covers)
       if (!strength || (best && best.strength > strength)) continue
       const note = part.role === "note" || part.role === "title"
       // Only quote a complete, short, authored line with the exact phrase.
@@ -238,7 +279,7 @@ function titleMatch(hit: Hit, terms: string[], extra: Alias[], query: string) {
   if (terms.length === 1) {
     for (const word of [terms[0], ...extra.map(a => a.to[0])]) {
       if (!tokens.includes(word)) continue
-      const item = evidence(hit, [word], [], false, body => words(body).includes(word))
+      const item = evidence(hit, [word], [], false, { support: body => words(body).includes(word) })
       if (item) return item
     }
     return
@@ -247,7 +288,7 @@ function titleMatch(hit: Hit, terms: string[], extra: Alias[], query: string) {
     if (!tokens.includes(topic) || !(namedTopic(query, topic) || namedTopic(title, topic))) continue
     const stem = fold(terms[1 - i])
     if (stem.length < 5 || stem === fold(topic)) continue
-    const item = evidence(hit, terms, [], false, body => {
+    const item = evidence(hit, terms, [], false, { support: body => {
       const text = words(body)
       const positions = text.flatMap((w, j) => w === topic ? [j] : [])
       // Keep isolated mentions in short messages. A repeated
@@ -256,7 +297,7 @@ function titleMatch(hit: Hit, terms: string[], extra: Alias[], query: string) {
         return text.length <= 16 && positions.length === 1 && text.some(w => fold(w) === stem)
       }
       return text.some((w, j) => fold(w) === stem && positions.some(k => Math.abs(j - k) < 16))
-    })
+    } })
     if (item) return item
   }
 }
@@ -268,6 +309,7 @@ function fold(word: string) {
 function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: string, recent: Set<string>, referencesOnly: boolean, query: string) {
   const ranked: Candidate[] = []
   const fallback: Candidate[] = []
+  const covers = partialCoverage(hits.filter(h => h.source !== session), terms, extra)
   const single = terms.length === 1 && !/\d/.test(terms[0])
   const focus = terms.filter(t => !generic.has(t))
   const pair = terms.length <= 3 && focus.length === 2 && !extra.length &&
@@ -285,7 +327,7 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
     const semantic = vector?.rank === 1 && vector.score >= 0.80 &&
       hits.some(other => other.library === hit.library && other.vector?.rank === 2 &&
         vector.score - other.vector.score >= 0.05)
-    const item = evidence(hit, terms, extra, semantic)
+    const item = evidence(hit, terms, extra, semantic, { covers })
     if (item) ranked.push(item)
     else if (pair && !ranked.length) {
       const alternate = titleMatch(hit, focus, extra, query)
@@ -489,6 +531,7 @@ export function recall(
   suggested?: (session: string, prompt: string, refs: Reference[], ms: number) => void,
   hybrid = false,
   followupRecall = false,
+  record?: (event: Metric) => void,
 ) {
   const expand = aliases(pairs)
   // Admission gives us the original text. Model messages alone can't tell a
@@ -608,13 +651,22 @@ export function recall(
         if (followupRecall && !context) previous = undefined
         const input = hybrid ? query.trim() : [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
         const start = performance.now()
-        const hits = await lookup(input)
+        let hits: readonly Hit[]
+        try {
+          hits = await lookup(input)
+        } catch {
+          record?.({ kind: "auto", outcome: "failed", ms: Math.round(performance.now() - start) })
+          return ""
+        }
         const ranked = hybrid ? hybridCandidates(hits, input, sessionID, previous, context ? [context, current] : undefined) : undefined
         const result = ranked ? hybridBlock(ranked, previous, recent)
           : select(hits, terms, extra, sessionID, recent, referencesOnly || !!context, query)
         if (ranked && result.refs.length) turn.best = key(result.refs[0])
         turn.sources = result.sources
-        if (result.refs.length) suggested?.(sessionID, prompt, result.refs, Math.round(performance.now() - start))
+        const ms = Math.round(performance.now() - start)
+        const count = result.refs.length
+        if (count) suggested?.(sessionID, prompt, result.refs, ms)
+        record?.({ kind: "auto", outcome: count ? "ok" : "empty", count, ms })
         return result.text
       })().catch(() => "")
       const text = await turn.result

@@ -1,24 +1,25 @@
 import { expect, mock, test } from "bun:test"
 import { once } from "node:events"
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { metrics } from "../plugin/metrics"
 import { createLookup, readArgs } from "../plugin/lookup"
 
 const failure = "Harkback lookup failed."
 
 // Capture the real tool registrations without installing the OpenCode host.
-async function manual(options: object) {
+async function manual(options: object, hooks?: Record<string, Function[]>) {
   const identity = (value: any) => value
   mock.module("@opencode/plugin", () => ({ Plugin: { define: identity } }))
   mock.module("effect", () => ({ Schema: {
-    Struct: identity, Array: identity, optionalKey: identity, Literals: identity, decodeUnknownSync: identity,
+    Struct: identity, Array: identity, optionalKey: identity, Literals: identity, decodeUnknownSync: () => identity,
   } }))
   const plugin = (await import("../plugin/index")).default
   const tools: Record<string, any> = {}
   await plugin.setup({
-    options, rpc: { register() {} }, session: { hook() {} },
+    options, rpc: { register() {} }, session: { get: async () => ({}), hook(name: string, fn: Function) { hooks?.[name].push(fn) } },
     tool: { hook() {}, transform: (edit: Function) => edit({ add: (tool: any) => tools[tool.name] = tool }) },
   } as any)
   return tools
@@ -335,9 +336,9 @@ echo '{"hits":[]}'
   }
 })
 
-test("manual searches identify the active chat without blocking older citations", async () => {
+test("manual searches exclude the active chat without blocking older citations", async () => {
   const calls: string[][] = []
-  const hits = [{ source: "active", library: "chat" }, { source: "older", library: "chat" }]
+  const hits = [{ source: "active", library: "chat" }, { source: "older", library: "chat" }, { source: "active", library: "other" }]
   await daemon((peer, request) => {
     const wire = JSON.parse(request)
     const args = wire[0] === "v2" ? wire.slice(1) : wire
@@ -346,21 +347,21 @@ test("manual searches identify the active chat without blocking older citations"
       : args[0] === "updates" ? { hits, truncated: false } : { hits, literal: true }
     peer.end(JSON.stringify(result) + "\n")
   }, async socket => {
-    const tools = await manual({ socket })
+    const tools = await manual({ socket, hybridSocket: socket })
     const ctx = { sessionID: "active", signal: new AbortController().signal }
-    for (const [tool, mode] of [["memory_search", "lexical"], ["memory_explore", "lexical"], ["memory_search", "updates"]]) {
+    for (const [tool, mode] of [["memory_search", "lexical"], ["memory_explore", "lexical"], ["memory_search", "updates"],
+      ["memory_search", "hybrid"], ["memory_explore", "hybrid"]]) {
       const result = await tools[tool].execute({ query: "/train", mode }, ctx)
       const parsed = JSON.parse(result.content)
-      expect(parsed.hits).toEqual([{ ...hits[0], current_conversation: true }, hits[1]])
-      expect(parsed.guidance).toContain("visible in this chat")
-      expect(parsed.guidance).toContain("OpenCode message API")
-      if (mode === "lexical") expect(result.metadata).toEqual({ matches: 2, literal: true })
-      else expect(result.metadata).toEqual({ matches: 2, truncated: false })
+      expect(parsed.hits).toEqual([hits[1]])
+      expect(parsed.guidance).toBeUndefined()
+      if (mode === "updates") expect(result.metadata).toEqual({ matches: 1, truncated: false })
+      else expect(result.metadata).toEqual({ matches: 1, literal: true })
     }
     const page = await tools.memory_read.execute({ ...hits[0], message: "m" }, ctx)
     expect(JSON.parse(page.content).messages[0].text).toBe("earlier")
     expect(calls).toEqual([["find", "/train"], ["explore-all", "/train"], ["updates", "/train"],
-      ["read", "chat", "active", "--message", "m"]])
+      ["find-hybrid", "/train"], ["explore-hybrid", "/train"], ["read", "chat", "active", "--message", "m"]])
   })
 })
 
@@ -404,5 +405,47 @@ test("only legacy rejections resend the identical manual command on the same soc
       expect(calls).toEqual([["v2", "find-hybrid", "route"], ["find-hybrid", "route"]])
       expect(primary).toBe(0)
     })
+  })
+})
+
+test("plugin metrics count filtered results and the first nonempty read of a suggestion", async () => {
+  const ref = { library: "chat", source: "older" }
+  const text = "ski boots"
+  const hit = { ...ref, passage: { ordinal: 1, text,
+    parts: [{ role: "user", message_id: "u", start: 0, end: text.length }] } }
+  await daemon((peer, request) => {
+    const [verb, ...args] = JSON.parse(request).filter((v: string) => v !== "v2")
+    const response = verb === "read" ? args[1] === "active" ? { error: "lookup failed", code: "stale" }
+      : { messages: args.includes("--after") ? [] : [{ id: "u", text }] }
+      : { hits: verb === "suggest" ? [hit] : [{ ...hit, source: "active" }] }
+    peer.end(JSON.stringify(response) + "\n")
+  }, async socket => {
+    const metricsDir = join(dirname(socket), "metrics")
+    const hooks: Record<string, Function[]> = { prompt: [], context: [] }
+    const tools = await manual({ socket, autoRecall: "references", metricsDir }, hooks)
+    const sessionID = "active"
+    const ctx = { sessionID, signal: new AbortController().signal }
+    for (const prompt of hooks.prompt) await prompt({ sessionID, messageID: "m", prompt: { text } })
+    for (const context of hooks.context) await context({ sessionID, tools,
+      messages: [{ role: "user", id: "m", content: [{ type: "text", text }] }] })
+    const result = await tools.memory_search.execute({ query: text }, ctx)
+    expect(JSON.parse(result.content).hits).toEqual([])
+    expect(result.metadata.matches).toBe(0)
+    const read = tools.memory_read.execute
+    await expect(read({ ...ref, source: sessionID }, ctx)).rejects.toThrow("Stale reference")
+    await read({ ...ref, after: "u" }, ctx)
+    await read(ref, ctx)
+    await read(ref, ctx)
+    await metrics(join(dirname(socket), "done"))({ kind: "auto", outcome: "empty", ms: 1 })
+    const rows = (await readFile(join(metricsDir, new Date().toISOString().slice(0, 10) + ".jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line))
+    expect(rows.map(({ ms, ...fields }) => fields)).toEqual([
+      { kind: "auto", outcome: "ok", count: 1 },
+      { kind: "search", mode: "lexical", outcome: "empty", count: 0 },
+      { kind: "read", self: true, outcome: "failed" },
+      { kind: "read", self: false, outcome: "empty", count: 0, opened: false },
+      { kind: "read", self: false, outcome: "ok", count: 1, opened: true },
+      { kind: "read", self: false, outcome: "ok", count: 1, opened: false },
+    ])
   })
 })

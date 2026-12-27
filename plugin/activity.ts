@@ -24,7 +24,21 @@ export function activity() {
     turns.set(key, item)
     return item
   }
+  // Bind to the turn when a read starts. A different prompt may be
+  // active by the time the result arrives. Count each suggestion once.
+  const opened = new WeakSet<Reference>()
   return {
+    reading(session: string, library: string, source: string) {
+      const prompt = active.get(session)
+      const ref = prompt && turns.get(`${session}\0${prompt}`)?.suggested.find(
+        r => r.library === library && r.source === source,
+      )
+      return () => {
+        if (!ref || opened.has(ref)) return false
+        opened.add(ref)
+        return true
+      }
+    },
     prompt({ sessionID, messageID }: SessionPrompt) {
       if (prompts.size >= 256) prompts.delete(prompts.keys().next().value!)
       prompts.set(messageID, sessionID)

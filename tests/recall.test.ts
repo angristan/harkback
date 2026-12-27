@@ -879,3 +879,44 @@ test("bilingual dialogue replay pairs dependent questions and leaves standalone 
     expect(paired).toEqual(Array(hybrid ? 11 : 7).fill("followup"))
   }
 })
+
+test("partial matches must cover the rarer terms in a broad result set", async () => {
+  for (const [question, weak, strong] of [
+    ["Pourquoi les oignons font-ils pleurer ?", "Pourquoi font-ils cela ?", "Les oignons font pleurer"],
+    ["Who has keys for the singers hall during their session?", "Their session has keys", "Singers hall keys session"],
+  ]) {
+    const common = Array.from({ length: 4 }, (_, i) => hit("common" + i, weak))
+    const weakOnly = trial(common)
+    weakOnly.prompt("q", question)
+    expect(await weakOnly.send("q", question)).toEqual([])
+    const both = trial([...common, hit("specific", strong)])
+    both.prompt("q", question)
+    expect((await both.send("q", question)).map(r => r.source)).toEqual(["specific"])
+    expect(both.calls).toHaveLength(1)
+  }
+})
+
+test("one metric per automatic lookup, including abstentions and failures", async () => {
+  for (const outcome of ["ok", "empty", "failed"]) {
+    const events: any[] = []
+    const hooks = recall(async () => {
+      if (outcome === "failed") throw Error("private diagnostic")
+      return outcome === "ok" ? [hit("Private.md")] : []
+    }, async () => true, [], true, undefined, false, false, e => events.push(e))
+    hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
+    const context = () => hooks.context({ sessionID: "s", tools: { memory_read: {} },
+      messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
+    await Promise.all([context(), context()])
+    expect(events).toHaveLength(1)
+    expect(events[0]).toEqual({ kind: "auto", outcome, ms: expect.any(Number),
+      ...(outcome === "failed" ? {} : { count: outcome === "ok" ? 1 : 0 }) })
+  }
+})
+
+test("frequent translations cannot make a partial match look rare", async () => {
+  const hits = Array.from({ length: 4 }, (_, i) => hit("note" + i, "Chaussures de ski"))
+  const text = "ski boots warranty"
+  const t = trial(hits, false, [["ski boots", "chaussures de ski"]])
+  t.prompt("q", text)
+  expect(await t.send("q", text)).toEqual([])
+})

@@ -412,3 +412,20 @@ test("live and saved rows show the same failure and literal retry labels", async
   await gui.flush()
   expect(gui.specs.dialog.render().children.slice(1).map((row: any) => row.props.label)).toEqual([...labels, "Search · /train · Failed"])
 })
+
+test("count only the first completed read of each suggested source in a turn", () => {
+  const log = activity()
+  log.prompt(prompt as any)
+  log.context(context() as any)
+  log.suggested(sessionID, "u", [ref, { ...ref, source: "Second.md" }], 8)
+  log.reading(sessionID, "notes", ref.source) // failed read: never completed
+  const one = log.reading(sessionID, "notes", ref.source)
+  const concurrent = log.reading(sessionID, "notes", ref.source)
+  expect(log.reading(sessionID, "chat", ref.source)()).toBe(false)
+  expect(log.reading("other", "notes", ref.source)()).toBe(false)
+  expect(log.reading(sessionID, "notes", "Second.md")()).toBe(true)
+  log.context({ sessionID, messages: [] } as any)
+  expect(one()).toBe(true)
+  expect(concurrent()).toBe(false)
+  expect(log.reading(sessionID, "notes", ref.source)()).toBe(false)
+})
