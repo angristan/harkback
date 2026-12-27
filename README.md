@@ -4,13 +4,17 @@
 
 # Harkback
 
-Search your OpenCode conversations and Obsidian notes from the terminal.
-Harkback indexes them locally with [Tallyho](https://github.com/angristan/tallyho).
-Each match points back to the original message or note.
+Harkback makes your conversation history portable across AI tools.
+Switch agents and keep searching the same local library of chats and notes.
 
-It also reads [ChatGPT exports](adapters/chatgpt.md),
-[Hermes and OpenClaw databases](adapters/history.md), and
-[Codex and Vibe archives](adapters/rollouts.md).
+- **Sources:** [Lua adapters](docs/adapters.md) read databases, files and
+  exports. Write an adapter to support another format.
+- **Clients:** Any agent, app or script can query the [CLI](docs/library.md)
+  or [Unix socket](docs/daemon.md). Results come back as JSON with passages
+  and citations to the original messages or notes.
+
+For example, the [OpenCode plugin](plugin/README.md) can look up a decision
+in a ChatGPT export and read the exchange that led to it.
 
 ## Try it
 
@@ -43,13 +47,16 @@ The JSON result identifies `Paris.md` and quotes the matching passage.
 ## Use your own data
 
 [Create a library](docs/library.md) to search several sources together.
-Harkback leaves the originals untouched. Keep the caches private:
-they contain plaintext, and old index files can retain deleted passages.
+Harkback ships with adapters for [OpenCode](docs/adapters.md#opencode),
+[Obsidian](docs/adapters.md#obsidian), [ChatGPT](adapters/chatgpt.md),
+[Hermes and OpenClaw](adapters/history.md), and [Codex and Vibe](adapters/rollouts.md).
 
-The optional [OpenCode plugin](plugin/README.md) lets the agent search
-your entire library. Results can reach your model provider. Automatic
-recall is off by default.
+Harkback builds a local [Tallyho](https://github.com/angristan/tallyho)
+index and leaves the originals untouched. Keep caches private: they contain
+plaintext, and old index files can retain deleted passages.
+
+The optional OpenCode plugin gives the agent access to the whole library.
+Results can reach your model provider. Automatic recall is off by default.
 
 [Background indexing](docs/daemon.md) · [Semantic search](docs/search.md) ·
-[Lua adapters](docs/adapters.md) · [Build and test](docs/build.md) ·
-[Benchmarks](bench/README.md) · [MIT license](LICENSE)
+[Build and test](docs/build.md) · [Benchmarks](bench/README.md) · [MIT license](LICENSE)
