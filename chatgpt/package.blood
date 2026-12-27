@@ -1,0 +1,9 @@
+Package {
+    name: "chatgpt"
+    entry: "chatgpt.main"
+    deps: [
+        Dep { name: "zip" }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+    ]
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+}

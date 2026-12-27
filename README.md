@@ -415,6 +415,8 @@ The Lua VM or Tallyho batch size can impose lower limits.
 
 ### Historical adapters
 
+* [ChatGPT](adapters/chatgpt.md) imports single-file and sharded ZIP exports
+  into private SQLite snapshots. One Lua adapter reads both formats.
 * [Hermes and OpenClaw](adapters/history.md) read selected SQLite events.
   Hermes supports opt-in compacted originals. OpenClaw accepts compressed
   events and splits large sessions into fixed sequence ranges.

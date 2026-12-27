@@ -1,0 +1,37 @@
+namespace integration
+
+test "ChatGPT preserves branch order, citation times and snapshot revisions" {
+    provide { std.sys.Host } {
+        let f = fixture("chatgpt", "chatgpt", "archive.sqlite")?
+        create_db(f.source, """
+            CREATE TABLE chats(id TEXT PRIMARY KEY, title TEXT, updated INTEGER, revision TEXT NOT NULL);
+            CREATE TABLE messages(chat TEXT, seq INTEGER, id TEXT, role TEXT, text TEXT, created_ms INTEGER,
+                                  PRIMARY KEY(chat,seq), UNIQUE(chat,id));
+            INSERT INTO chats VALUES ('a','Trip',9000,'v1'),('b',NULL,NULL,'v2');
+            INSERT INTO messages VALUES
+              ('a',2,'u2','user','Take the ferry instead.',NULL),
+              ('a',0,'u1','user','Train to Dover?',1100),
+              ('a',1,'a1','assistant','The night train.',1000),
+              ('b',0,'u1','user','Separate conversation.',1200);
+        """)?
+        assert sync(f)?.discovered == 2
+        assert sync(f)?.extracted == 0
+        let hit = hits(f, "Dover")?[0]
+        assert hit.source == "a" && hit.passage.parts[0].message_id == "u1"
+        let path = "${f.root}/library"
+        write(path, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let args: Vec<str> = ["read", path.clone(), "chat", "a", "--context", "u1"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert page.followup == .Some("u2") && page.messages.len() == 3
+        assert page.messages[1].id == "a1" && page.messages[1].created_ms == .Some(1000)
+        assert page.messages[2].created_ms.is_none()
+        let exact: Vec<str> = ["read", path.clone(), "chat", "b", "--message", "u1"]
+        assert std.json.decode<Reading>(invoke(exact, 0)?)?.messages[0].text == "Separate conversation."
+        let query: Vec<str> = ["updates", path.clone(), "Dover"]
+        let found = std.json.decode<Updates>(invoke(query, 0)?)?
+        assert found.hits.len() == 1 && found.hits[0].created_ms == .Some(1100)
+        create_db(f.source, "UPDATE chats SET revision='new' WHERE id='a'")?
+        reject(args)?
+        assert sync(f)?.extracted == 1
+    }
+}
