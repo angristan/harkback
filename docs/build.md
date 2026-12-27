@@ -28,9 +28,8 @@ bash examples/demo.sh "$h"
 ```
 
 The script indexes the [sample files](../examples) in a temporary directory,
-searches for `import`, then reads each matching source. It prints the records
-behind the [example answer](../README.md#picking-up-where-you-left-off).
-It doesn't call a model or read your history.
+searches for `import`, then reads each matching source. It prints a Codex
+exchange and an Obsidian note without calling a model or reading your history.
 
 Try `checksum` to find just the Codex chat or `HEIC` to find just the note:
 

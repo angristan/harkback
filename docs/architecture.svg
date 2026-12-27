@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="288" viewBox="0 0 900 288" role="img" aria-labelledby="title description">
+  <title id="title">Harkback architecture</title>
+  <desc id="description">Lua adapters read databases, exports and notes. Harkback builds one Tallyho index per collection. Clients query the library through the CLI or a Unix socket and receive JSON.</desc>
+  <style>
+    text { font: 17px "DejaVu Sans", sans-serif; fill: #17152d }
+    .label { font-size: 14px; font-weight: bold; letter-spacing: 2px; fill: #545173 }
+    .name { font-size: 20px; font-weight: bold }
+    .detail { font-size: 15px; fill: #545173 }
+    .light { fill: #fff9e6 }
+    .accent { fill: #bdc3ff }
+  </style>
+  <rect width="900" height="288" rx="14" fill="#faf8f3"/>
+  <g fill="none" stroke="#69648b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M194 76H218Q230 76 230 88V220Q230 232 218 232H194M194 128H230M194 180H230"/>
+    <path d="M230 102H279M270 94L279 102L270 110"/>
+    <path d="M615 153H641M624 145L615 153L624 161M673 96H652Q641 96 641 107V199Q641 210 652 210H673M665 88L673 96L665 104M665 202L673 210L665 218"/>
+  </g>
+  <text class="label" x="30" y="38">SOURCES</text>
+  <g transform="translate(30 0)">
+    <text class="name" y="75">SQLite</text>
+    <text class="detail" y="96">OpenCode, Hermes</text>
+    <text class="name" y="127">ZIP</text>
+    <text class="detail" y="148">ChatGPT exports</text>
+    <text class="name" y="179">JSONL</text>
+    <text class="detail" y="200">Codex sessions</text>
+    <text class="name" y="231">Markdown</text>
+    <text class="detail" y="252">Obsidian vaults</text>
+  </g>
+  <rect x="283" y="17" width="328" height="254" rx="12" fill="#17152d"/>
+  <path fill="#ff5436" d="M309 29Q310 42 323 43Q310 44 309 57Q308 44 295 43Q308 42 309 29"/>
+  <text class="label light" x="332" y="48">HARKBACK</text>
+  <text class="accent" x="589" y="48" text-anchor="end">Blood</text>
+  <g text-anchor="middle">
+    <text class="name light" x="447" y="97">Lua adapters</text>
+    <text class="accent" x="447" y="122">Messages, roles and IDs</text>
+    <path d="M447 137V172M439 164L447 172L455 164" fill="none" stroke="#8a94ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text class="name light" x="447" y="209">Tallyho indexes</text>
+    <text class="accent" x="447" y="234">One per collection</text>
+  </g>
+  <g transform="translate(686 0)">
+    <text class="label" y="38">JSON INTERFACES</text>
+    <text class="name" y="92">CLI</text>
+    <text y="117">Runs on demand</text>
+    <text class="name" y="206">Unix socket</text>
+    <text y="231">Reuses open indexes</text>
+  </g>
+</svg>

@@ -7,42 +7,65 @@
 Harkback is a local memory layer for AI agents.
 Bring your own data sources, use your own clients.
 
-- **Sources:** [Lua adapters](docs/adapters.md) read databases, files and
-  exports. Write an adapter to support another format.
-- **Clients:** Any agent, app or script can query the [CLI](docs/library.md)
-  or [Unix socket](docs/daemon.md). Results come back as JSON with passages
-  and citations to the original messages or notes.
+Index conversations and notes from different apps once. Any agent can
+search them and follow a match back to the original text.
 
-## Picking up where you left off
+[Get started](docs/build.md) · [Configure a library](docs/library.md) ·
+[Connect OpenCode](plugin/README.md) · [Benchmarks](bench/README.md)
 
-An example in a fresh OpenCode session:
+## Architecture
 
-> **You:** Did we ever fix the duplicate photos? I want to import the rest.
->
-> **OpenCode:** Partly. In [the Codex test](examples/codex/rollout-2026-06-12.jsonl),
-> importing the same folder a second time added zero photos. But
-> [your Obsidian note](examples/notes/2026-06-18.md) says the same photo
-> still shows up twice if you have both a HEIC and a JPEG. Try the
-> `IMG_0482` pair you saved in `test-photos/` first.
+![Lua adapters read databases, exports and notes. Harkback builds one Tallyho index per collection. Clients query them via the CLI or a Unix socket.](docs/architecture.svg)
 
-Harkback finds the two records. The agent reads them and writes the answer.
-[Build Harkback](docs/build.md#build-the-cli) and
-[run the search locally](docs/build.md#try-the-example).
+The [core](app/) is written in [Blood](https://github.com/anomalyco/blood).
+Each **collection** in `library.json` pairs a source with a Lua adapter
+and a private index. The [query engine](app/library.blood) searches all
+collections in one request.
 
-## Use your own data
+### One adapter per format
 
-[Create a library](docs/library.md) to search several sources together.
-Harkback ships with adapters for [OpenCode](docs/adapters.md#opencode),
-[Obsidian](docs/adapters.md#obsidian), [ChatGPT](adapters/chatgpt.md),
+[Lua adapters](docs/adapters.md) decide which records to include and map
+them to messages with IDs, roles and text. The [ChatGPT adapter](adapters/chatgpt.md)
+follows the active branch of each conversation in the ZIP. The
+[Obsidian adapter](adapters/obsidian.lua) uses each note's relative path
+as its ID and preserves the Markdown byte for byte.
+
+Adapters also ship for [OpenCode](docs/adapters.md#opencode),
 [Hermes and OpenClaw](adapters/history.md), and [Codex and Vibe](adapters/rollouts.md).
+Harkback loads adapters at runtime, so adding one requires no rebuild.
 
-Harkback builds a local [Tallyho](https://github.com/angristan/tallyho)
-index and leaves the originals untouched. Keep caches private: they contain
-plaintext, and old index files can retain deleted passages.
+### Local search
 
-The optional [OpenCode plugin](plugin/README.md) gives the agent access
-to the whole library. Results can reach your model provider. Automatic
-recall is off by default.
+Harkback tracks revisions and updates each collection's
+[Tallyho](https://github.com/angristan/tallyho) index on demand or
+[as files change](docs/daemon.md#watch-for-changes). Keyword search runs
+offline without a model. A local encoder adds [semantic and hybrid search](docs/search.md).
 
-[Background indexing](docs/daemon.md) · [Semantic search](docs/search.md) ·
-[Build and test](docs/build.md) · [Benchmarks](bench/README.md) · [MIT license](LICENSE)
+Harkback leaves the originals untouched. Keep caches private: they contain
+plaintext and can retain deleted passages.
+
+### From a match to the original
+
+Agents, apps and scripts can run the [CLI](docs/library.md) or connect to
+a [Unix socket](docs/daemon.md). Both return JSON.
+
+- `find` ranks passages across collections and cites message IDs and byte ranges.
+- `explore-all` adds neighboring passages from the same chat or note.
+- `read` returns the cited message, its replies or [later user messages](docs/library.md#check-for-later-decisions).
+
+[Source reads](app/read.blood) verify the revision before returning text.
+For databases and files, Harkback reads the original. For ZIP exports,
+it checks that the archive is unchanged and reads the cached conversation.
+
+## OpenCode integration
+
+The optional [OpenCode plugin](plugin/README.md) exposes these operations
+as `memory_search`, `memory_explore` and `memory_read`. The agent can read
+the entire library, and results can reach your model provider.
+
+With [automatic recall](docs/recall.md) enabled, the plugin can suggest a
+source before the agent calls a tool. Each lookup has a 100 ms timeout.
+Suggestions add at most 300 bytes to the model request. Weak matches and
+timeouts add nothing.
+
+[Build and test](docs/build.md) · [MIT license](LICENSE)
