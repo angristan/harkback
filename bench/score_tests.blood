@@ -295,3 +295,104 @@ test "candidate export uses sorted IDs, caps dense results and allows no lexical
         }
     }
 }
+
+test "archive rejoins UTF-8 message fragments before sampling" {
+    let source: Vec<tallyho.PassageMessage> = [
+        tallyho.PassageMessage { id: "q", role: "user", text: "Quel thé pour Noël ?" },
+        tallyho.PassageMessage { id: "a", role: "assistant", text: "Le vert." },
+        tallyho.PassageMessage { id: "b", role: "assistant", text: "Ou le noir." }
+    ]
+    let messages: Vec<tallyho.PassageMessage> = []
+    let pieces = tallyho.split_passages(source, tallyho.PassageOptions { max_bytes: 12 })?
+    assert pieces.len() > 2
+    let continues = false
+    for p in pieces { append_slice(mut messages, p.text, p.parts, mut continues)? }
+    assert !continues
+    assert std.json.encode(messages) == std.json.encode(source)
+    let empty: Vec<tallyho.PassageMessage> = []
+    assert (try append_slice(mut empty, pieces[1].text, pieces[1].parts, mut continues)).ok().is_none()
+    append_slice(mut empty, pieces[0].text, pieces[0].parts, mut continues)?
+    assert continues
+    assert (try append_slice(mut empty, pieces[0].text, pieces[0].parts, mut continues)).ok().is_none()
+}
+
+test "archive admission compares distinct sources and separates answer evidence from source rank" {
+    let rows: Vec<Example> = [example("other", "s", "Same id"), example("chat", "s", "Draft"), example("chat", "s", "Final")]
+    let q = Dialogue { library: "chat", source: "s", text: "When?", answer: "Final", kind: "direct" }
+    let ranked: Vec<Candidate> = [Candidate { at: 1, score: 0.90 }, Candidate { at: 2, score: 0.89 }, Candidate { at: 0, score: 0.81 }]
+    let hit = outcome(rows, ranked, q, true)
+    assert hit.source1 && hit.source5 && !hit.primary && hit.either && hit.offered
+    ranked[2].score = 0.88
+    assert !outcome(rows, ranked, q, true).offered
+    let absent = Dialogue { source: "", answer: "", text: "Unknown?", kind: "absent" }
+    let miss = outcome(rows, ranked, absent, false)
+    assert miss.offered && !miss.source1 && !miss.either && !miss.source5
+    assert !outcome(rows, [], absent, false).offered
+}
+
+test "archive reads the stored passage vector and scopes conversation titles by library" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-cache")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let batch = tallyho.PassageBatch { scope: "local", model: SPACE, dimensions: WIDTH, storage: .I8, sources: [
+            tallyho.PassageSource { id: "s", messages: [
+                tallyho.PassageMessage { id: "q", role: "user", text: "Voyage?" },
+                tallyho.PassageMessage { id: "a", role: "assistant", text: "Cygnet" }
+            ] }
+        ] }
+        let .Some(update) = tallyho.plan_passages("$root/index", batch)? else { fail tallyho.Error.Invalid }
+        let row = Vec.filled<f64>(WIDTH, 0.0)
+        row.set(0, 1.0)?
+        let .Some(receipt) = tallyho.publish_passages(move update, [move row])? else { fail tallyho.Error.Invalid }
+        let state = State { adapter: "adapter", database: "db", encoder: SPACE, generation: receipt.generation,
+            manifest: manifest(root)?, sources: [Mark { id: "s", title: .Some("Ferry"), revision: "r" }] }
+        save("$root/state.json", state)?
+        let rec = Recorder { port: 1234, root: root.clone() }
+        let archive = Archive {}
+        let item = ArchiveCache { name: "first", cache: root.clone() }
+        load_archive(mut archive, mut rec, item)?
+        assert archive.rows.len() == 1 && archive.vectors[0][0] == 1.0
+        assert archive.rows[0].text == "Voyage?\nCygnet"
+        assert rec.pending.len() == 2 && rec.pending[0] == "title: none | text: Ferry"
+        assert rec.pending[1] == "title: Ferry | text: Voyage?\nCygnet"
+        item.name = "second"
+        load_archive(mut archive, mut rec, item)?
+        assert archive.chats.len() == 2 && archive.titles.len() == 2 && rec.pending.len() == 2
+        item.exclude = ["s"]
+        load_archive(mut archive, mut rec, item)?
+        assert archive.rows.len() == 2
+        state.generation += 1
+        save("$root/state.json", state)?
+        assert (try load_archive(mut archive, mut rec, item)).ok().is_none()
+        state.generation -= 1
+        state.encoder = "other"
+        save("$root/state.json", state)?
+        assert (try load_archive(mut archive, mut rec, item)).ok().is_none()
+    }
+}
+
+test "archive lexical control keeps distinct sources beyond the first hundred passages" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-keywords")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let batch = tallyho.Batch {}
+        let rows: Vec<Example> = []
+        for i in 0..102 {
+            let text = if i == 101 { "voyage destination finale" } else { "voyage" }
+            let source = if i == 101 { "second" } else { "first" }
+            rows.push(example("chat", source, text))
+            batch.documents.push(tallyho.Document {
+                id: "$i", text: [tallyho.Field { name: "body", value: move text }]
+            })
+        }
+        let _ = tallyho.commit(root, batch)?
+        let index = tallyho.open_index(root)?
+        defer tallyho.close(move index)
+        let q = Dialogue { library: "chat", source: "second", text: "Voyage ?", answer: "finale", kind: "direct" }
+        let ranked = keyword_rows(index, q.text)?
+        assert ranked.len() == 102 && outcome(rows, ranked, q, false).source5
+        for i in 0..101 { assert ranked[i].at == i }
+    }
+}

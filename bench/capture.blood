@@ -224,6 +224,14 @@ pub fn main() -> u8 {
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
         let args = std.os.args()
+        if !args.is_empty() && args[0] == "archive" {
+            archive_run(args) catch {
+                EncoderError {} => { std.sys.Stdio.eprintln("archive: encoder failure"); return 1 },
+                tallyho.Error.Missing => { std.sys.Stdio.eprintln("archive: missing evidence"); return 1 },
+                _ => { std.sys.Stdio.eprintln("archive: invalid input or I/O error"); return 1 },
+            }
+            return 0
+        }
         if args.len() == 2 && (args[0] == "score" || args[0] == "candidates") {
             score_run(args[1], args[0] == "candidates") catch {
                 _ => { std.sys.Stdio.eprintln("score: invalid data or I/O error"); return 1 },

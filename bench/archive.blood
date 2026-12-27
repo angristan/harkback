@@ -1,0 +1,281 @@
+namespace harkback
+
+// Read private, immutable copies of vector caches. No source database,
+// adapter, daemon or index writer participates in this comparison.
+@derive(std.Json)
+priv struct ArchiveCache { name: str, cache: str, exclude: Vec<str> = [] }
+@derive(std.Json)
+priv struct ArchivePlan { collections: Vec<ArchiveCache> = [], fixtures: Vec<str> = [] }
+@derive(std.Json)
+priv struct DialogueTurn { question: str, answer: str }
+@derive(std.Json)
+priv struct DialogueSource { id: str, title: str, turns: Vec<DialogueTurn> }
+@derive(std.Json)
+priv struct DialogueCorpus { sources: Vec<DialogueSource> }
+@derive(std.Json)
+priv struct Dialogue {
+    source: str
+    answer: str
+    text: str
+    kind: str
+    previous: str = ""
+    library: str = "fixture"
+}
+@derive(std.Json)
+priv struct Dialogues { queries: Vec<Dialogue> }
+
+priv struct Archive {
+    rows: Vec<Example> = []
+    vectors: Vec<Vec<f64>> = []
+    chats: Vec<Conversation> = []
+    titles: Vec<Conversation> = []
+    sources: u64 = 0
+}
+
+priv fn append_slice(mut messages: Vec<tallyho.PassageMessage>, text: str, parts: Vec<tallyho.PassagePart>,
+                     mut continues: bool)
+    fails { tallyho.Error } {
+    let at: u64 = 0
+    for part in parts {
+        if continues != (part.start > 0) || (continues && at != 0) { fail .Corrupt }
+        continues = part.continues ?? false
+        if at != 0 {
+            if at >= text.len() || text.byte(at) != '\n' { fail .Corrupt }
+            at += 1
+        }
+        if part.start >= part.end || part.end - part.start > text.len() - at { fail .Corrupt }
+        let end = at + (part.end - part.start)
+        if !text.is_char_boundary(end) { fail .Corrupt }
+        if part.start == 0 {
+            messages.push(tallyho.PassageMessage {
+                id: part.message_id.clone(), role: part.role.clone(), text: text[at..end].clone()
+            })
+        } else {
+            if messages.is_empty() { fail .Corrupt }
+            let last = messages.len() - 1
+            if messages[last].id != part.message_id || messages[last].role != part.role ||
+               messages[last].text.len() != part.start { fail .Corrupt }
+            messages[last].text.push(text[at..end])
+        }
+        at = end
+    }
+    if at != text.len() || parts.is_empty() { fail .Corrupt }
+}
+
+priv fn sample_archive(mut archive: Archive, mut rec: Recorder, name: str, source: tallyho.PassageSource, heading: str)
+    needs { std.sys.Fs, http.Client } fails { std.sys.IoError, EncoderError } {
+    archive.sources += 1
+    if !is_chat(source) { return }
+    let title = clipped(heading.trim(), 180)
+    if !title.is_empty() {
+        let vector = record(mut rec, "title: none | text: $title")?
+        archive.titles.push(Conversation { library: name.clone(), source: source.id.clone(), vector })
+    } else { title = "none" }
+    let vector = record(mut rec, conversation_input(source.messages, title))?
+    archive.chats.push(Conversation { library: name.clone(), source: source.id.clone(), vector })
+}
+
+priv fn load_archive(mut archive: Archive, mut rec: Recorder, item: ArchiveCache)
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError, std.sys.IoError, std.json.Bad } {
+    let state = saved(item.cache)?
+    if state.adapter.is_empty() || !state.pending.is_empty() || state.encoder != SPACE { fail .Invalid }
+    let titles = Map.new<str, str>()
+    for mark in state.sources {
+        if titles.contains(mark.id) { fail .Corrupt }
+        titles.insert(mark.id.clone(), (mark.title ?? "").clone())
+    }
+    if state.generation == 0 && state.sources.is_empty() { return }
+    let index = tallyho.open_index("${item.cache}/index")?
+    defer tallyho.close(move index)
+    if tallyho.stats(index).generation != state.generation { fail .Corrupt }
+    // Tallyho's passage IDs group a source and sort its ordinals in order.
+    // Read identity from the typed fields, never by splitting the ID.
+    let headers = tallyho.headers(index)
+    headers.sort_by { a, b => a.id.cmp(b.id) }
+    let source = tallyho.PassageSource { id: "", messages: [] }
+    let ordinal: u64 = 0
+    let continues = false
+    for h in headers {
+        let doc = tallyho.get_typed(index, h.id)?
+        let id = ""
+        let text = ""
+        let seq = std.u64.MAX
+        let vector: Vec<f64> = []
+        for field in doc.fields {
+            if field.name == "source" && field.value is .Keyword(s) { id = s.clone() }
+            if field.name == "body" && field.value is .Text(s) { text = s.clone() }
+            if field.name == "ordinal" && field.value is .I64(n) && n >= 0 { seq = n.to_u64() }
+            if field.name == "dense" {
+                let embedding = tallyho.decode_embedding(field)?
+                if embedding.model != SPACE { fail .Invalid }
+                vector = unit(move embedding.values)?
+            }
+        }
+        if id.is_empty() || !titles.contains(id) || text.is_empty() || vector.len() != WIDTH { fail .Corrupt }
+        if item.exclude.contains(id) { continue }
+        if id != source.id {
+            if continues { fail .Corrupt }
+            if !source.id.is_empty() { sample_archive(mut archive, mut rec, item.name, source, titles.lookup(source.id) ?? "")? }
+            source = tallyho.PassageSource { id: id.clone(), messages: [] }
+            ordinal = 0
+        }
+        if seq != ordinal { fail .Corrupt }
+        ordinal += 1
+        let parts = std.json.decode<Vec<tallyho.PassagePart>>(doc.stored)?
+        append_slice(mut source.messages, text, parts, mut continues)?
+        archive.rows.push(Example { library: item.name.clone(), source: move id, text: move text, vector: archive.vectors.len() })
+        archive.vectors.push(move vector)
+    }
+    if continues { fail .Corrupt }
+    if !source.id.is_empty() { sample_archive(mut archive, mut rec, item.name, source, titles.lookup(source.id) ?? "")? }
+}
+
+priv fn add_dialogues(mut archive: Archive, mut rec: Recorder, corpus: DialogueCorpus)
+    needs { std.sys.Fs, http.Client } fails { tallyho.Error, std.sys.IoError, EncoderError } {
+    for s in corpus.sources {
+        if s.id.is_empty() || s.turns.is_empty() { fail .Invalid }
+        let source = tallyho.PassageSource { id: s.id.clone(), messages: [] }
+        for i in 0..s.turns.len() {
+            source.messages.push(tallyho.PassageMessage { id: "q$i", role: "user", text: s.turns[i].question.clone() })
+            source.messages.push(tallyho.PassageMessage { id: "a$i", role: "assistant", text: s.turns[i].answer.clone() })
+        }
+        for chunk in tallyho.split_passages(source.messages, tallyho.PassageOptions {})? {
+            let vector = record(mut rec, "title: none | text: ${chunk.text}")?
+            archive.rows.push(Example { library: "fixture", source: s.id.clone(), text: chunk.text.clone(), vector })
+        }
+        sample_archive(mut archive, mut rec, "fixture", source, s.title)?
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct Outcome {
+    source1: bool = false
+    source5: bool = false
+    primary: bool = false
+    either: bool = false
+    offered: bool = false
+}
+
+// A title or a sample can change rank but never supplies answer evidence.
+// Use the existing cosine and distinct-source lead thresholds as a control.
+priv fn outcome(rows: Vec<Example>, ranked: Vec<Candidate>, q: Dialogue, dense: bool) -> Outcome {
+    let result = Outcome {}
+    if ranked.is_empty() { return result }
+    let first = rows[ranked[0].at]
+    result.source1 = first.library == q.library && first.source == q.source
+    result.primary = result.source1 && first.text.contains(q.answer)
+    result.offered = !dense || ranked[0].score >= MIN_COSINE
+    let seen = Set.new<str>()
+    let visits: u64 = 0
+    for hit in ranked {
+        let p = rows[hit.at]
+        if seen.insert_str_view("${p.library}:${p.source}") {
+            if seen.len() == 2 && dense && ranked[0].score - hit.score < MIN_LEAD { result.offered = false }
+            if seen.len() <= 5 && p.library == q.library && p.source == q.source { result.source5 = true }
+        }
+        if p.library == first.library && p.source == first.source {
+            visits += 1
+            if result.source1 && visits <= 2 && p.text.contains(q.answer) { result.either = true }
+        }
+        if seen.len() >= 5 && (!result.source1 || visits >= 2) { break }
+    }
+    move result
+}
+
+priv fn keyword_rows(index: tallyho.Index, text: str) -> Vec<Candidate> fails { tallyho.Error } {
+    // Match automatic recall's literal interpretation, including questions
+    // that contain a previous sentence with its own punctuation.
+    let query = tallyho.Query {}
+    let seen = Set.new<str>()
+    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
+        if seen.insert_str_view(token.text) {
+            query.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: token.text.clone() })
+            if query.clauses.len() == 256 { break }
+        }
+    }
+    if query.clauses.is_empty() { return [] }
+    // A single long chat can have more than 100 matching passages.
+    // Tallyho caps the requested window at the number of indexed rows.
+    query.limit = std.u64.MAX
+    let ranked: Vec<Candidate> = []
+    for hit in tallyho.search(index, query)?.hits {
+        let at = std.text.parse_u64(hit.id) catch { _ => fail tallyho.Error.Corrupt }
+        ranked.push(Candidate { at, score: hit.score })
+    }
+    // Decimal document IDs sort "10" before "2". Restore the same
+    // numeric row tie-break as dense ranking (ordinal within a source).
+    ranked.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.at.cmp(b.at) }
+    }
+    move ranked
+}
+
+priv fn archive_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, http.Client }
+    fails { tallyho.Error, std.sys.IoError, std.json.Bad, std.Malformed, EncoderError } {
+    if args.len() != 4 { fail tallyho.Error.Invalid }
+    let plan = std.json.decode<ArchivePlan>(std.sys.Fs.read_text(args[2])?)?
+    let probes = std.json.decode<Dialogues>(std.sys.Fs.read_text(args[3])?)?
+    let dir = std.r#test.TempDir.with_prefix("harkback-archive")?
+    defer { std.r#test.TempDir.close_quiet(move dir) }
+    let root = std.r#test.TempDir.path(dir)
+    let rec = Recorder { port: port_number(args[1])?, root: root.clone() }
+    let archive = Archive {}
+    let names = Set.new<str>()
+    for item in plan.collections {
+        if item.name.is_empty() || item.name.contains(":") || item.name == "fixture" ||
+           !names.insert_str_view(item.name) { fail tallyho.Error.Invalid }
+        load_archive(mut archive, mut rec, item)?
+    }
+    let cached = archive.vectors.len()
+    for path in plan.fixtures {
+        add_dialogues(mut archive, mut rec, std.json.decode<DialogueCorpus>(std.sys.Fs.read_text(path)?)?)?
+    }
+    if archive.rows.is_empty() || probes.queries.is_empty() { fail tallyho.Error.Invalid }
+    let queries: Vec<u64> = []
+    for q in probes.queries {
+        if q.text.trim().is_empty() || q.answer.is_empty() != q.source.is_empty() { fail tallyho.Error.Invalid }
+        if !q.source.is_empty() && !(archive.rows.any { p =>
+            p.library == q.library && p.source == q.source && p.text.contains(q.answer)
+        }) { fail tallyho.Error.Missing }
+        queries.push(record(mut rec, "task: search result | query: ${q.text}")?)
+        if !q.previous.is_empty() {
+            queries.push(record(mut rec, "task: search result | query: ${q.previous}\n${q.text}")?)
+        }
+    }
+    flush_examples(mut rec)?
+    let raw: Vec<Vec<f64>> = []
+    for i in 0..rec.written { raw.push(std.json.decode<Vec<f64>>(std.sys.Fs.read_text("$root/$i.json")?)?) }
+    let batch = tallyho.Batch {}
+    for i in 0..archive.rows.len() {
+        let p = archive.rows[i]
+        if i >= cached { archive.vectors.push(stored(raw[p.vector], WIDTH, true)?) }
+        batch.documents.push(tallyho.Document {
+            id: "$i", text: [tallyho.Field { name: "body", value: p.text.clone() }]
+        })
+    }
+    let titles = conversation_index(archive.titles, archive.rows, raw)?
+    let chats = conversation_index(archive.chats, archive.rows, raw)?
+    let path = "$root/index"
+    let _ = tallyho.commit(path, batch)?
+    let index = tallyho.open_index(path)?
+    defer tallyho.close(move index)
+    std.sys.Stdio.write_out("sources=${archive.sources} cached=$cached passages=${archive.rows.len()} chats=${archive.chats.len()} titles=${archive.titles.len()} new_vectors=${rec.written}\n")?
+    let slot: u64 = 0
+    for i in 0..probes.queries.len() {
+        let q = probes.queries[i]
+        for context in [false, true] {
+            if context && q.previous.is_empty() { continue }
+            let text = if context { "${q.previous}\n${q.text}" } else { q.text }
+            let query = project(raw[queries[slot]])?
+            slot += 1
+            for method in ["lexical", "passage", "title", "conversation"] {
+                let ranked = if method == "lexical" { keyword_rows(index, text)? }
+                    else if method == "title" { rank_rows(archive.vectors, query, titles) }
+                    else if method == "conversation" { rank_rows(archive.vectors, query, chats) }
+                    else { rank_rows(archive.vectors, query) }
+                let result = outcome(archive.rows, ranked, q, method != "lexical")
+                std.sys.Stdio.write_out("$i $context $method ${std.json.encode(result)}\n")?
+            }
+        }
+    }
+}

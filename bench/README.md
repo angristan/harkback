@@ -387,6 +387,185 @@ and 18 in the first two. Each run used the same 68 passages, 512 dimensions
 and I8 storage. These are small, related conversations with known answers.
 They do not measure when automatic recall should stay silent.
 
+## Testing against an archive snapshot
+
+`capture archive` adds fictional targets to a private copy of the vector
+caches. It reads the stored passages and I8 vectors directly, checks the
+cache state and generation, and reconstructs split messages before sampling
+chats. It never opens the original conversation databases. The encoder
+receives chat samples, available titles, fixture passages and queries.
+Use a trusted local endpoint and private scratch space: temporary files
+include vectors and a plaintext search index. Keep the plan and all
+private labels out of the repository.
+
+Build `lab` as [above](#passage-selection-and-embedding-precision).
+A plan can start with the fixtures alone. Add one entry per copied
+cache, for example:
+
+```json
+{
+  "collections": [
+    {"name": "notes", "cache": "/private/snapshot/notes"},
+    {"name": "chat", "cache": "/private/snapshot/chat", "exclude": ["active-chat-id"]}
+  ],
+  "fixtures": ["bench/recall.json", "bench/fusion.json"]
+}
+```
+
+Paths are relative to the working directory unless absolute. Collection
+names must be distinct, contain no colon and differ from `fixture`.
+Exclude conversations that contain the evaluation questions. Run from
+the repository root with a private `plan.json`:
+
+```sh
+(
+  set -eu
+  umask 077
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  TMPDIR="$scratch" "$lab/bin/capture" archive 9932 plan.json bench/dialogue.json
+)
+```
+
+[dialogue.json](dialogue.json) contains 80 English and French prompts.
+Each answerable probe labels one source and an exact substring of its
+final reply. To test real questions, make a private copy and append entries
+with `library` matching a collection name, `source`, `text`, `answer`,
+`kind` and optionally `previous`. Leave both `source` and `answer` empty
+for negative controls. The runner rejects missing evidence. A substring
+can occur in a rejected proposal or in other chats too.
+
+After the corpus counts, each line gives the zero-based query number,
+whether the previous user text was prepended, the ranking method and
+JSON flags. Every pair runs both ways, regardless of the plugin's policy.
+
+- `source1` and `source5` count distinct (collection, source) pairs.
+  `primary` and `either` require the right first source and the marker
+  in its best passage or either of its two best passages, respectively.
+- `lexical` ranks literal tokens with BM25 across one combined index.
+  It omits plugin filtering and per-collection fusion. `passage` ranks
+  by cosine. `title` and `conversation` give the extra vector 25% of
+  the score. Sources without that vector keep their passage score.
+- `offered` is a comparison threshold: any lexical hit, or cosine score
+  at least 0.80 and a lead of at least 0.05 over the next distinct source
+  if present. Measure actual suggestions separately through the plugin.
+
+To count first-source hits by probe type, redirect the command's output
+to `results.txt` and group the rows using the same probe file:
+
+```sh
+tail -n +2 results.txt | jq -Rn --slurpfile labels bench/dialogue.json '
+  [inputs | split(" ") |
+    {group: [$labels[0].queries[.[0] | tonumber].kind, .[1], .[2]],
+     hit: (.[3] | fromjson | .source1)}] |
+  group_by(.group)[] | [.[0].group[], (map(select(.hit)) | length), length]'
+```
+
+### Snapshot on mini, 27 December 2026
+
+The nine collections contributed 23,880 passages after excluding the
+active session. The 20 fictional chats added 68 passages. Of the 5,361
+sources, 1,779 were chat sources, including separately indexed ranges.
+Only 113 of the 1,759 real chat sources had titles. All 20 fictional chats
+had titles, so a title comparison on them has much better coverage.
+Two release runs reproduced all 564 outcomes in 82 and 90 seconds.
+The scorer peaked at 296 and 358 MiB, excluding the encoder.
+Each run requested 2,068 distinct new vectors, including
+the fixture and query vectors. At 512 I8 coordinates, one extra vector
+per real chat would require about 0.86 MiB before scales and index data.
+
+Each cell counts questions where the labeled source ranked first. The
+paired rows always prepend the previous user question, including when
+the user changed subjects. Half of the direct questions cross languages.
+
+| Questions | Literal BM25 | Passage | + title | + sampled chat |
+| --- | ---: | ---: | ---: | ---: |
+| Direct (20) | 3 | 18 | 18 | 18 |
+| Follow-up alone (20) | 1 | 0 | 0 | 0 |
+| Follow-up paired (20) | 5 | 11 | 11 | 12 |
+| Long switch alone (10) | 4 | 10 | 10 | 10 |
+| Long switch paired (10) | 3 | 5 | 5 | 5 |
+| Short switch alone (10) | 4 | 9 | 8 | 9 |
+| Short switch paired (10) | 2 | 3 | 3 | 3 |
+| Private probes (10) | 4 | 1 | 0 | 0 |
+
+For direct questions, each dense method found the answer marker in
+12 first passages and in 18 of the top two passages from the winning
+source. For paired follow-ups, both passage and sampled-chat retrieval
+ranked the target in the first five sources all 20 times and found the
+answer in 10 first passages. The sample helped one more source come
+first. The bigger improvement came from providing the prior question.
+
+The wording matters. With the previous question included, passages
+and the sampled blend found all eight single-subject follow-ups first.
+For the 12 questions about the other of two alternatives, they found
+only three and four first, respectively. All three dense methods
+ranked 9/10 cross-language direct questions first.
+
+The final hybrid rule paired 11/20 follow-ups and none of the 20 topic
+switches. Using that choice of input in the offline scorer, passages
+ranked 5/20 targets first and the sampled blend ranked 6/20 first.
+Both put 11/20 in the top five. These are ranks before the plugin
+filters candidates and suppresses repeated suggestions.
+
+With the cosine and lead thresholds, passage retrieval admitted nine
+direct questions and the sampled blend admitted seven. Both admitted
+five paired follow-ups. For the ten missing-fact questions on their own,
+passages met the thresholds twice and the sampled blend once. Neither
+passed an unrelated prompt alone. Forcing context on the six unrelated
+prompts with previous text caused two false positives with each method.
+
+The ten private questions targeted seven real OpenCode chats. We wrote
+the questions independently of titles, then located an assistant message
+containing a known marker. These are exploratory checks. Some markers
+only identify the topic, several chats can discuss the same subject and
+only one source per question received credit. The source counts cannot
+establish answer accuracy or generalize to the whole archive.
+
+### What the plugin suggested
+
+For a separate replay, we indexed just the 20 fictional chats in a
+temporary OpenCode collection. We fed the release daemon's `suggest`
+and `suggest-hybrid` results through the plugin hooks, including the
+preceding turn, with a stub root check and 1:8 hybrid weights. We counted
+a match if either reference named the labeled source. A prompt could
+yield both a correct and an incorrect reference.
+
+| Prompts | Hybrid alone | Hybrid with follow-up recall |
+| --- | ---: | ---: |
+| Direct | 16/20 | 16/20 |
+| Dependent follow-ups | 3/20 | 7/20 |
+| Long topic switches | 7/10 | 7/10 |
+| Short topic switches | 6/10 | 6/10 |
+| Missing fact: any suggestion | 5/10 | 5/10 |
+| Unrelated: any suggestion | 1/10 | 0/10 |
+
+With follow-up recall, 5/20 follow-ups had the right first reference.
+The number with at least one wrong reference rose from 3 to 8. Keyword
+recall changed seven follow-up queries and found no labeled follow-up
+sources in either mode. The first hybrid prototype paired questions by
+shape alone. It recovered 10/20 follow-ups but cut short-switch matches
+from 6 to 2. We used those errors to refine the rule, so these results
+need independent validation.
+
+We also merged two sets of candidates offline: the fictional daemon's
+results and live archive results with the active source filtered out.
+This approximates competition across collections; each daemon had
+already limited its own results. The revised hybrid plugin recovered
+7/20 follow-ups versus 2/20 without pairing. Five follow-up cases in
+each replay had an unavailable lookup on at least one turn. With pairing,
+14/20 follow-ups included an off-target reference and 13/20 negative
+controls triggered a suggestion. The fictional answers are unique in
+their fixture. A real archive match could still be useful.
+
+On the live sockets, 112 lexical lookups had a median of 10.3 ms,
+p95 of 16.4 ms and no failures. Across 144 hybrid requests the median
+was 75.8 ms, p95 was 99.5 ms and seven failed. These counts include
+candidate queries from the earlier rule. In a separate run during bulk
+encoding, 118 of 124 first hybrid attempts failed. These are client
+lookup times with a 100 ms timeout, excluding Desktop and generation.
+Keep automatic hybrid and follow-up recall opt-in.
+
 ## Experimental automatic suggestions
 
 Keep [hybrid recall](../plugin/README.md#experimental-hybrid-recall)

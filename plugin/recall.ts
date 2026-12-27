@@ -343,6 +343,9 @@ type Turn = {
   digest: string
   topic: string
   mentions: [number, number][]
+  followupOf?: string
+  contextual?: boolean
+  denied?: boolean
   result?: Promise<string>
   sources?: Set<string>
   best?: string
@@ -352,8 +355,9 @@ type Pointer = Reference & { title?: string }
 
 // Compare cosine across collections, never raw BM25 scores. Keep the
 // lexical and vector evidence attached to their own passage ordinals.
-function hybridCandidates(hits: readonly Hit[], query: string, session: string, previous?: string) {
+function hybridCandidates(hits: readonly Hit[], query: string, session: string, previous?: string, prompts: string[] = []) {
   const tokens = words(query)
+  const echoes = new Set([tokens.join(" "), ...prompts.map(text => words(text).join(" "))])
   const codes = tokens.filter(w => /\d/.test(w))
   const identifier = codes.some(w => /\p{L}/u.test(w))
   const names = new Set((query.normalize("NFC").match(/[\p{L}\p{N}]+/gu) ?? [])
@@ -368,7 +372,7 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
       if (!p?.parts.length || p.parts.some(part => !validID(part.message_id))) continue
       const body = words(p.text)
       if (!body.length || (p.parts.every(part => part.role === "user") &&
-          (body.length < 2 || body.join(" ") === tokens.join(" ")))) continue
+          (body.length < 2 || echoes.has(body.join(" "))))) continue
       const lines = p.text.split(/\r?\n/).map(words)
       if (codes.length && !lines.some(line => codes.every(code => line.includes(code)))) continue
       const cosine = hit.vector?.ordinal === p.ordinal ? hit.vector.score : 0
@@ -448,6 +452,35 @@ function searchText(text: string, mentions: [number, number][]) {
   return text.replace(/@pasted-(?:image|audio)-\d+\.[a-z0-9]+\b/gi, " ")
 }
 
+// Prefer standalone searches for identifiers, names, long words and prose.
+// Question shape is only a hint: two short questions can change subjects.
+function shortQuestion(query: string) {
+  const text = query.trim().normalize("NFC")
+  if (!/^\p{L}[\p{L}\p{Zs}'’-]+\?$/u.test(text)) return false
+  const tokens = text.match(/\p{L}+/gu) ?? []
+  if (tokens.length < 2 || tokens.length > 9 || tokens.some(w => w.length > 7)) return false
+  if (tokens.some((w, i) => w.length > 1 && /\p{Lu}/u.test(i === 0 ? w.slice(1) : w))) return false
+  return tokens.length === 2 || tokens.some(w => w.length <= 3)
+}
+
+type Message = SessionContext["messages"][number]
+
+function boundText(message: Message, turn: Turn) {
+  if (message.role !== "user" || !Array.isArray(message.content)) return
+  const part = message.content.find(p => p?.type === "text" && typeof p.text === "string" &&
+    p.text.length <= 1024 && !/\p{Cs}/u.test(p.text) && digest(p.text) === turn.digest)
+  if (part?.type === "text") return searchText(part.text, turn.mentions)
+}
+
+function subject(message: Message, prior: Turn, current: string) {
+  if (prior.denied || prior.contextual) return
+  const text = boundText(message, prior)?.trim()
+  if (!text || Buffer.byteLength(text + "\n" + current.trim()) > 1024) return
+  const tokens = words(text)
+  if (tokens.length > 32 || !tokens.some(w => w.length >= 4) || tokens.join(" ") === words(current).join(" ")) return
+  return text
+}
+
 export function recall(
   lookup: (query: string) => Promise<readonly Hit[]>,
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
@@ -455,21 +488,33 @@ export function recall(
   referencesOnly = false,
   suggested?: (session: string, prompt: string, refs: Reference[], ms: number) => void,
   hybrid = false,
+  followupRecall = false,
 ) {
   const expand = aliases(pairs)
   // Admission gives us the original text. Model messages alone can't tell a
   // real prompt from a skill, attachment, or synthetic background notice.
   const turns = new Map<string, Turn>()
+  const latest = new Map<string, string>()
   return {
     prompt({ sessionID, messageID, prompt, metadata }: SessionPrompt) {
-      const text = prompt.text
-      if (metadata?.sessionOrigin || !text || text.includes("\0") || Buffer.byteLength(text) > 1024) return
-      if (credential.test(text)) return
+      if (turns.has(messageID)) return
+      // Bind adjacency at admission too: compaction may remove a user turn.
+      // Rejected prompts break the chain even if absent from model context.
+      const previous = latest.get(sessionID)
+      latest.delete(sessionID)
+      const text = prompt?.text
+      if (metadata?.sessionOrigin || typeof text !== "string" || !text || text.includes("\0") || Buffer.byteLength(text) > 1024) return
+      // UTF-8 hashing replaces unpaired surrogates, making edits ambiguous.
+      if (credential.test(text) || /\p{Cs}/u.test(text)) return
       const mentions: [number, number][] = []
-      for (const { mention } of prompt.files ?? []) {
-        if (!mention) continue
+      if (prompt.files != null && !Array.isArray(prompt.files)) return
+      for (const file of prompt.files ?? []) {
+        if (!file || typeof file !== "object") return
+        const { mention } = file
+        if (mention === undefined || (!followupRecall && !mention)) continue
+        if (!mention || typeof mention !== "object") return
         const { start, end, text: label } = mention
-        if (!label || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return
+        if (typeof label !== "string" || !label || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return
         if (end <= text.length && text.slice(start, end) === label) {
           mentions.push([start, end])
         } else {
@@ -483,51 +528,97 @@ export function recall(
       if (mentions.some(([, end], i) => i > 0 && end > mentions[i - 1][0])) return
       const query = searchText(text, mentions)
       const terms = hybrid ? words(query) : topic(query, expand(query))
-      if (!terms?.length || turns.has(messageID)) return
-      if (turns.size >= 128) turns.delete(turns.keys().next().value!)
-      turns.set(messageID, { session: sessionID, digest: digest(text), topic: digest(terms.join(" ")), mentions })
+      // Reuse the standalone topic check in both modes. Short questions
+      // like "How do we mark clay mugs?" can introduce a new subject.
+      let followupOf: string | undefined
+      if (previous && shortQuestion(query)) {
+        const standalone = hybrid ? topic(query, []) : terms
+        if (!standalone || (hybrid && standalone.length > 1 && standalone.filter(distinctive).length < 2)) {
+          followupOf = previous
+        }
+      }
+      if (!terms?.length && !followupOf) return
+      if (turns.size >= 128) {
+        const [id, oldest] = turns.entries().next().value!
+        if (latest.get(oldest.session) === id) latest.delete(oldest.session)
+        turns.delete(id)
+      }
+      if (followupRecall) latest.set(sessionID, messageID)
+      turns.set(messageID, {
+        session: sessionID, digest: digest(text), topic: digest((terms ?? []).join(" ")), mentions, followupOf,
+      })
     },
     async context({ sessionID, messages, tools }: SessionContext) {
-      if (!tools.memory_read) return
+      if (!tools.memory_read) {
+        if (followupRecall) {
+          // A synthetic user message can trail the actual prompt and
+          // disappear on retry. Never let it mask a denied turn.
+          const admitted = messages.findLast(m => m.role === "user" && m.id && turns.get(m.id)?.session === sessionID)
+          const id = admitted?.id ?? latest.get(sessionID)
+          const denied = id && turns.get(id)
+          if (denied) denied.denied = true
+        }
+        return
+      }
       const index = messages.findLastIndex(m => m.role === "user")
       const message = messages[index]
       if (message?.role !== "user" || !message.id) return
       const turn = turns.get(message.id)
-      if (!turn || turn.session !== sessionID) return
-      const part = message.content.find(p => p.type === "text" && p.text.length <= 1024 && digest(p.text) === turn.digest)
-      if (part?.type !== "text") return
-      const query = searchText(part.text, turn.mentions)
+      if (!turn || turn.session !== sessionID || turn.denied) return
+      const current = boundText(message, turn)
+      if (!current) return
       const prompt = message.id
+      const history = messages.slice(0, index).filter(m => m.role === "user").slice(-3)
+      let context: string | undefined
+      if (turn.followupOf) {
+        // A missing, synthetic or edited user turn is a boundary. Never scan
+        // back for a substitute, even on a retry of an already cached result.
+        const last = history.at(-1)
+        const prior = turns.get(turn.followupOf)
+        if (last?.id === turn.followupOf && prior?.session === sessionID) context = subject(last, prior, current)
+        if (turn.result && turn.contextual !== !!context) return
+        turn.contextual = !!context
+      }
       // Tool continuations and retries rebuild the request. Reuse exactly the
       // same result for this turn without running the lookup twice.
       turn.result ??= (async () => {
         if (!(await isRoot(sessionID))) return ""
+        const query = context ? context + "\n" + current.trim() : current
+        if (followupRecall && credential.test(query)) return ""
+        const extra = hybrid ? [] : expand(context ?? current)
+        const terms = hybrid ? [] : topic(context ?? current, extra)
+        if (!terms) return ""
+        if (context) {
+          if (!hybrid) {
+            const detail = anchors(current).filter(w => distinctive(w) && !framing.has(w) && !terms.includes(w))
+            terms.push(...detail)
+            if (terms.length > 16) return ""
+          }
+          turn.topic = digest((hybrid ? words(query) : terms).join(" "))
+        }
         const recent = new Set<string>()
         let previous: string | undefined
-        for (const prev of messages.slice(0, index).filter(m => m.role === "user").slice(-3)) {
+        for (const prev of history) {
           const prior = prev.id && turns.get(prev.id)
           previous = prior && prior.session === sessionID ? prior.best : undefined
           if (prior && prior.session === sessionID && prior.topic === turn.topic) {
             prior.sources?.forEach(id => recent.add(id))
           }
         }
-        let input = query.trim()
-        const extra = hybrid ? [] : expand(query)
-        const terms = hybrid ? [] : topic(query, extra)
-        if (!terms) return ""
-        if (!hybrid) input = [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
+        if (followupRecall && !context) previous = undefined
+        const input = hybrid ? query.trim() : [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
         const start = performance.now()
         const hits = await lookup(input)
-        const ranked = hybrid ? hybridCandidates(hits, input, sessionID, previous) : undefined
+        const ranked = hybrid ? hybridCandidates(hits, input, sessionID, previous, context ? [context, current] : undefined) : undefined
         const result = ranked ? hybridBlock(ranked, previous, recent)
-          : select(hits, terms, extra, sessionID, recent, referencesOnly, query)
+          : select(hits, terms, extra, sessionID, recent, referencesOnly || !!context, query)
         if (ranked && result.refs.length) turn.best = key(result.refs[0])
         turn.sources = result.sources
         if (result.refs.length) suggested?.(sessionID, prompt, result.refs, Math.round(performance.now() - start))
         return result.text
       })().catch(() => "")
       const text = await turn.result
-      if (!text || message.content.some(p => p.type === "text" && p.text === text)) return
+      if (!text || message.content.some(p => p?.type === "text" && p.text === text)) return
       messages[index] = { ...message, content: [{ type: "text", text }, ...message.content] }
     },
   }

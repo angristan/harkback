@@ -34,6 +34,7 @@ pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "hark
 '' + (if capture then ''
   rm app/entry.blood
   cp ${./bench/capture.blood} app/capture.blood
+  cp ${./bench/archive.blood} app/archive.blood
   cp ${./bench/score.blood} app/score.blood
   cp ${./bench/score_tests.blood} app/score_tests.blood
   blood test --engine native --timeout 60 harkback

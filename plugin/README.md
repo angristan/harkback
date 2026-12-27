@@ -232,7 +232,7 @@ distinct terms after filtering common English and French words. A single
 alphanumeric code such as `AX714` or a distinctive topic can suffice.
 The plugin skips some common credential patterns
 and long tokens. Keep secrets out of prompts: the checks are incomplete.
-Generic follow-ups like “What about the second option?”
+By default, generic follow-ups like “What about the second option?”
 skip the lookup. The plugin matches configured aliases on the original text
 before dropping conversational words.
 
@@ -272,7 +272,48 @@ over the next result. The plugin discards user-only passages containing
 one word or a copy of the prompt. The previous turn's first suggestion
 can qualify at a lower threshold if it wins the new vector search in its
 collection. It can also take the second slot if it still qualifies on its
-own. Previous turns stay out of the encoder input.
+own. Previous turns stay out of the encoder input by default.
+
+## Experimental follow-up recall
+
+Set `"followupRecall": true` alongside `autoRecall` to let a short
+question borrow the subject of the preceding user prompt. It defaults
+to `false` and has no effect when automatic recall is off.
+
+For example, after “My ski boots”, “Which size?” can search for
+`ski boots size`. After “Mes chaussures de ski”, “Et la taille ?”
+can search for `chaussures ski taille`. Keyword searches only use context
+when the question lacks a standalone topic. They keep the preceding
+topic's aliases and return IDs alone for contextual matches.
+
+**In `experimental-hybrid` mode, the local encoder can receive both
+prompts**, separated by a newline. Hybrid searches also allow context
+for a multi-term topic with fewer than two distinctive terms, such as
+“And the other group?” When follow-up recall is on, only a contextual
+question can promote the previous winner.
+
+For example, suppose you ask “Which boots did we buy for skiing?”
+and then “Is that still the case?” The hybrid prototype sends both.
+The keyword prototype treats `still case` as a standalone query and
+misses the connection.
+
+The plugin checks both prompt IDs and text hashes against the same
+session and removes file mentions and clipboard labels from each.
+It never uses assistant replies, tool output or
+generated user messages for the query. A missing or edited prompt breaks
+the pair, as does a turn where `memory_read` was unavailable.
+A contextual question cannot pass its subject to a third turn.
+The cache keeps no prompt text. A pair still gets one lookup with the
+same 100 ms timeout.
+
+The heuristic looks for a question ending in `?` with two to nine short
+words. It skips numbers, most capitalized names and words longer than
+seven letters. The previous prompt must fit within 32 words and the
+combined query within 1,024 UTF-8 bytes before keyword extraction.
+This can miss follow-ups without punctuation. A new question with short
+words can also pick up an unrelated subject.
+See the [replay results](../bench/README.md#what-the-plugin-suggested)
+for how often this helped and when it suggested the wrong chat.
 
 ## Testing
 

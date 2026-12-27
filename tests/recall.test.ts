@@ -667,3 +667,215 @@ test("a brand can support a one-off match without promoting a shared filler word
   ]])
   expect((await t.send("Got another UniFi alert.")).map(r => r.source)).toEqual(["loft"])
 })
+
+function followups(hybrid = true, root = true, enabled = true, hits: Hit[] = [semanticHit("thread", 0.84)]) {
+  const calls: string[] = []
+  const suggestions: unknown[] = []
+  const hooks = recall(async q => { calls.push(q); return hits }, async () => root, [], false,
+    (...args) => suggestions.push(args), hybrid, enabled)
+  function user(id: string, text: string, files?: unknown, sessionID = "current", metadata?: unknown) {
+    hooks.prompt({ sessionID, messageID: id, prompt: { text, files }, metadata } as Parameters<typeof hooks.prompt>[0])
+    return { role: "user", id, content: [{ type: "text", text: "generated skill" }, { type: "text", text }] }
+  }
+  async function send(messages: ReturnType<typeof user>[], allowed = true) {
+    const event = { sessionID: "current", messages: [...messages], tools: allowed ? { memory_read: {} } : {} }
+    await hooks.context(event as unknown as Parameters<typeof hooks.context>[0])
+    return event.messages.at(-1)!.content.length > 2 ? event.messages.at(-1)!.content[0].text : ""
+  }
+  return { calls, suggestions, user, send }
+}
+
+test("opt-in follow-ups use only the two verified, cleaned user texts, once even on concurrent retries", async () => {
+  for (const [subject, detail] of [
+    ["My choice of toothpaste", "What flavour did I like?"],
+    ["Mon choix de dentifrice", "Et quel goût déjà ?"],
+  ]) {
+    const t = followups()
+    const files = [{ mention: { start: 0, end: 9, text: "@file.pdf" } }]
+    const messages = [
+      t.user("old", "Earlier private question"),
+      t.user("a", `@file.pdf ${subject} @pasted-image-2.png`, files),
+      { role: "assistant", id: "reply", content: [{ type: "text", text: "generated reply" }] },
+      { role: "tool", id: "call", content: [{ type: "text", text: "generated result" }] },
+      t.user("b", `@file.pdf ${detail} @pasted-audio-1.wav`, files),
+    ]
+    const [a, b] = await Promise.all([t.send(messages), t.send(messages)])
+    expect(a).toContain('"source":"thread"')
+    expect(a).toEqual(b)
+    expect(Buffer.byteLength(a)).toBeLessThanOrEqual(300)
+    expect(t.calls).toEqual([`${subject}\n${detail}`])
+    expect(t.suggestions).toHaveLength(1)
+    for (const text of [subject, detail, "generated", "private", "file.pdf", "pasted-"]) {
+      expect(JSON.stringify([a, t.suggestions])).not.toContain(text)
+    }
+    const edited = { ...messages[1], content: [{ type: "text", text: "changed" }] }
+    expect(await t.send([edited, messages.at(-1)!])).toBe("")
+    expect(await t.send([messages.at(-1)!])).toBe("")
+    expect(t.calls).toHaveLength(1)
+  }
+})
+
+test("lexical follow-ups add the missing subject, keep the requested detail and emit IDs only", async () => {
+  for (const [subject, detail, query] of [
+    ["My ski boots", "Which size?", "ski boots size"],
+    ["Mes chaussures de ski", "Et la taille ?", "chaussures ski taille"],
+    ["My ski boots", "What about the second option?", "ski boots"],
+  ]) {
+    const t = followups(false, true, true, [hit("Gear.md", query + " private line")])
+    const messages = [t.user("a", subject), t.user("b", detail)]
+    const result = await t.send(messages)
+    expect(t.calls).toEqual([query])
+    expect(result).toContain('"source":"Gear.md"')
+    expect(result).not.toContain("private line")
+    expect(await t.send([...messages, t.user("c", detail)])).toBe("")
+    expect(t.calls).toEqual([query])
+  }
+})
+
+test("disabled follow-up recall keeps both original lookup policies", async () => {
+  for (const hybrid of [false, true]) {
+    const t = followups(hybrid, true, false)
+    await t.send([t.user("a", "ski boots"), t.user("b", "Which size?")])
+    expect(t.calls).toEqual(hybrid ? ["Which size?"] : [])
+  }
+})
+
+test("new questions and identifiers stay independent and cannot promote a weak previous winner", async () => {
+  for (const question of [
+    "AX714", "Quel dentifrice ?", "Which UniFi alert?", "train timetable", "How is my mortgage?", "OK",
+    "How do we mark clay mugs?", "Comment tester un pneu de vélo ?",
+  ]) {
+    const hits = [semanticHit("old", 0.84)]
+    const t = followups(true, true, true, hits)
+    const a = t.user("a", "ski boots")
+    expect(await t.send([a])).toContain('"source":"old"')
+    hits[0] = semanticHit("old", 0.71)
+    expect(await t.send([a, t.user("b", question)])).toBe("")
+    expect(t.calls).toEqual(["ski boots", question])
+  }
+  const t = followups(false)
+  await t.send([t.user("a", "ski boots"), t.user("b", "Train fares?")])
+  expect(t.calls).toEqual(["train fares"])
+})
+
+test("never reach past a synthetic, edited, foreign, malformed or rejected user turn", async () => {
+  type User = ReturnType<typeof followups>["user"]
+  const blocked: ((user: User) => ReturnType<User>)[] = [
+    () => ({ role: "user", id: "synthetic", content: [{ type: "text", text: "background task" }] }),
+    user => ({ ...user("edited", "Original subject"), content: [{ type: "text", text: "Changed subject" }] }),
+    user => user("foreign", "Different subject", undefined, "elsewhere"),
+    user => user("origin", "Forwarded subject", undefined, "current", { sessionOrigin: "elsewhere" }),
+    user => user("secret", "private password=example"),
+    user => user("null", "private\0subject"),
+    user => ({ ...user("invalid", "private\ud800subject"), content: [{ type: "text", text: "private\ufffdsubject" }] }),
+    user => user("long", "é ".repeat(350)),
+    user => user("empty", "@pasted-image-1.png"),
+    user => user("missing", "@file.pdf private", [{ mention: { text: "@absent", start: 0, end: 7 } }]),
+    user => user("bad", "private subject", [null]),
+    user => user("label", "private subject", [{ mention: null }]),
+    user => user("overlap", "private subject", [0, 1].map(start => ({
+      mention: { start, end: 7, text: "private".slice(start) },
+    }))),
+  ]
+  for (const make of blocked) {
+    const t = followups()
+    await t.send([t.user("old", "Earlier private topic"), make(t.user), t.user("follow", "Which size?")])
+    expect(t.calls).toEqual(["Which size?"])
+  }
+})
+
+test("omitted prompts break adjacency and queued prompts do not replace the intended subject", async () => {
+  for (const omitted of ["Different subject", "token=example"]) {
+    const t = followups()
+    const a = t.user("a", "ski boots")
+    t.user("b", omitted)
+    await t.send([a, t.user("c", "Which size?")])
+    expect(t.calls).toEqual(["Which size?"])
+  }
+  const t = followups()
+  const messages = [t.user("a", "ski boots"), t.user("b", "Which size?")]
+  t.user("c", "New topic")
+  await t.send(messages)
+  expect(t.calls).toEqual(["ski boots\nWhich size?"])
+})
+
+test("follow-up context stays bounded in words and UTF-8 bytes, without truncating the question", async () => {
+  for (const subject of ["words ".repeat(33), "été".repeat(202) + " voilà"]) {
+    const t = followups()
+    await t.send([t.user("a", subject), t.user("b", "Which size?")])
+    expect(t.calls).toEqual(["Which size?"])
+  }
+})
+
+test("a turn without memory_read cannot be reused after tools are restored", async () => {
+  for (const hybrid of [false, true]) {
+    for (const synthetic of [false, true]) {
+      const t = followups(hybrid)
+      const a = t.user("a", "ski boots")
+      const notice = { role: "user", id: "notice", content: [{ type: "text", text: "background task" }] }
+      await t.send(synthetic ? [a, notice] : [a], false)
+      await t.send([a])
+      await t.send([a, t.user("b", "Which size?")])
+      expect(t.calls).toEqual(hybrid ? ["Which size?"] : [])
+    }
+  }
+})
+
+test("current prompt and root checks still apply to short questions", async () => {
+  for (const root of [false, true]) {
+    const t = followups(true, root)
+    const a = t.user("a", "ski boots")
+    const b = t.user("b", "Which size?")
+    await t.send([a, b], !root)
+    await t.send([a, { ...b, id: "synthetic" }])
+    await t.send([a, { ...b, content: [{ type: "text", text: "Edited question?" }] }])
+    await t.send([a, t.user("c", "token=example Which size?")])
+    await t.send([a, t.user("d", "Which size?", [{ mention: { start: -1, end: 1, text: "W" } }])])
+    expect(t.calls).toEqual([])
+    expect(t.suggestions).toEqual([])
+  }
+})
+
+test("a contextual lookup discards user echoes of either prompt and deduplicates repeated pairs", async () => {
+  const subject = "My ski boots"
+  const detail = "Which size?"
+  const t = followups(true, true, true, [
+    semanticHit("question", 0.98, subject), semanticHit("echo", 0.96, detail), semanticHit("answer", 0.85),
+  ])
+  const messages = [t.user("a", subject), t.user("b", detail)]
+  const block = await t.send(messages)
+  expect(block).toContain('"source":"answer"')
+  expect(block).not.toContain('"source":"question"')
+  expect(block).not.toContain('"source":"echo"')
+  expect(await t.send([...messages, t.user("c", subject), t.user("d", detail)])).toBe("")
+  expect(t.calls).toEqual([`${subject}\n${detail}`, `${subject}\n${detail}`])
+})
+
+test("bilingual dialogue replay pairs dependent questions and leaves standalone switches alone", async () => {
+  const { queries } = await Bun.file(new URL("../bench/dialogue.json", import.meta.url)).json()
+  for (const hybrid of [false, true]) {
+    const paired: string[] = []
+    for (const { previous, text, kind } of queries) {
+      const t = followups(hybrid, true, true, [])
+      const messages = []
+      if (previous) {
+        messages.push(t.user("a", previous))
+        await t.send(messages)
+        t.calls.length = 0
+      }
+      messages.push(t.user("b", text))
+      await t.send(messages)
+      expect(t.calls.length).toBeLessThanOrEqual(1)
+      if (hybrid && t.calls[0]?.includes("\n")) {
+        expect(t.calls[0]).toBe(`${previous}\n${text}`)
+        paired.push(kind)
+      }
+      if (!hybrid && previous) {
+        const standalone = followups(false, true, false, [])
+        await standalone.send([standalone.user("b", text)])
+        if (standalone.calls[0] !== t.calls[0]) paired.push(kind)
+      }
+    }
+    expect(paired).toEqual(Array(hybrid ? 11 : 7).fill("followup"))
+  }
+})

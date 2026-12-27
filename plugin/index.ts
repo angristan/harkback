@@ -42,7 +42,7 @@ const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
 export default Plugin.define({
   id: "harkback",
   async setup(ctx) {
-    const { port, autoRecall, socket, hybridSocket } = ctx.options
+    const { port, autoRecall, socket, hybridSocket, followupRecall } = ctx.options
     const lookup = createLookup(ctx.options)
     const search = Schema.Struct({
       query: Schema.NonEmptyString,
@@ -56,6 +56,9 @@ export default Plugin.define({
     }
     if (hybrid && (socket === undefined || ctx.options.recallAliases !== undefined)) {
       throw new Error("Experimental hybrid recall requires a socket and does not use recallAliases.")
+    }
+    if (followupRecall !== undefined && typeof followupRecall !== "boolean") {
+      throw new Error("Harkback followupRecall must be a boolean.")
     }
     const history = activity()
     await ctx.rpc.register({
@@ -76,6 +79,7 @@ export default Plugin.define({
         autoRecall === "references",
         history.suggested,
         hybrid,
+        followupRecall,
       )
       await ctx.session.hook("prompt", hooks.prompt)
       await ctx.session.hook("context", hooks.context)

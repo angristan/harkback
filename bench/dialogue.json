@@ -1,0 +1,564 @@
+{
+  "queries": [
+    {
+      "source": "garden-cinema",
+      "text": "We're showing a film outside and the screen keeps rocking in the wind. What should I bring to weigh it down?",
+      "answer": "a sandbag from each tripod",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "star-party",
+      "text": "Quel numéro dois-je donner au club pour retirer le télescope réservé pour regarder les étoiles sur la pelouse ?",
+      "answer": "AX714",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "pottery-studio",
+      "text": "All our handmade mugs look alike. How do we make sure everyone takes their own home once they're glazed?",
+      "answer": "stamps their initials into the base",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "bread-workshop",
+      "text": "Tu as la référence de ce qu’on a commandé pour vérifier la température du four avant d’enfourner les miches ?",
+      "answer": "AX741",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "bike-hire",
+      "text": "A rider says the back tyre goes soft but it feels fine to me. How do I check before I hand the bicycle to the next customer?",
+      "answer": "pressure drop between two gauge readings an hour apart",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "kayak-hire",
+      "text": "On voudrait pagayer à deux sur le lac sans prendre chacun un bateau. Quel numéro faut-il chercher sur la coque ?",
+      "answer": "LK382",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "costumes",
+      "text": "Mon pantalon traîne sur scène et je dois le rendre intact après le spectacle. Comment le remonter ?",
+      "answer": "ourlet provisoire à grands points",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "violons",
+      "text": "What model should I put on the violin loan form for a child who's just starting lessons?",
+      "answer": "violon un quart",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "ferry-foot",
+      "text": "La passerelle doit rester libre pour la sortie. Où est-ce que j’envoie les piétons qui attendent le prochain bateau ?",
+      "answer": "courtyard behind the clock tower",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "ferry-car",
+      "text": "There's no room to turn in the gravel lot by the pier. Where are drivers supposed to wait for the next crossing instead?",
+      "answer": "old customs ramp",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "archive-slides",
+      "text": "I can't read the dates on these little cardboard squares from the projector. How do I label the digital copies so I can find the originals again?",
+      "answer": "tray number followed by the slot number",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "archive-negatives",
+      "text": "J’ai deux enveloppes de négatifs datées du même jour. Comment distinguer les fichiers de chaque image quand je les enregistre ?",
+      "answer": "roll number followed by the frame number",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "studio-choir",
+      "text": "Le marché a pris la place des choristes le samedi matin. Je leur dis de venir chanter au micro quel jour et à quelles heures ?",
+      "answer": "Sunday from two to four in the afternoon",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "studio-quartet",
+      "text": "The cellist says there's a lecture during our original session. What day and hours should the four of us put in our diaries now?",
+      "answer": "Saturday from six to eight in the evening",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "race-short",
+      "text": "The stone bridge is fenced off. Where do I send the runners doing the smaller loop back towards the village?",
+      "answer": "first cattle grid",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "race-long",
+      "text": "Le sentier du sommet est fermé. Jusqu’où doivent monter les coureurs inscrits sur la plus grande distance avant de redescendre ?",
+      "answer": "disused fire lookout",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "marche-fleurs",
+      "text": "Le grand portail reste fermé quand j’arrive avec mes bouquets le matin. Par où je passe avec le chariot ?",
+      "answer": "grille de la roseraie",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "marche-fruits",
+      "text": "I'm bringing crates of apples to my stall before opening time. Which way in avoids the building work in the yard?",
+      "answer": "porche des bateliers",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "atelier-lin",
+      "text": "The fringe on our first linen scarf came apart. What did we decide to do at both ends of the next batch?",
+      "answer": "double ourlet cousu à la main",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "atelier-laine",
+      "text": "Sur le modèle dont les côtés se resserrent, qu’est-ce qu’on fait aux deux bouts à la place du crochet ?",
+      "answer": "franges torsadées par paires",
+      "kind": "direct",
+      "previous": ""
+    },
+    {
+      "source": "garden-cinema",
+      "text": "Et s’il y a du vent, je le stabilise comment ?",
+      "answer": "a sandbag from each tripod",
+      "kind": "followup",
+      "previous": "Je dois installer l’écran pour la projection en plein air ce soir. Je le mets face à la pelouse ?"
+    },
+    {
+      "source": "star-party",
+      "text": "What's the number on ours?",
+      "answer": "AX714",
+      "kind": "followup",
+      "previous": "I'm picking up the telescope for the evening on the lawn. The club has several ready for collection."
+    },
+    {
+      "source": "pottery-studio",
+      "text": "On met quoi dessus, et où exactement ?",
+      "answer": "stamps their initials into the base",
+      "kind": "followup",
+      "previous": "On vient de façonner nos tasses et on aimerait pouvoir les reconnaître après la cuisson."
+    },
+    {
+      "source": "bread-workshop",
+      "text": "Can you remind me of the item number?",
+      "answer": "AX741",
+      "kind": "followup",
+      "previous": "I'm looking for the order we placed to check the temperature in the oven that burnt the loaves."
+    },
+    {
+      "source": "bike-hire",
+      "text": "Comment je repère une fuite lente ?",
+      "answer": "pressure drop between two gauge readings an hour apart",
+      "kind": "followup",
+      "previous": "Je m’occupe des pneus des vélos de location avant qu’ils repartent avec d’autres clients."
+    },
+    {
+      "source": "kayak-hire",
+      "text": "Which number should we look for?",
+      "answer": "LK382",
+      "kind": "followup",
+      "previous": "My partner and I want to rent a single boat big enough for us to paddle together on the lake."
+    },
+    {
+      "source": "costumes",
+      "text": "How can I take them up just for tonight?",
+      "answer": "ourlet provisoire à grands points",
+      "kind": "followup",
+      "previous": "The trousers I rented for the play are too long and the shop says I can't cut them."
+    },
+    {
+      "source": "violons",
+      "text": "Tu me conseilles quel modèle ?",
+      "answer": "violon un quart",
+      "kind": "followup",
+      "previous": "Ma fille commence le violon à la rentrée et je voudrais lui emprunter un instrument à sa taille."
+    },
+    {
+      "source": "ferry-foot",
+      "text": "And the other group?",
+      "answer": "courtyard behind the clock tower",
+      "kind": "followup",
+      "previous": "I'm directing drivers and people walking onto the ferry to separate queues. Where do the drivers wait now?"
+    },
+    {
+      "source": "ferry-car",
+      "text": "Et l’autre, elle commence où ?",
+      "answer": "old customs ramp",
+      "kind": "followup",
+      "previous": "À l’embarcadère, je dois indiquer les deux files, voitures et piétons. Où commence celle des piétons depuis le changement ?"
+    },
+    {
+      "source": "archive-slides",
+      "text": "Et pour les autres ?",
+      "answer": "tray number followed by the slot number",
+      "kind": "followup",
+      "previous": "Je classe les images tirées des diapos et des négatifs. Pour celles qui viennent des négatifs, comment on nomme les fichiers maintenant ?"
+    },
+    {
+      "source": "archive-negatives",
+      "text": "And the other batch?",
+      "answer": "roll number followed by the frame number",
+      "kind": "followup",
+      "previous": "I've digitised a batch of negatives and a batch of slides. What goes in the filenames for the slides now that we've dropped dates?"
+    },
+    {
+      "source": "studio-choir",
+      "text": "And the other one?",
+      "answer": "Sunday from two to four in the afternoon",
+      "kind": "followup",
+      "previous": "I'm updating the calendar for the two groups making recordings at the hall, the singers and the string players. Which slot did we confirm for the strings?"
+    },
+    {
+      "source": "studio-quartet",
+      "text": "Et l’autre groupe, c’est quand ?",
+      "answer": "Saturday from six to eight in the evening",
+      "kind": "followup",
+      "previous": "Je refais le planning des prises de son pour le quatuor et la chorale à la mairie. Quel créneau a été confirmé pour la chorale ?"
+    },
+    {
+      "source": "race-short",
+      "text": "Et sur l’autre ?",
+      "answer": "first cattle grid",
+      "kind": "followup",
+      "previous": "Je place les bénévoles aux demi-tours des deux parcours de la course, le petit et le grand. Sur le grand, où fait-on repartir les coureurs vers le village maintenant ?"
+    },
+    {
+      "source": "race-long",
+      "text": "And the other one?",
+      "answer": "disused fire lookout",
+      "kind": "followup",
+      "previous": "Both race routes have changed. I've got a sign for the longer distance and one for the shorter one. Where does the shorter route turn back now?"
+    },
+    {
+      "source": "marche-fleurs",
+      "text": "Which way should the other one go?",
+      "answer": "grille de la roseraie",
+      "kind": "followup",
+      "previous": "Two suppliers are coming to the market before it opens, one with bouquets and one with fruit. Which entrance do I give the fruit seller?"
+    },
+    {
+      "source": "marche-fruits",
+      "text": "Et le deuxième, je l’envoie par où ?",
+      "answer": "porche des bateliers",
+      "kind": "followup",
+      "previous": "Au marché ce matin, j’attends d’abord le fleuriste, puis le marchand de fruits. Quelle entrée faut-il indiquer au premier ?"
+    },
+    {
+      "source": "atelier-lin",
+      "text": "Et pour l’autre modèle ?",
+      "answer": "double ourlet cousu à la main",
+      "kind": "followup",
+      "previous": "Je prépare les consignes pour les deux modèles d’écharpes, celui en lin et celui en laine. Quelle finition a-t-on retenue pour les bouts de celui en laine ?"
+    },
+    {
+      "source": "atelier-laine",
+      "text": "And the other one?",
+      "answer": "franges torsadées par paires",
+      "kind": "followup",
+      "previous": "I'm making a wool scarf and a linen one. What did we settle on for the ends of the linen one after trying the samples?"
+    },
+    {
+      "source": "garden-cinema",
+      "text": "Pour la séance de plein air, qu’est-ce qu’on accroche aux pieds de l’écran pour qu’il résiste aux rafales ?",
+      "answer": "a sandbag from each tripod",
+      "kind": "switch",
+      "previous": "Où attendent les voitures avant d’embarquer sur le ferry ?"
+    },
+    {
+      "source": "pottery-studio",
+      "text": "How does each person mark their own clay cup before it hardens?",
+      "answer": "stamps their initials into the base",
+      "kind": "switch",
+      "previous": "Which telescope are we collecting for the club event?"
+    },
+    {
+      "source": "bike-hire",
+      "text": "Comment vérifier qu’un pneu ne perd pas d’air avant de remettre un vélo en location ?",
+      "answer": "pressure drop between two gauge readings an hour apart",
+      "kind": "switch",
+      "previous": "Quelle entrée du marché est accessible aux fleuristes le matin ?"
+    },
+    {
+      "source": "violons",
+      "text": "My son's about to start violin lessons. How big is the instrument he can borrow?",
+      "answer": "violon un quart",
+      "kind": "switch",
+      "previous": "Where should the runners turn round now that the bridge is out of bounds?"
+    },
+    {
+      "source": "ferry-car",
+      "text": "I'm taking my own vehicle across on the boat. Where do I join the queue now they've stopped using the gravel lot?",
+      "answer": "old customs ramp",
+      "kind": "switch",
+      "previous": "What can I do about the hems on the trousers I hired for the play?"
+    },
+    {
+      "source": "archive-slides",
+      "text": "Dans quel ordre faut-il mettre les numéros quand on enregistre les copies des diapositives sur l’ordinateur ?",
+      "answer": "tray number followed by the slot number",
+      "kind": "switch",
+      "previous": "Où laisser mon portefeuille avant de partir en kayak ?"
+    },
+    {
+      "source": "studio-quartet",
+      "text": "Quel jour et à quelles heures les musiciens du quatuor viennent-ils enregistrer depuis qu’on a déplacé la séance du dimanche matin ?",
+      "answer": "Saturday from six to eight in the evening",
+      "kind": "switch",
+      "previous": "Pourquoi le dessous de nos pains a-t-il brûlé ?"
+    },
+    {
+      "source": "race-long",
+      "text": "Where should I put the turnaround sign for the runners doing the longer distance now the summit path is shut?",
+      "answer": "disused fire lookout",
+      "kind": "switch",
+      "previous": "Why did a dark stripe show up when I copied the negatives?"
+    },
+    {
+      "source": "marche-fruits",
+      "text": "Les travaux m’empêchent de traverser la cour avec mes cagettes de fruits. Par où rejoindre mon stand ?",
+      "answer": "porche des bateliers",
+      "kind": "switch",
+      "previous": "Quel micro a-t-on mis de côté pour la chorale ?"
+    },
+    {
+      "source": "atelier-lin",
+      "text": "What are we doing instead of fringe on the ends of the linen scarves we weave?",
+      "answer": "double ourlet cousu à la main",
+      "kind": "switch",
+      "previous": "Where do I leave the bicycle keys if the desk is shut?"
+    },
+    {
+      "source": "",
+      "text": "How heavy should the weights for the outdoor movie screen be?",
+      "answer": "",
+      "kind": "absent",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "À quelle heure faut-il le rapporter au club ?",
+      "answer": "",
+      "kind": "absent",
+      "previous": "Je récupère le télescope réservé pour la soirée sur la pelouse."
+    },
+    {
+      "source": "",
+      "text": "How many days do we leave the mugs to dry before firing them?",
+      "answer": "",
+      "kind": "absent",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "Et on le règle à combien pour la prochaine fournée ?",
+      "answer": "",
+      "kind": "absent",
+      "previous": "On a déplacé la pierre dans le four parce que nos pains brûlaient dessous."
+    },
+    {
+      "source": "",
+      "text": "How much does a rider have to pay if they lose the key to a rented bicycle?",
+      "answer": "",
+      "kind": "absent",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "Il faut une pièce de quelle valeur ?",
+      "answer": "",
+      "kind": "absent",
+      "previous": "Je voudrais utiliser un casier pendant ma sortie en kayak sur le lac."
+    },
+    {
+      "source": "",
+      "text": "How many vehicles can wait at once in the new ferry queue?",
+      "answer": "",
+      "kind": "absent",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "On les garde en JPEG ou en PNG ?",
+      "answer": "",
+      "kind": "absent",
+      "previous": "Je vais enregistrer les images qu’on a récupérées en numérisant les vieilles diapos."
+    },
+    {
+      "source": "",
+      "text": "Who has the keys to let the singers into the hall for their session?",
+      "answer": "",
+      "kind": "absent",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "Combien de kilomètres ça fait maintenant ?",
+      "answer": "",
+      "kind": "absent",
+      "previous": "J’ai choisi le petit parcours de la course qui revient au village et j’ai vu que le demi-tour avait changé."
+    },
+    {
+      "source": "",
+      "text": "What's the capital of Mongolia?",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "Comment enlever une tache de café sur un canapé ?",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "Got it, thanks.",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": "Where do people without a vehicle queue for the ferry?"
+    },
+    {
+      "source": "",
+      "text": "D’accord, c’est noté.",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": "Par où les marchands de fruits entrent-ils au marché le matin ?"
+    },
+    {
+      "source": "",
+      "text": "Does a leap year always have 366 days?",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": "Which microphone did we reserve for the four string players?"
+    },
+    {
+      "source": "",
+      "text": "Tu peux me proposer un prénom pour un chat gris ?",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": "Comment faire tenir les bouquets dans les virages ?"
+    },
+    {
+      "source": "",
+      "text": "What's a good way to teach a puppy to sit?",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "Pourquoi les oignons font-ils pleurer ?",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": ""
+    },
+    {
+      "source": "",
+      "text": "That clears it up.",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": "How can I practise the violin more quietly at home?"
+    },
+    {
+      "source": "",
+      "text": "Merci, ça ira.",
+      "answer": "",
+      "kind": "unrelated",
+      "previous": "Quelle finition a-t-on choisie pour les écharpes en laine ?"
+    },
+    {
+      "source": "garden-cinema",
+      "text": "Comment lester l’écran dehors ?",
+      "answer": "a sandbag from each tripod",
+      "kind": "short-switch",
+      "previous": "Où attendent les voitures avant d’embarquer sur le ferry ?"
+    },
+    {
+      "source": "pottery-studio",
+      "text": "How do we mark clay mugs?",
+      "answer": "stamps their initials into the base",
+      "kind": "short-switch",
+      "previous": "Which telescope are we collecting for the club event?"
+    },
+    {
+      "source": "bike-hire",
+      "text": "Comment tester un pneu de vélo ?",
+      "answer": "pressure drop between two gauge readings an hour apart",
+      "kind": "short-switch",
+      "previous": "Quelle entrée du marché est accessible aux fleuristes le matin ?"
+    },
+    {
+      "source": "violons",
+      "text": "What size violin for my son?",
+      "answer": "violon un quart",
+      "kind": "short-switch",
+      "previous": "Where should the runners turn round now that the bridge is out of bounds?"
+    },
+    {
+      "source": "ferry-car",
+      "text": "Where do cars line up for the ferry?",
+      "answer": "old customs ramp",
+      "kind": "short-switch",
+      "previous": "What can I do about the hems on the trousers I hired for the play?"
+    },
+    {
+      "source": "archive-slides",
+      "text": "Comment nommer les diapos ?",
+      "answer": "tray number followed by the slot number",
+      "kind": "short-switch",
+      "previous": "Où laisser mon portefeuille avant de partir en kayak ?"
+    },
+    {
+      "source": "studio-quartet",
+      "text": "Quand joue le quatuor ?",
+      "answer": "Saturday from six to eight in the evening",
+      "kind": "short-switch",
+      "previous": "Pourquoi le dessous de nos pains a-t-il brûlé ?"
+    },
+    {
+      "source": "race-long",
+      "text": "Where does the long run turn back?",
+      "answer": "disused fire lookout",
+      "kind": "short-switch",
+      "previous": "Why did a dark stripe show up when I copied the negatives?"
+    },
+    {
+      "source": "marche-fruits",
+      "text": "Par où livrer les fruits au marché ?",
+      "answer": "porche des bateliers",
+      "kind": "short-switch",
+      "previous": "Quel micro a-t-on mis de côté pour la chorale ?"
+    },
+    {
+      "source": "atelier-lin",
+      "text": "How do we hem linen scarves?",
+      "answer": "double ourlet cousu à la main",
+      "kind": "short-switch",
+      "previous": "Where do I leave the bicycle keys if the desk is shut?"
+    }
+  ]
+}
