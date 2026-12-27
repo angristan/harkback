@@ -359,7 +359,9 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
       if (anchor) ref[anchor.role === "user" || anchor.role === "assistant" ? "context" : "message"] = anchor.message_id
       const date = hit.updated && hit.updated <= Date.now() ? new Date(hit.updated).toISOString().slice(0, 10) : undefined
       const pointer = { ...ref, title: hit.title, date }
-      const options = referencesOnly ? [ref] : [unique && quote ? { ...pointer, quote } : pointer, pointer, ref]
+      const options = referencesOnly ? [ref]
+        : unique && quote ? [{ ...pointer, quote }, pointer, ref]
+        : [pointer, ref]
       const line = options.map(o => JSON.stringify(o)).find(s =>
         Buffer.byteLength(block([...lines, s])) <= budget)
       if (!line) continue

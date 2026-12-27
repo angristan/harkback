@@ -98,12 +98,16 @@ async function exchange(path: string, args: string[], timeout: number, signal?: 
   }
 }
 
+function isManualHybrid(command: string) {
+  return command === "find-hybrid" || command === "explore-hybrid"
+}
+
 // A legacy daemon rejects the unknown v2 verb before executing anything.
 // Retry only that exact reply, on the same socket, within the original timeout.
 async function manualExchange(path: string, args: string[], timeout: number, signal?: AbortSignal) {
   const deadline = performance.now() + timeout
   for (const detailed of [true, false]) {
-    if (args[0] === "find-hybrid" || args[0] === "explore-hybrid") {
+    if (isManualHybrid(args[0])) {
       const [dir, socket] = await Promise.all([lstat(dirname(path)), lstat(path)])
       const uid = process.getuid?.()
       if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) throw new Error()
@@ -152,10 +156,9 @@ export function createLookup(options: Record<string, unknown>) {
     let rejectedRead = false
     try {
       signal?.throwIfAborted()
-      const manualHybrid = command === "find-hybrid" || command === "explore-hybrid"
       const timeout = suggest ? 100 : 30_000
       let stdout: string
-      if (manualHybrid) {
+      if (isManualHybrid(command)) {
         const path = config.hybridSocket
         if (path === undefined || args.length !== 1) throw new Error()
         stdout = await manualExchange(path, [command, ...args], timeout, signal)
