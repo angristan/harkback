@@ -4,8 +4,8 @@
 
 # Harkback
 
-Harkback makes your conversation history portable across AI tools.
-Switch agents and keep searching the same local library of chats and notes.
+Harkback is a local memory layer for AI agents.
+Bring your own data sources, use your own clients.
 
 - **Sources:** [Lua adapters](docs/adapters.md) read databases, files and
   exports. Write an adapter to support another format.
