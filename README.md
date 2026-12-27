@@ -294,7 +294,11 @@ defines `discover(rows)` and `read(rows)`, and returns two required SQL strings:
   milliseconds as decimal text) are stored with each source for suggestions.
   Include changes to these fields in the revision. The OpenCode adapter uses
   up to 128 characters from `session_v2.title` and the latest indexed message
-  update time. Re-sync after updating the adapter.
+  update time. An assistant message with an empty inline content array
+  and no stored text parts still contributes its ID, role and position.
+  Its timestamp is ignored so finishing a tool call leaves earlier
+  citations valid. Adding text to either representation changes the
+  revision. Re-sync after updating the adapter.
 * `messages_sql` receives one bound session ID (`?1`). `read` returns the
   same envelope with ordered `{id, role, text}` messages. Roles are `user`
   or `assistant`. An empty message list removes prior passages for the session.
@@ -519,8 +523,10 @@ and the conversation around them. No command injects context automatically.
 
 ### Incremental sync
 
-Sync scans revision metadata and reads content only for new or changed
-sources. Editing the script invalidates every revision. Use `rescan`
+Sync checks revisions and reconstructs messages for new or changed
+sources. For assistant messages without stored text, OpenCode's adapter
+also checks whether the inline content array is empty during each scan.
+Editing the script invalidates every revision. Use `rescan`
 for edits that preserve timestamps. A lock serializes syncs. Before publishing,
 the engine records possible additions in `state.json` and invalidates the
 saved adapter digest. After an interruption the next sync reconciles those

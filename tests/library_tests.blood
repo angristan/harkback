@@ -306,6 +306,57 @@ test "verified OpenCode prefixes serve only exact messages and closed exchanges 
     }
 }
 
+test "finishing a textless tool call preserves citations until readable content changes" {
+    provide { std.sys.Host } {
+        let f = opencode("tool-completion")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('q2','a','user',4,2,'{"text":"Next?"}'),
+              ('call','a','assistant',5,3,'{"content":[]}');
+            INSERT INTO session_part VALUES ('call','a',0,'tool',3,'{"text":"private"}');
+        """)?
+        let _ = sync(f)?
+        let message: Vec<str> = ["read", config.clone(), "chat", "a", "--message", "m2"]
+        let turn: Vec<str> = ["read", config.clone(), "chat", "a", "--turn", "m1"]
+        let original = invoke(message, 0)?
+        let exchange = invoke(turn, 0)?
+        let _ = db.exec("""
+            UPDATE session_message SET time_updated=4 WHERE id='call';
+            UPDATE session_part SET time_updated=4 WHERE message_id='call';
+        """)?
+        assert invoke(message, 0)? == original
+        assert sync(f)?.extracted == 0
+        let _ = db.exec("""
+            UPDATE session_message SET time_updated=5 WHERE id='call';
+            INSERT INTO session_message VALUES ('next','a','user',6,6,'{"text":"More?"}');
+        """)?
+        assert invoke(message, 0)? == original
+        assert invoke(turn, 0)? == exchange
+        reject(["read", config.clone(), "chat", "a", "--message", "next"])?
+        reject(["read", config.clone(), "chat", "a", "--turn", "q2"])?
+        for change in [
+            "UPDATE session_message SET data='{\"content\":[{\"type\":\"text\",\"text\":\"Late\"}]}' WHERE id='call'",
+            "UPDATE session_message SET data='{\"content\":\"[]\"}' WHERE id='call'",
+            "UPDATE session_part SET type='text' WHERE message_id='call'",
+            "DELETE FROM session_message WHERE id='call'",
+        ] {
+            let _ = db.exec(change)?
+            reject(message)?
+            reject(turn)?
+            let _ = db.exec("""
+                DELETE FROM session_message WHERE id='call';
+                INSERT INTO session_message VALUES ('call','a','assistant',5,5,'{"content":[]}');
+                UPDATE session_part SET type='tool' WHERE message_id='call';
+            """)?
+            assert invoke(message, 0)? == original
+        }
+    }
+}
+
 test "optional source checks reject missing, extra or mismatched records and support older adapters" {
     provide { std.sys.Host } {
         let f = opencode("verify-inventory")?

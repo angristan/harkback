@@ -18,7 +18,7 @@ function discover(rows)
             current.updated = row.updated
         end
         current.checkpoint = assert(row.position)
-        revisions[#revisions + 1] = assert(row.revision)
+        revisions[#revisions + 1] = assert(row.revision) .. ":" .. (row.updated or "")
     end
     if current then current.revision = table.concat(revisions, "\n") end
     return {complete = true, items = sources}
@@ -41,10 +41,17 @@ function read(rows)
 end
 
 -- Use the same ordered rows to verify a single chat or its indexed prefix.
+-- Finishing a tool call can bump the assistant timestamp without changing
+-- any readable text. Keep the row and its sequence, but omit that timestamp
+-- only while both text representations are provably empty.
 local inventory_sql = [[
     SELECT s.id AS id, substr(s.title, 1, 128) AS title,
-           CAST(m.seq AS TEXT) AS position, CAST(m.time_updated AS TEXT) AS updated,
-           json_array(m.id, m.type, m.seq, m.time_updated, p.ordinal, p.time_updated) AS revision
+           CAST(m.seq AS TEXT) AS position,
+           CASE WHEN m.type = 'assistant' AND p.message_id IS NULL
+                     AND json_type(m.data, '$.content') = 'array'
+                     AND json_array_length(m.data, '$.content') = 0
+                THEN NULL ELSE CAST(m.time_updated AS TEXT) END AS updated,
+           json_array(m.id, m.type, m.seq, p.ordinal, p.time_updated) AS revision
     FROM session_v2 s
     JOIN session_message m ON m.session_id = s.id
     LEFT JOIN session_part p ON p.session_id = s.id AND p.message_id = m.id
