@@ -142,6 +142,20 @@ priv fn find_all(lib: Library, query: str, port: u64, semantic: bool, explore: b
     search_library(lib, mut readers, false, query, port, semantic, explore, weights, suggesting, mut context)?
 }
 
+priv fn parse_library_query(query: str) -> tallyho.Query fails { tallyho.Error } {
+    // A terminal "?" or "!" separated by whitespace is not a query
+    // clause. Keep the original question intact for the encoder.
+    let text = query.trim()
+    let end = text.len()
+    while end > 0 && (text.byte(end - 1) == '?' || text.byte(end - 1) == '!') { end -= 1 }
+    if end == 0 { fail tallyho.Error.Invalid }
+    if end < text.len() {
+        let before = text.floor_char_boundary(end - 1)
+        if !std.text.is_whitespace(std.text.decode_char(text, before).c) { end = text.len() }
+    }
+    tallyho.parse_with_options(text[0..end], tallyho.ParseOptions { punctuation: true })?
+}
+
 priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, query: str,
                        port: u64, semantic: bool, explore: bool, weights: Weights,
                        suggesting: bool, mut context: SearchContext) -> Results
@@ -152,17 +166,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore,
                                          lexical_weight: weights.lexical, vector_weight: weights.vector }
     if !semantic && !suggesting {
-        // A terminal "?" or "!" separated by whitespace is not a query
-        // clause. Keep the original question intact for the encoder.
-        let text = query.trim()
-        let end = text.len()
-        while end > 0 && (text.byte(end - 1) == '?' || text.byte(end - 1) == '!') { end -= 1 }
-        if end == 0 { fail tallyho.Error.Invalid }
-        if end < text.len() {
-            let before = text.floor_char_boundary(end - 1)
-            if !std.text.is_whitespace(std.text.decode_char(text, before).c) { end = text.len() }
-        }
-        request.lexical = tallyho.parse_with_options(text[0..end], tallyho.ParseOptions { punctuation: true })?
+        request.lexical = parse_library_query(query)?
     }
     // A collection's first result can be a weak match across the library.
     // Keep local fusion for single clauses and keyword-heavy searches.

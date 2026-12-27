@@ -1,0 +1,24 @@
+{
+  "queries": [
+    {"library": "opencode", "source": "ferry-foot", "text": "Où doit-on patienter si on embarque à pied ?", "answer": "courtyard behind the clock tower"},
+    {"library": "opencode", "source": "ferry-car", "text": "Où faire la queue avec la voiture avant de monter sur le bateau ?", "answer": "old customs ramp"},
+    {"library": "opencode", "source": "archive-slides", "text": "Comment nommer les diapos numérisées ?", "answer": "tray number followed by the slot number"},
+    {"library": "opencode", "source": "archive-negatives", "text": "Quels numéros mettre dans le nom des fichiers des négatifs ?", "answer": "roll number followed by the frame number"},
+    {"library": "opencode", "source": "studio-choir", "text": "Le chœur enregistre quand à la mairie ?", "answer": "Sunday from two to four"},
+    {"library": "opencode", "source": "studio-quartet", "text": "Quel créneau a été réservé pour les quatre instrumentistes ?", "answer": "Saturday from six to eight"},
+    {"library": "opencode", "source": "race-short", "text": "Où fait-on demi-tour sur le petit parcours de la course ?", "answer": "first cattle grid"},
+    {"library": "opencode", "source": "race-long", "text": "Où les coureurs de la grande boucle rebroussent-ils chemin ?", "answer": "disused fire lookout"},
+    {"library": "opencode", "source": "marche-fleurs", "text": "Which gate do the flower sellers use for deliveries now?", "answer": "grille de la roseraie"},
+    {"library": "opencode", "source": "marche-fruits", "text": "Which entrance should the fruit vendors use at the market?", "answer": "porche des bateliers"},
+    {"library": "opencode", "source": "atelier-lin", "text": "How should I finish the edges on the linen scarves?", "answer": "double ourlet cousu à la main"},
+    {"library": "opencode", "source": "atelier-laine", "text": "How do we finish the ends of the wool scarves?", "answer": "franges torsadées par paires"},
+    {"library": "opencode", "source": "garden-cinema", "text": "Comment empêcher l’écran du cinéma en plein air de s’envoler ?", "answer": "sandbag from each tripod"},
+    {"library": "opencode", "source": "star-party", "text": "Quel télescope nous prête le club pour la soirée d’observation ?", "answer": "short refractor"},
+    {"library": "opencode", "source": "pottery-studio", "text": "Quand marquer ma tasse pour la reconnaître après la cuisson ?", "answer": "while the clay is soft"},
+    {"library": "opencode", "source": "bread-workshop", "text": "Qu’a-t-on acheté pour contrôler la température du four à pain ?", "answer": "hanging thermometer"},
+    {"library": "opencode", "source": "bike-hire", "text": "Combien de temps entre deux contrôles de pression du pneu du vélo loué ?", "answer": "an hour apart"},
+    {"library": "opencode", "source": "kayak-hire", "text": "De quelle couleur est le bateau à deux places pour pagayer à deux ?", "answer": "yellow tandem"},
+    {"library": "opencode", "source": "costumes", "text": "How can I shorten the borrowed stage outfit temporarily?", "answer": "ourlet provisoire à grands points"},
+    {"library": "opencode", "source": "violons", "text": "What is the reference for the quarter-size violin on loan?", "answer": "LK328"}
+  ]
+}

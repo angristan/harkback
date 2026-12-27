@@ -16,7 +16,7 @@ test "passage measures separate source, first answer, top twenty and byte budget
     for i in 0..examples.len() { ranked.push(Candidate { at: i, score: 0.0 }) }
     let totals = Totals {}
     measure_passages(mut totals, examples, q, ranked, [ranked[3]])
-    assert totals.source1 == 1 && totals.first_bytes == 8
+    assert totals.source1 == 1 && totals.source5 == 1 && totals.first_bytes == 8
     assert totals.primary1 == 0 && totals.primary5 == 0 && totals.either1 == 1 && totals.either5 == 1
     assert totals.flat5 == 1 && totals.flat20 == 1 && totals.budget == 0
     assert totals.bm25first == 1 && totals.bm25five == 1
@@ -103,8 +103,104 @@ test "the sixth source can count toward passage recall but not source top five" 
     }
     let totals = Totals {}
     measure_passages(mut totals, examples, q, ranked, ranked)
+    assert totals.source5 == 0
     assert totals.primary5 == 0 && totals.either5 == 0 && totals.bm25five == 0
     assert totals.flat5 == 0 && totals.flat20 == 1 && totals.budget == 1
+    let fifth = Totals {}
+    q.source = "4"
+    q.answer = "missing"
+    measure_passages(mut fifth, examples, q, ranked, ranked)
+    assert fifth.source1 == 0 && fifth.source5 == 1 && fifth.either5 == 0
+}
+
+test "conversation samples include endpoints and final replies with UTF-8 limits" {
+    let messages: Vec<tallyho.PassageMessage> = []
+    for i in 0..15 {
+        messages.push(tallyho.PassageMessage { id: "u$i", role: "user", text: "Q$i" })
+        messages.push(tallyho.PassageMessage { id: "a$i", role: "assistant", text: "draft" })
+        messages.push(tallyho.PassageMessage { id: "b$i", role: "assistant", text: "A$i" })
+    }
+    let expected = "Q0\nA0\nQ2\nA2\nQ4\nA4\nQ6\nA6\nQ8\nA8\nQ10\nA10\nQ12\nA12\nQ14\nA14"
+    assert conversation_input(messages, "Trip") == "title: Trip | text: $expected"
+    let question = std.text.repeat("x", 127)
+    let answer = std.text.repeat("y", 191)
+    let pair: Vec<tallyho.PassageMessage> = [
+        tallyho.PassageMessage { id: "u", role: "user", text: "${question}é" },
+        tallyho.PassageMessage { id: "a", role: "assistant", text: "${answer}é" }
+    ]
+    assert conversation_input(pair, "none") == "title: none | text: $question\n$answer"
+}
+
+test "conversation titles reject ambiguous IDs and duplicate headings before capture" {
+    let chat = tallyho.PassageSource { id: "s", messages: [
+        tallyho.PassageMessage { id: "u", role: "user", text: "Which ship" }
+    ] }
+    let first = Group { name: "db", notes: false, sources: [chat.clone()] }
+    let second = Group { name: "files", notes: true, sources: [move chat] }
+    let h = Heading { source: "s", title: std.text.repeat("é", 95) }
+    let titles = conversation_titles([first.clone()], Headings { titles: [h.clone()] })?
+    assert (titles.lookup("s") ?? "").len() == 180
+    let duplicate = Headings { titles: [h.clone(), move h] }
+    assert (try conversation_titles([first.clone()], duplicate)).ok().is_none()
+    assert (try conversation_titles([move first, move second], Headings {})).ok().is_none()
+}
+
+test "conversation scoring shifts the source rank but counts only original passages as evidence" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-conversation")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let rec = Recorder { port: 1234, root: root.clone() }
+        let groups: Vec<Group> = [
+            Group { name: "files", notes: true, sources: [tallyho.PassageSource { id: "s", messages: [
+                tallyho.PassageMessage { id: "u", role: "user", text: "Which ship" },
+                tallyho.PassageMessage { id: "a", role: "assistant", text: "The Cygnet" }
+            ] }] },
+            Group { name: "notes", notes: true, sources: [tallyho.PassageSource { id: "s", messages: [
+                tallyho.PassageMessage { id: "n", role: "note", text: "Train" }
+            ] }] }
+        ]
+        let headings = Headings { titles: [Heading { source: "s", title: "Ferry" }] }
+        let titles = conversation_titles(groups, headings)?
+        let vector = Vec.filled<f64>(768, 0.0)
+        vector.set(0, 1.0)?
+        let response = Response { model: PROVIDER, data: [Row { index: 0, embedding: move vector }] }
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(response))
+        capture_conversations(mut rec, groups, titles)?
+        let body = Request { model: PROVIDER, input: ["title: Ferry | text: Which ship\nThe Cygnet"] }
+        assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
+
+        // Use the conversation direction for every query. The note scores
+        // 0.2 and the tied chat passages go from 0.0 to 0.25.
+        let row = Vec.filled<f64>(768, 0.0)
+        row.set(1, 1.0)?
+        std.sys.Fs.write("$root/1.json", std.bytes.of_str(std.json.encode(row)))?
+        row.set(0, 0.2)?
+        row.set(1, 0.98)?
+        std.sys.Fs.write("$root/2.json", std.bytes.of_str(std.json.encode(row)))?
+        let data = Snapshot { questions: [0, 0, 0], passages: [
+            Example { library: "notes", source: "s", text: "Train", vector: 2 },
+            Example { library: "files", source: "s", text: "Which ship", vector: 1 },
+            Example { library: "files", source: "s", text: "The Cygnet", vector: 1 }
+        ] }
+        let labels = Labels { queries: [] }
+        for marker in ["ship", "Cygnet", "Ferry"] {
+            labels.queries.push(Label { library: "files", source: "s", text: "bateau ?", answer: marker.clone() })
+        }
+        std.sys.Fs.write("$root/base.json", std.bytes.of_str(std.json.encode(data)))?
+        std.sys.Fs.write("$root/labels.json", std.bytes.of_str(std.json.encode(labels)))?
+        provide { std.sys.Stdio.Capture } {
+            score_run(root, false)?
+            let lines = std.sys.Stdio.Capture.stdout_text()?.trim().lines()
+            assert lines.len() == 2 && lines[0].starts_with("base 512 i8 all ")
+            assert lines[1].starts_with("conversation 512 i8 all ")
+            let base = std.json.decode<Totals>(lines[0][lines[0].find("{")?..])?
+            let blend = std.json.decode<Totals>(lines[1][lines[1].find("{")?..])?
+            assert base.source1 == 0 && base.source5 == 3 && base.primary5 == 1 && base.either5 == 2
+            assert blend.source1 == 3 && blend.source5 == 3 && blend.first_bytes == 30
+            assert blend.primary1 == 1 && blend.primary5 == 1 && blend.either1 == 2 && blend.either5 == 2
+        }
+    }
 }
 
 test "overlap never cuts UTF-8 and preserves short chunks" {

@@ -14,6 +14,8 @@ priv struct Headings { titles: Vec<Heading> = [] }
 priv struct Example { library: str, source: str, text: str, vector: u64 }
 @derive(std.Json)
 priv struct Snapshot { passages: Vec<Example> = [], questions: Vec<u64> = [] }
+@derive(std.Json)
+priv struct Conversation { library: str, source: str, vector: u64 }
 priv struct Recorder {
     root: str
     port: u64
@@ -73,6 +75,68 @@ priv fn shared_tail(text: str) -> str {
     text[at..].clone()
 }
 
+priv fn clipped(text: str, limit: u64) -> str {
+    text[0..text.floor_char_boundary(std.num.min(limit, text.len()))].clone()
+}
+
+// The adapters emit either user/assistant messages or title/note messages.
+// File-based chats belong in the experiment too.
+priv fn is_chat(source: tallyho.PassageSource) -> bool {
+    !source.messages.is_empty() && (source.messages[0].role == "user" || source.messages[0].role == "assistant")
+}
+
+// The title file keys on source alone. Check this before sending any inputs.
+priv fn conversation_titles(groups: Vec<Group>, headings: Headings) -> Map<str, str> fails { tallyho.Error } {
+    let seen = Set.new<str>()
+    for group in groups {
+        for source in group.sources {
+            if is_chat(source) && !seen.insert_str_view(source.id) { fail .Invalid }
+        }
+    }
+    if seen.len() == 0 { fail .Invalid }
+    let titles = Map.new<str, str>()
+    for h in headings.titles {
+        if titles.contains(h.source) { fail .Invalid }
+        titles.insert_str_view(h.source, if h.title.trim().is_empty() { "none" } else { clipped(h.title, 180) })
+    }
+    move titles
+}
+
+// Each user starts an exchange. Sample both endpoints and keep the last
+// assistant reply per exchange, even when intermediate replies are long.
+priv fn conversation_input(messages: Vec<tallyho.PassageMessage>, title: str) -> str {
+    let starts: Vec<u64> = []
+    for i in 0..messages.len() {
+        if i == 0 || messages[i].role == "user" { starts.push(i) }
+    }
+    let count = std.num.min(8, starts.len())
+    let parts: Vec<str> = []
+    for i in 0..count {
+        let slot = if count == 1 { 0 } else { i * (starts.len() - 1) / (count - 1) }
+        let first = starts[slot]
+        let end = if slot + 1 == starts.len() { messages.len() } else { starts[slot + 1] }
+        if messages[first].role == "user" { parts.push(clipped(messages[first].text, 128)) }
+        if messages[end - 1].role == "assistant" { parts.push(clipped(messages[end - 1].text, 192)) }
+    }
+    "title: $title | text: ${std.text.join(parts, "\n")}"
+}
+
+priv fn capture_conversations(mut rec: Recorder, groups: Vec<Group>, titles: Map<str, str>)
+    needs { std.sys.Fs, std.sys.Stdio, http.Client } fails { std.sys.IoError, EncoderError } {
+    let docs: Vec<Conversation> = []
+    for group in groups {
+        for source in group.sources {
+            if !is_chat(source) { continue }
+            let title = titles.lookup(source.id) ?? "none"
+            let vector = record(mut rec, conversation_input(source.messages, title))?
+            docs.push(Conversation { library: group.name.clone(), source: source.id.clone(), vector })
+        }
+    }
+    flush_examples(mut rec)?
+    std.sys.Fs.write("${rec.root}/conversation.json", std.bytes.of_str(std.json.encode(docs)))?
+    std.sys.Stdio.write_out("conversation sources=${docs.len()} cumulative_vectors=${rec.written}\n")?
+}
+
 priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
                  labels: Labels, mode: str, width: u64)
     needs { std.sys.Fs, std.sys.Stdio, http.Client }
@@ -89,7 +153,7 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
             if !group.notes && (mode == "title" || mode == "context") {
                 for h in headings.titles {
                     if h.source == source.id && !h.title.trim().is_empty() {
-                        title = h.title[0..h.title.floor_char_boundary(std.num.min(180, h.title.len()))].clone()
+                        title = clipped(h.title, 180)
                         break
                     }
                 }
@@ -104,7 +168,7 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
                     while message_index < source.messages.len() {
                         let m = source.messages[message_index]
                         if m.role == "user" {
-                            question = m.text[0..m.text.floor_char_boundary(std.num.min(256, m.text.len()))].clone()
+                            question = clipped(m.text, 256)
                         }
                         if m.id == part.message_id { break }
                         message_index += 1
@@ -127,7 +191,9 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
 
 priv fn capture_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
-    if args.len() != 5 && !(args.len() == 6 && args[5] == "--overlap") { fail tallyho.Error.Invalid }
+    if args.len() != 5 && args.len() != 6 { fail tallyho.Error.Invalid }
+    let option = if args.len() == 6 { args[5].clone() } else { "" }
+    if args.len() == 6 && option != "--overlap" && option != "--conversation" { fail tallyho.Error.Invalid }
     let lib = library(args[1])?
     if (lib.sources.any { item => item.lexical_only }) { fail tallyho.Error.Invalid }
     let labels = std.json.decode<Labels>(std.sys.Fs.read_text(args[2])?)?
@@ -137,8 +203,14 @@ priv fn capture_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys
     std.sys.Fs.write("${rec.root}/labels.json", std.bytes.of_str(std.json.encode(labels)))?
     let groups: Vec<Group> = []
     for item in lib.sources { groups.push(collect(item)?) }
+    if option == "--conversation" {
+        let titles = conversation_titles(groups, headings)?
+        snapshot(mut rec, groups, headings, labels, "base", 1536)?
+        capture_conversations(mut rec, groups, titles)?
+        return
+    }
     snapshot(mut rec, groups, headings, labels, "base", 1536)?
-    if args.len() == 6 {
+    if option == "--overlap" {
         snapshot(mut rec, groups, headings, labels, "overlap", 1536)?
         return
     }

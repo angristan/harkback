@@ -290,7 +290,7 @@ every comparison. It prints aggregate counts only.
   split. Directory inputs, including file-based chats, stay unchanged.
 
 The scorer sorts passages by exact cosine across all collections.
-`source1`, `primary1`, `primary5`, `either1` and `either5` use the same
+`source1`, `source5`, `primary1`, `primary5`, `either1` and `either5` use the same
 source grouping as the fusion benchmark. `flat5` and `flat20` count
 answers in the top five or twenty individual passages before grouping.
 `lexical1` and `lexical5` search all passages using one BM25 index.
@@ -317,6 +317,75 @@ by library then source, both in ascending UTF-8 byte order. Preserve the
 order of passages within each source. These are individual passages
 from a single combined corpus, before grouping or fusion. Keep the
 rankings with the exact snapshot that produced them.
+
+### One extra vector per indexed conversation source
+
+Use `--conversation` to test whether a sample of the whole conversation
+helps rank its passages. Use the same `lab` build, loopback encoder and
+private input files as above. The run needs at least one conversation.
+Conversation IDs must be unique across collections, and `titles.json`
+can have at most one entry per source ID. Use `{"titles":[]}` to omit
+titles. Capture checks these conditions before contacting the encoder.
+
+```sh
+(
+  set -eu
+  umask 077
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  export TMPDIR="$scratch"
+  "$lab/bin/capture" 9932 library.json probes.json titles.json "$scratch/run" --conversation
+  "$lab/bin/capture" score "$scratch/run"
+)
+```
+
+Capture first records `base` with the usual 1,536-byte split. It then
+encodes one document per indexed chat source, including file-based chats.
+For OpenCode this covers the session. OpenClaw partitions sessions into
+[ranges of 256 sequence numbers](../adapters/history.md#openclaw); each
+range gets its own sample and vector. Each document
+uses the title (up to 180 bytes, or `none`) and up to eight exchanges
+in order. Each user starts an exchange. Leading assistant messages form
+one exchange. For longer chats, the eight positions are `floor(i × (n − 1) / 7)`
+for `i` from 0 to 7 and `n` exchanges, including the first and last.
+Each sample keeps the first 128 bytes of the user message and the first
+192 bytes of the last assistant reply, where present. Prefixes end on
+UTF-8 boundaries. The encoder receives these excerpts joined with newlines.
+No text is generated. `conversation.json` maps collection and source to
+vector ID. The encoder reuses identical inputs, so the increase in
+`cumulative_vectors` can be smaller than the reported `sources` count.
+
+Compare `base 512 i8 all` with `conversation 512 i8 all`. Both use the
+same query vectors and original passages. The second ranks each chat
+passage by `0.75 × passage cosine + 0.25 × conversation cosine`. Notes
+keep their passage cosine. This can move a chat relative to other sources
+while preserving the order of its passages. Titles and sampled text
+never count as additional evidence. `candidates` still exports baseline
+rankings. Run `--overlap` separately in a fresh directory.
+
+Divide counts by `n` for hit rates. `source1` and `source5` count probes
+whose labeled collection and source rank first or in the first five
+distinct sources. `primary1` and `primary5` also require the answer
+substring in that source's first passage. `either1` and `either5` allow
+the second passage too. A gain in source hits alone can leave answer
+coverage unchanged.
+
+#### Replaying cross-language questions
+
+[translated.json](translated.json) supplies one question per fictional
+chat, in the other language. Use the 20 sources from `recall.json` and
+`fusion.json` together in an `opencode` collection. Keep the source IDs,
+titles, and user and assistant messages in their original order. Use the
+same titles for `titles.json`. Pass `translated.json` as the probes file.
+
+On mini, 60 answerable questions from `recall.json`, `holdout.json` and
+`fusion.json` produced 56 correct first sources with passage vectors
+alone and 59 with the blend. The first passage contained the answer for
+39 and 41 questions respectively. For the 20 translated questions, both
+methods ranked all 20 sources first, with 11 answers in the first passage
+and 18 in the first two. Each run used the same 68 passages, 512 dimensions
+and I8 storage. These are small, related conversations with known answers.
+They do not measure when automatic recall should stay silent.
 
 ## Experimental automatic suggestions
 

@@ -7,6 +7,7 @@ priv struct Candidate { at: u64, score: f64 }
 priv struct Totals {
     n: u64 = 0
     source1: u64 = 0
+    source5: u64 = 0
     primary1: u64 = 0
     primary5: u64 = 0
     either1: u64 = 0
@@ -45,7 +46,10 @@ priv fn measure_passages(mut totals: Totals, rows: Vec<Example>, q: Label,
         let key = "${p.library}:${p.source}"
         // ensure_str returns the zero-based insertion index.
         let rank = seen.ensure_str(key, 0) + 1
-        if same { visited += 1 }
+        if same {
+            visited += 1
+            if visited == 1 && rank <= 5 { totals.source5 += 1 }
+        }
         let answer = same && p.text.contains(q.answer)
         if p.text.len() <= remaining {
             remaining -= p.text.len()
@@ -75,7 +79,7 @@ priv fn measure_passages(mut totals: Totals, rows: Vec<Example>, q: Label,
 // analyzer, so only the candidate restriction changes.
 priv fn lexical_control(index: tallyho.Index, rows: Vec<Example>, q: Label)
     -> u64 fails { tallyho.Error } {
-    let query = tallyho.parse_with_options(q.text, tallyho.ParseOptions { punctuation: true })?
+    let query = parse_library_query(q.text)?
     query.limit = 5
     let page = tallyho.search(index, query)?
     for i in 0..page.hits.len() {
@@ -90,7 +94,7 @@ priv fn lexical_control(index: tallyho.Index, rows: Vec<Example>, q: Label)
 // retain semantic order. Statistics come from the full passage corpus.
 priv fn rerank(index: tallyho.Index, ranked: Vec<Candidate>, text: str)
     -> Vec<Candidate> fails { tallyho.Error } {
-    let query = tallyho.parse_with_options(text, tallyho.ParseOptions { punctuation: true })?
+    let query = parse_library_query(text)?
     let ids: Vec<str> = []
     let result: Vec<Candidate> = []
     for i in 0..std.num.min(20, ranked.len()) { ids.push("${ranked[i].at}") }
@@ -130,12 +134,41 @@ priv fn stored(values: Vec<f64>, width: u64, quantize: bool) -> Vec<f64>
     unit(move decoded.values)?
 }
 
-priv fn rank_rows(rows: Vec<Vec<f64>>, query: Vec<f64>) -> Vec<Candidate> {
+priv struct ConversationIndex {
+    vectors: Vec<Vec<f64>> = []
+    by_passage: Vec<Option<u64>> = []
+}
+
+priv fn conversation_index(docs: Vec<Conversation>, passages: Vec<Example>, raw: Vec<Vec<f64>>)
+    -> ConversationIndex fails { tallyho.Error, EncoderError } {
+    let index = ConversationIndex {}
+    let slots = Map.new<str, u64>()
+    for doc in docs {
+        let key = "${doc.library}:${doc.source}"
+        if slots.contains(key) { fail tallyho.Error.Invalid }
+        slots.insert(move key, index.vectors.len())
+        index.vectors.push(stored(raw[doc.vector], WIDTH, true)?)
+    }
+    for p in passages { index.by_passage.push(slots.lookup("${p.library}:${p.source}")) }
+    move index
+}
+
+priv fn cosine(doc: Vec<f64>, query: Vec<f64>) -> f64 {
+    let score = 0.0
+    for j in 0..query.len() { score += query[j] * doc[j] }
+    score
+}
+
+priv fn rank_rows(rows: Vec<Vec<f64>>, query: Vec<f64>, chats: ConversationIndex = ConversationIndex {})
+    -> Vec<Candidate> {
+    let scores: Vec<f64> = []
+    for vector in chats.vectors { scores.push(cosine(vector, query)) }
     let ranked: Vec<Candidate> = []
     for i in 0..rows.len() {
-        let doc = rows[i]
-        let score = 0.0
-        for j in 0..query.len() { score += query[j] * doc[j] }
+        let score = cosine(rows[i], query)
+        if !scores.is_empty() {
+            if chats.by_passage[i] is .Some(slot) { score = 0.75 * score + 0.25 * scores[slot] }
+        }
         ranked.push(Candidate { at: i, score })
     }
     ranked.sort_by { a, b =>
@@ -152,7 +185,7 @@ priv fn report_totals(mode: str, width: u64, quantize: bool, group: str, totals:
 }
 
 priv fn experiment(index: tallyho.Index, mode: str, width: u64, quantize: bool,
-                   data: Snapshot, labels: Labels, raw: Vec<Vec<f64>>)
+                   data: Snapshot, labels: Labels, raw: Vec<Vec<f64>>, chats: ConversationIndex = ConversationIndex {})
     needs { std.sys.Stdio } fails { std.sys.IoError, tallyho.Error, EncoderError } {
     let rows: Vec<Vec<f64>> = []
     for p in data.passages { rows.push(stored(raw[p.vector], width, quantize)?) }
@@ -163,7 +196,7 @@ priv fn experiment(index: tallyho.Index, mode: str, width: u64, quantize: bool,
         let q = labels.queries[i]
         // Queries always stay in floating point, including for I8 indexes.
         let query = stored(raw[data.questions[i]], width, false)?
-        let ranked = rank_rows(rows, query)
+        let ranked = rank_rows(rows, query, chats)
         let candidates = rerank(index, ranked, q.text)?
         let lexical = lexical_control(index, data.passages, q)?
         measure_passages(mut all, data.passages, q, ranked, candidates, lexical)
@@ -188,7 +221,7 @@ priv fn emit_candidates(index: tallyho.Index, data: Snapshot, labels: Labels, ra
         let q = labels.queries[i]
         let query = stored(raw[data.questions[i]], WIDTH, false)?
         let ranked = rank_rows(rows, query)
-        let lexical = tallyho.parse_with_options(q.text, tallyho.ParseOptions { punctuation: true })?
+        let lexical = parse_library_query(q.text)?
         lexical.limit = 100
         let hits = tallyho.search(index, lexical)?
         let dense: Vec<u64> = []
@@ -204,7 +237,8 @@ priv fn emit_candidates(index: tallyho.Index, data: Snapshot, labels: Labels, ra
     }
 }
 
-priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>, candidates: bool = false)
+priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>, candidates: bool = false,
+                   docs: Vec<Conversation> = [])
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env }
     fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
     let data = std.json.decode<Snapshot>(std.sys.Fs.read_text("$root/$mode.json")?)?
@@ -224,6 +258,7 @@ priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>,
         })
     }
     for id in data.questions { max_id = std.num.max(max_id, id) }
+    for doc in docs { max_id = std.num.max(max_id, doc.vector) }
     while raw.len() <= max_id {
         let row = std.json.decode<Vec<f64>>(std.sys.Fs.read_text("$root/${raw.len()}.json")?)?
         let _ = project(row)?
@@ -237,7 +272,10 @@ priv fn score_mode(root: str, labels: Labels, mode: str, mut raw: Vec<Vec<f64>>,
     defer tallyho.close(move index)
     if candidates { emit_candidates(index, data, labels, raw)?; return }
     experiment(index, mode, WIDTH, true, data, labels, raw)?
-    if mode == "base" {
+    if !docs.is_empty() {
+        let chats = conversation_index(docs, data.passages, raw)?
+        experiment(index, "conversation", WIDTH, true, data, labels, raw, chats)?
+    } else if mode == "base" {
         experiment(index, mode, WIDTH, false, data, labels, raw)?
         experiment(index, mode, 768, true, data, labels, raw)?
         experiment(index, mode, 768, false, data, labels, raw)?
@@ -257,6 +295,12 @@ priv fn score_run(root: str, candidates: bool)
     let raw: Vec<Vec<f64>> = []
     if candidates {
         score_mode(root, labels, "base", mut raw, true)?
+        return
+    }
+    if std.sys.Fs.exists("$root/conversation.json")? {
+        let docs = std.json.decode<Vec<Conversation>>(std.sys.Fs.read_text("$root/conversation.json")?)?
+        if docs.is_empty() { fail tallyho.Error.Invalid }
+        score_mode(root, labels, "base", mut raw, false, docs)?
         return
     }
     if std.sys.Fs.exists("$root/overlap.json")? {
