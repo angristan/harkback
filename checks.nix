@@ -1,17 +1,12 @@
 { tallyhoSrc ? import ./tallyho.nix }:
 let
   pkgs = import ./pkgs.nix;
-  blood = import ./blood.nix { inherit pkgs; };
+  inherit (pkgs) blood;
   harkback = import ./default.nix { inherit tallyhoSrc; };
 in
-pkgs.runCommand "harkback-prototype-tests" {
-  nativeBuildInputs = [ blood ];
+pkgs.runCommand "harkback-tests" (pkgs.bloodBuild // {
   unitTests = import ./default.nix { inherit tallyhoSrc; unitTests = true; };
-  BLOOD_CALLS = "off";
-  BLOOD_DIRECT_LD = "0";
-  BLOOD_OFFLINE = "1";
-  BLOOD_TOOLCHAIN = "local";
-} ''
+}) ''
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" src/{pkg,tests,fixtures}
   cd src

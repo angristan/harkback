@@ -1,7 +1,8 @@
 { tallyhoSrc ? import ./tallyho.nix, unitTests ? false, capture ? false }:
 let
   pkgs = import ./pkgs.nix;
-  blood = import ./blood.nix { inherit pkgs; };
+  inherit (pkgs) blood;
+  name = if capture then "harkback-capture" else if unitTests then "harkback-unit-tests" else "harkback";
   tallyho = builtins.path {
     path = tallyhoSrc + "/tallyho";
     name = "tallyho";
@@ -10,13 +11,7 @@ let
 in
 assert !(capture && unitTests);
 assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "harkback-unit-tests" else "harkback-prototype") {
-  nativeBuildInputs = [ blood ];
-  BLOOD_CALLS = "off";
-  BLOOD_DIRECT_LD = "0";
-  BLOOD_OFFLINE = "1";
-  BLOOD_TOOLCHAIN = "local";
-} (''
+pkgs.runCommand name pkgs.bloodBuild (''
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" src/pkg
   cd src

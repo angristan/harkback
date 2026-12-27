@@ -1,14 +1,8 @@
 let
   pkgs = import ./pkgs.nix;
-  blood = import ./blood.nix { inherit pkgs; };
+  inherit (pkgs) blood;
 in
-pkgs.runCommand "harkback-replay" {
-  nativeBuildInputs = [ blood ];
-  BLOOD_CALLS = "off";
-  BLOOD_DIRECT_LD = "0";
-  BLOOD_OFFLINE = "1";
-  BLOOD_TOOLCHAIN = "local";
-} ''
+pkgs.runCommand "harkback-replay" pkgs.bloodBuild ''
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" "$out/bin" src/{pkg,bench}
   cd src
