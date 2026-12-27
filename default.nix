@@ -1,8 +1,7 @@
-{ tallyhoSrc ? ../tallyho, unitTests ? false, capture ? false }:
+{ tallyhoSrc ? import ./tallyho.nix, unitTests ? false, capture ? false }:
 let
   pkgs = import ./pkgs.nix;
   blood = import ./blood.nix { inherit pkgs; };
-  # Tallyho 24b1dac0b150db1a98844a642a8bd817570979b2, local checkout.
   tallyho = builtins.path {
     path = tallyhoSrc + "/tallyho";
     name = "tallyho";
@@ -52,5 +51,4 @@ pkgs.runCommand (if capture then "harkback-capture" else if unitTests then "hark
   blood check harkback
   blood lint harkback
   blood build --release --opt 3 harkback.main -o "$out/bin/harkback"
-  install -Dm644 ${tallyhoSrc + "/THIRD_PARTY_NOTICES.md"} "$out/share/doc/harkback/THIRD_PARTY_NOTICES.md"
-''))
+'') + pkgs.lib.optionalString (!unitTests) (import ./notices.nix { inherit blood; }))

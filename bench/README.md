@@ -47,7 +47,7 @@ in [dialogue.json](dialogue.json) with the explicit query in `rewrite`.
 For example, when the last question was about the drivers' queue,
 “And the other group?” becomes “ferry pedestrians queue location”.
 
-On mini (27 December 2026), the release CLI returned:
+On 27 December 2026, the release CLI returned:
 
 | Lexical query | First source | Source in top five | Answer in first passage |
 | --- | ---: | ---: | ---: |
@@ -62,7 +62,7 @@ not measure how often a live agent resolves the right subject, or whether
 it notices a correction. The full archive and encoder are excluded. Check
 the original conversation even when the first source looks right.
 
-## Results on mini, 25 December 2026
+## Results, 25 December 2026
 
 | Adapter | Mode | First source / 16 | Primary / 16 | Extra via explore | Search median |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -120,7 +120,7 @@ over the next source. Neither measures whether a passage contains the
 requested fact. In the original corpus the kayak note scored 0.817 for a
 question about a deposit, even though the note gives no deposit amount.
 
-### Results on mini, 25 December 2026
+### Results, 25 December 2026
 
 | Adapter | Questions | Supported / answerable | Silent / absent | Supported / all returns | Median |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -226,14 +226,14 @@ on keyword-only hits and `other_passage` on hybrid hits. It also runs
 the two keyword controls across the whole library. It skips pure semantic
 search, which requires vectors for every collection.
 
-On mini (25 December 2026), the configured mixed search found the
+On 25 December 2026, the configured mixed search found the
 answer in the first result for 27 of 36 questions and in the first five
 for 30. Keyword search with a second passage scored 29 and 33. All three
 hybrid ratios had the same combined coverage. The primary passage alone
 gave 25 and 27 for 2:1, compared with 27 and 30 for each other ratio.
 These short conversations give little reason to change the defaults.
 
-### Synthetic results on mini, 25 December 2026
+### Synthetic results, 25 December 2026
 
 Each count is out of 36 questions. The first three columns score the
 expected OpenCode session and its passages. The last column scores the
@@ -265,10 +265,8 @@ does not update library caches. Use a private copy of the input and
 trusted adapters. Capture sends the probes and all passages to the
 loopback encoder, and rejects `lexical_only` collections.
 
-Follow the [build instructions](../README.md#build-and-test), adding
-`--arg capture true` to the final `nix-build` invocation to obtain
-`lab` (set `lab=$(build_harkback)` after editing the function). Use the
-same `library.json` and `probes.json` format as above.
+Build the capture tool with `lab=$(nix-build --no-out-link --arg capture true)`.
+Use the same `library.json` and `probes.json` format as above.
 Supply a private `titles.json` such as
 `{"titles":[{"source":"session-id","title":"Bicycle rentals"}]}`.
 Use unique conversation IDs across collections. Pick titles from the
@@ -402,7 +400,7 @@ chat, in the other language. Use the 20 sources from `recall.json` and
 titles, and user and assistant messages in their original order. Use the
 same titles for `titles.json`. Pass `translated.json` as the probes file.
 
-On mini, 60 answerable questions from `recall.json`, `holdout.json` and
+In this run, 60 answerable questions from `recall.json`, `holdout.json` and
 `fusion.json` produced 56 correct first sources with passage vectors
 alone and 59 with the blend. The first passage contained the answer for
 39 and 41 questions respectively. For the 20 translated questions, both
@@ -485,7 +483,7 @@ tail -n +2 results.txt | jq -Rn --slurpfile labels bench/dialogue.json '
   group_by(.group)[] | [.[0].group[], (map(select(.hit)) | length), length]'
 ```
 
-### Snapshot on mini, 27 December 2026
+### Archive snapshot, 27 December 2026
 
 The nine collections contributed 23,880 passages after excluding the
 active session. The 20 fictional chats added 68 passages. Of the 5,361

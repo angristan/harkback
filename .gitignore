@@ -1,0 +1,19 @@
+# Nix and Blood outputs
+/result
+/result-*
+.blood/
+
+# Local libraries, indexes and replay inputs
+library.json
+trial.json
+probes.json
+titles.json
+plan.json
+state.json
+index/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.jsonl
+*.zip

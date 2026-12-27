@@ -17,39 +17,59 @@ and [opt-in automatic recall](plugin/README.md#automatic-recall-opt-in).
 
 ## Build and test
 
-[blood.nix](blood.nix) pins [blood-nix](https://github.com/grisetio/blood-nix/commit/1184c3845963ff726629aad6be5c1450281bcdb1)
-for [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25).
-Nix supplies the compiler and matching packages to the build. The target is
-Linux x86-64. Tallyho's library directory is pinned by content at
-`24b1dac0b150db1a98844a642a8bd817570979b2` (0.10). After checking that
-pin, the build applies a [compatibility patch](tallyho-0.10-blood-0.0.24.patch)
-for Blood's borrow checker. Three helpers take a mutable slice element
-and update its nested map. The original checkout stays untouched.
-
-Before upgrading, stop all writers and back up each cache directory,
-including `state.json` and `index/` together. Tallyho can update older
-passage catalogs in place. New indexes and some writes can use formats
-older builds reject. To roll back, restore the matching cache copies
-or rebuild from the original sources with the older binary.
+You need Linux, Git, [Nix](https://nixos.org/download/) and an
+[x86-64-v3 CPU](https://github.com/grisetio/blood-nix/blob/1184c3845963ff726629aad6be5c1450281bcdb1/README.md#L83)
+for the Blood compiler and the default build.
 
 ```sh
-# Use the pinned tree even when the sibling checkout has moved on.
-build_harkback() (
+git clone https://github.com/angristan/harkback.git
+cd harkback
+out=$(nix-build --no-out-link)
+```
+
+Try keyword search on a temporary Markdown note. This example needs no
+OpenCode database, embedding model or running service.
+
+```sh
+(
   set -eu
-  src=$(mktemp -d)
-  trap 'rm -rf -- "$src"' EXIT
-  git -C "$HOME/src/tallyho" archive 24b1dac0b150db1a98844a642a8bd817570979b2 \
-    tallyho THIRD_PARTY_NOTICES.md | tar -xf - -C "$src"
-  nix-build checks.nix --no-out-link --arg tallyhoSrc "$src" >&2
-  nix-build --no-out-link --arg tallyhoSrc "$src"
+  umask 077
+  demo=$(mktemp -d)
+  trap 'rm -rf -- "$demo"' EXIT
+  mkdir "$demo/notes"
+  echo 'The tramway stops at the museum.' > "$demo/notes/Paris.md"
+  "$out/bin/harkback" sync "$demo/cache" "$PWD/adapters/obsidian.lua" "$demo/notes"
+  "$out/bin/harkback" search "$demo/cache" tramway
 )
-out=$(build_harkback)
+```
+
+Look for `Paris.md` and the sentence about the museum in the JSON output.
+Keep your own library and caches outside the checkout. **Caches contain
+plaintext passages.** If you enable the OpenCode plugin, retrieved text can
+reach your model provider. See [Boundaries](#boundaries).
+
+Nix fetches [Blood 0.0.25](blood.nix) and
+[Tallyho 0.10](https://github.com/angristan/tallyho/tree/24b1dac0b150db1a98844a642a8bd817570979b2)
+at pinned revisions. It verifies the Tallyho library's content hash before
+applying a [compatibility patch](tallyho-0.10-blood-0.0.24.patch) for
+Blood's borrow checker. To use a local copy of that revision, pass
+`--arg tallyhoSrc /absolute/path/to/tallyho` to `nix-build`.
+
+```sh
+nix-build checks.nix --no-out-link
+bun test tests/*.test.ts  # Optional OpenCode plugin tests
 ```
 
 `checks.nix` runs native Blood tests against the release CLI. The tests use
 `bsqlite` to create disposable OpenCode databases and keep a writer open
 while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
+
+Before upgrading, stop all writers and back up each cache directory,
+including `state.json` and `index/` together. Tallyho can update older
+passage catalogs in place. New indexes and some writes can use formats
+older builds reject. To roll back, restore the matching cache copies
+or rebuild from the original sources with the older binary.
 
 ## Search a library
 
@@ -639,3 +659,8 @@ requires a fresh cache directory.
   The Lua VM has its default per-call limits. SQL runs outside that budget.
 * The plugin gives its agent access to the entire library. Results can
   reach the model provider. Automatic context injection is off by default.
+
+## License
+
+[MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for
+Tallyho and Blood dependencies.

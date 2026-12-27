@@ -1,4 +1,4 @@
-{ tallyhoSrc ? ../tallyho }:
+{ tallyhoSrc ? import ./tallyho.nix }:
 let
   pkgs = import ./pkgs.nix;
   blood = import ./blood.nix { inherit pkgs; };
