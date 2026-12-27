@@ -1,6 +1,6 @@
-{ tallyhoSrc ? import ./tallyho.nix, unitTests ? false, capture ? false }:
+{ tallyhoSrc ? import ./nix/tallyho.nix, unitTests ? false, capture ? false }:
 let
-  pkgs = import ./pkgs.nix;
+  pkgs = import ./nix/pkgs.nix;
   inherit (pkgs) blood;
   name = if capture then "harkback-capture" else if unitTests then "harkback-unit-tests" else "harkback";
   tallyho = builtins.path {
@@ -19,7 +19,7 @@ pkgs.runCommand name pkgs.bloodBuild (''
   cp -r ${tallyho} tallyho
   # Pass a mutable slice element to helpers before mutating nested maps.
   chmod u+w tallyho
-  patch -d tallyho -p1 --fuzz=0 < ${./tallyho-0.10-blood-0.0.24.patch}
+  patch -d tallyho -p1 --fuzz=0 < ${./nix/tallyho-0.10-blood-0.0.24.patch}
   cp -r ${./app} app
   chmod u+w app
   substituteInPlace app/json_input.blood --replace-fail "@zstd@" "${pkgs.lib.getExe pkgs.zstd}"
@@ -46,4 +46,4 @@ pkgs.runCommand name pkgs.bloodBuild (''
   blood check harkback
   blood lint harkback
   blood build --release --opt 3 harkback.main -o "$out/bin/harkback"
-'') + pkgs.lib.optionalString (!unitTests) (import ./notices.nix { inherit blood; }))
+'') + pkgs.lib.optionalString (!unitTests) (import ./nix/notices.nix { inherit blood; }))

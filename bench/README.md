@@ -3,7 +3,7 @@
 [Build Harkback](../docs/build.md#build-the-cli) and the replay tool from the checkout:
 
 ```sh
-bench=$(nix-build --no-out-link bench.nix)
+bench=$(nix-build --no-out-link nix/bench.nix)
 ```
 
 The [follow-up benchmark](#explicit-follow-up-searches) runs offline.

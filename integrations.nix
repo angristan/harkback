@@ -1,7 +1,7 @@
 # Updating the runtime adapters or plugin leaves the engine derivation alone.
 { }:
 let
-  pkgs = import ./pkgs.nix;
+  pkgs = import ./nix/pkgs.nix;
 in
 pkgs.runCommand "harkback-integrations" { } ''
   install -Dm644 ${./LICENSE} "$out/share/doc/harkback/LICENSE"

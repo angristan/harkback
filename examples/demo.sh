@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # A small client for a synthetic Codex history and Markdown vault.
 set -euo pipefail
-h=${1:?Usage: demo.sh /path/to/harkback [query]}
+h=${1:?Usage: bash examples/demo.sh /path/to/harkback [query]}
 query=${2:-import}
-root=$(cd "$(dirname "$0")" && pwd -P)
+root=$(cd "$(dirname "$0")/.." && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 

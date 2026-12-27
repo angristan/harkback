@@ -12,19 +12,19 @@ out=$(nix-build --no-out-link)
 h="$out/bin/harkback"
 ```
 
-Nix fetches [Blood 0.0.25](../blood.nix) and
+Nix fetches [Blood 0.0.25](../nix/blood.nix) and
 [Tallyho 0.10](https://github.com/angristan/tallyho/tree/24b1dac0b150db1a98844a642a8bd817570979b2)
 at pinned revisions. It verifies the Tallyho library's content hash before
-applying a [compatibility patch](../tallyho-0.10-blood-0.0.24.patch) for
+applying a [compatibility patch](../nix/tallyho-0.10-blood-0.0.24.patch) for
 Blood's borrow checker. To use a local copy of that revision, pass
 `--arg tallyhoSrc /absolute/path/to/tallyho` to `nix-build`.
 
 ## Try the example
 
-With Bash and `jq` installed, run the [demo](../demo.sh) from the checkout:
+With Bash and `jq` installed, run the [demo](../examples/demo.sh) from the checkout:
 
 ```sh
-bash demo.sh "$h"
+bash examples/demo.sh "$h"
 ```
 
 The script indexes the [sample files](../examples) in a temporary directory,
@@ -35,18 +35,18 @@ It doesn't call a model or read your history.
 Try `checksum` to find just the Codex chat or `HEIC` to find just the note:
 
 ```sh
-bash demo.sh "$h" checksum
-bash demo.sh "$h" HEIC
+bash examples/demo.sh "$h" checksum
+bash examples/demo.sh "$h" HEIC
 ```
 
 ## Tests
 
 ```sh
-nix-build checks.nix --no-out-link
+nix-build nix/checks.nix --no-out-link
 bun test tests/*.test.ts  # Optional OpenCode plugin tests
 ```
 
-`checks.nix` runs native Blood tests against the release CLI. The tests use
+`nix/checks.nix` runs native Blood tests against the release CLI. The tests use
 `bsqlite` to create disposable OpenCode databases and keep a writer open
 while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
