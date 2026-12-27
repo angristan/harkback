@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/brand/harkback.svg" width="180" alt="">
+  <img src="docs/brand/harkback.svg" width="192" height="128" alt="">
 </p>
 
-# Harkback
+<h1 align="center">Harkback</h1>
 
 Harkback is a local memory layer for AI agents.
 Bring your own data sources, use your own clients.
