@@ -1,6 +1,6 @@
 # Retrieval benchmarks
 
-[Build Harkback](../README.md#try-it) and the replay tool from the checkout:
+[Build Harkback](../docs/build.md#build-the-cli) and the replay tool from the checkout:
 
 ```sh
 bench=$(nix-build --no-out-link bench.nix)

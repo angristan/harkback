@@ -13,39 +13,21 @@ Bring your own data sources, use your own clients.
   or [Unix socket](docs/daemon.md). Results come back as JSON with passages
   and citations to the original messages or notes.
 
-## Can we shut down Redis?
+## Picking up where you left off
 
-You've moved email jobs to Postgres. Before you delete the Redis instance,
-you ask a new agent to check what still depends on it. A search for
-`redis` finds a Codex conversation and a later Obsidian note:
+An example in a fresh OpenCode session:
 
-```text
-codex / rollout-2026-06-12.jsonl
-  user: Can we drop Redis once email jobs move to Postgres?
-  assistant: Yes. The mail queue is the last consumer I found.
-notes / 2026-06-18.md
-  note: Mail runs on Postgres now. Billing still uses Redis to deduplicate webhooks.
-```
+> **You:** Did we ever fix the duplicate photos? I want to import the rest.
+>
+> **OpenCode:** Partly. In [the Codex test](examples/codex/rollout-2026-06-12.jsonl),
+> importing the same folder a second time added zero photos. But
+> [your Obsidian note](examples/notes/2026-06-18.md) says the same photo
+> still shows up twice if you have both a HEIC and a JPEG. Try the
+> `IMG_0482` pair you saved in `test-photos/` first.
 
-## Try it
-
-The [demo](demo.sh) creates both sources in a temporary directory, runs
-`sync-all`, then follows each `find` hit back to the original with `read`.
-It runs locally without a model or access to your history.
-
-You'll need [Nix](https://nixos.org/download/) on Linux with an
-[x86-64-v3 CPU](https://github.com/grisetio/blood-nix/blob/1184c3845963ff726629aad6be5c1450281bcdb1/README.md#L83).
-The demo uses Bash and `jq`.
-
-```sh
-git clone https://github.com/angristan/harkback.git
-cd harkback
-out=$(nix-build --no-out-link)
-h="$out/bin/harkback"
-bash demo.sh "$h" redis
-```
-
-Try `billing` to get just the note, or `queue` to get just the chat.
+Harkback finds the two records. The agent reads them and writes the answer.
+[Build Harkback](docs/build.md#build-the-cli) and
+[run the search locally](docs/build.md#try-the-example).
 
 ## Use your own data
 

@@ -7,7 +7,7 @@ can reach your model provider. Treat archived text as untrusted.
 
 ## Setup
 
-[Build Harkback](../README.md#try-it) and sync the library first. The plugin
+[Build Harkback](../docs/build.md#build-the-cli) and sync the library first. The plugin
 never runs a sync. OpenCode 2.6.7 supplies `@opencode/plugin` and `effect`.
 
 Add this to a trusted `opencode.jsonc`. Replace the paths with absolute

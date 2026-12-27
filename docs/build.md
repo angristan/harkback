@@ -1,12 +1,45 @@
 # Build and test
 
-[Build the CLI](../README.md#try-it) from the repository root.
+## Build the CLI
+
+You'll need [Nix](https://nixos.org/download/) on Linux with an
+[x86-64-v3 CPU](https://github.com/grisetio/blood-nix/blob/1184c3845963ff726629aad6be5c1450281bcdb1/README.md#L83).
+
+```sh
+git clone https://github.com/angristan/harkback.git
+cd harkback
+out=$(nix-build --no-out-link)
+h="$out/bin/harkback"
+```
+
 Nix fetches [Blood 0.0.25](../blood.nix) and
 [Tallyho 0.10](https://github.com/angristan/tallyho/tree/24b1dac0b150db1a98844a642a8bd817570979b2)
 at pinned revisions. It verifies the Tallyho library's content hash before
 applying a [compatibility patch](../tallyho-0.10-blood-0.0.24.patch) for
 Blood's borrow checker. To use a local copy of that revision, pass
 `--arg tallyhoSrc /absolute/path/to/tallyho` to `nix-build`.
+
+## Try the example
+
+With Bash and `jq` installed, run the [demo](../demo.sh) from the checkout:
+
+```sh
+bash demo.sh "$h"
+```
+
+The script indexes the [sample files](../examples) in a temporary directory,
+searches for `import`, then reads each matching source. It prints the records
+behind the [example answer](../README.md#picking-up-where-you-left-off).
+It doesn't call a model or read your history.
+
+Try `checksum` to find just the Codex chat or `HEIC` to find just the note:
+
+```sh
+bash demo.sh "$h" checksum
+bash demo.sh "$h" HEIC
+```
+
+## Tests
 
 ```sh
 nix-build checks.nix --no-out-link

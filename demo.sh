@@ -2,27 +2,16 @@
 # A small client for a synthetic Codex history and Markdown vault.
 set -euo pipefail
 h=${1:?Usage: demo.sh /path/to/harkback [query]}
-query=${2:-redis}
-adapters=$(cd "$(dirname "$0")/adapters" && pwd -P)
+query=${2:-import}
+root=$(cd "$(dirname "$0")" && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
-mkdir "$tmp/codex" "$tmp/notes"
-cat > "$tmp/codex/rollout-2026-06-12.jsonl" <<'JSONL'
-{"type":"session_meta","payload":{"id":"mail-queue","source":"cli"}}
-{"type":"event_msg","payload":{"type":"user_message","message":"Can we drop Redis once email jobs move to Postgres?"}}
-{"type":"event_msg","payload":{"type":"agent_message","message":"Yes. The mail queue is the last consumer I found."}}
-JSONL
-
-cat > "$tmp/notes/2026-06-18.md" <<'MD'
-Mail runs on Postgres now. Billing still uses Redis to deduplicate webhooks.
-MD
-
 library="$tmp/library.json"
-jq -n --arg tmp "$tmp" --arg adapters "$adapters" '{
+jq -n --arg tmp "$tmp" --arg root "$root" '{
   sources: [
-    {name: "codex", source: "\($tmp)/codex", adapter: "\($adapters)/codex.lua", cache: "\($tmp)/chat-index"},
-    {name: "notes", source: "\($tmp)/notes", adapter: "\($adapters)/obsidian.lua", cache: "\($tmp)/note-index"}
+    {name: "codex", source: "\($root)/examples/codex", adapter: "\($root)/adapters/codex.lua", cache: "\($tmp)/chat-index"},
+    {name: "notes", source: "\($root)/examples/notes", adapter: "\($root)/adapters/obsidian.lua", cache: "\($tmp)/note-index"}
   ]
 }' > "$library"
 

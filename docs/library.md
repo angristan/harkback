@@ -38,10 +38,9 @@ contain 1–64 ASCII letters, digits, `_` or `-`.
 }
 ```
 
-From the checkout, [build the CLI](../README.md#try-it) and run:
+From the checkout, [build the CLI](build.md#build-the-cli) and run:
 
 ```sh
-h="$out/bin/harkback"
 "$h" sync-all "$library"
 "$h" find "$library" tramway
 "$h" explore-all "$library" tramway

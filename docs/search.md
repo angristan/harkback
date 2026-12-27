@@ -1,6 +1,6 @@
 # Semantic and hybrid search
 
-[Build the CLI](../README.md#try-it) and set `h="$out/bin/harkback"`.
+[Build the CLI](build.md#build-the-cli).
 Put sample Markdown files in `./synthetic-vault`.
 
 Use a **fresh cache** and a trusted local EmbeddingGemma 2 service.
