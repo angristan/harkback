@@ -3,6 +3,7 @@ import type { ToolHooks } from "@opencode/plugin/promise/tool"
 import { failureLabel } from "./lookup"
 
 export type Reference = { library: string; source: string; message?: string; turn?: string; context?: string; after?: string }
+export type Suggestion = { ref: Reference; title: string; text: string; role: string }
 type Call = {
   failure?: string; literal?: boolean
   id: string; messageID: string; tool: string; failed: boolean
@@ -10,11 +11,13 @@ type Call = {
 }
 type Activity = { prompt: string; suggested: Reference[]; ms?: number; calls: Call[]; omitted: number }
 
-// Keep short row labels and pointers. Fetch full saved calls only on demand.
+// The session-wide summary only carries pointers. Keep excerpts separate
+// and let them expire with their turn.
 export function activity() {
   const prompts = new Map<string, string>()
   const active = new Map<string, string>()
   const turns = new Map<string, Activity>()
+  const previews = new WeakMap<Activity, Suggestion[]>()
   function entry(session: string, prompt: string) {
     const key = `${session}\0${prompt}`
     const existing = turns.get(key)
@@ -53,10 +56,16 @@ export function activity() {
       if (active.size >= 128) active.delete(active.keys().next().value!)
       active.set(sessionID, prompt)
     },
-    suggested(session: string, prompt: string, refs: Reference[], ms: number) {
+    suggested(session: string, prompt: string, suggestions: Suggestion[], ms: number) {
       const item = entry(session, prompt)
-      item.suggested = refs
+      item.suggested = suggestions.map(s => s.ref)
+      previews.set(item, suggestions)
       item.ms = ms
+    },
+    previews(session: string, prompt: string) {
+      if (session.includes("\0") || prompt.includes("\0")) return []
+      const item = turns.get(`${session}\0${prompt}`)
+      return item ? previews.get(item) ?? [] : []
     },
     after(event: ToolHooks["execute.after"]) {
       if (!["memory_search", "memory_explore", "memory_read"].includes(event.tool)) return

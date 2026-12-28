@@ -74,9 +74,16 @@ export default Plugin.define({
       id: "harkback",
       methods: {
         activity: { input: Schema.Struct({ sessionID: Schema.NonEmptyString }), output: Schema.Unknown },
+        previews: {
+          input: Schema.Struct({ sessionID: Schema.NonEmptyString, prompt: Schema.NonEmptyString }),
+          output: Schema.Unknown,
+        },
       },
       events: {},
-    }, { activity: async ({ sessionID }) => history.list(sessionID) })
+    }, {
+      activity: async ({ sessionID }) => history.list(sessionID),
+      previews: async ({ sessionID, prompt }) => history.previews(sessionID, prompt),
+    })
     await ctx.session.hook("prompt", history.prompt)
     await ctx.session.hook("context", history.context)
     await ctx.tool.hook("execute.after", history.after)

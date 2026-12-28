@@ -3,15 +3,22 @@
 ## Memory in Desktop
 
 The [plugin](../plugin/README.md) shows automatic suggestions, lookup
-times, manual queries and result counts. Click a source for its path and
-message ID. **Literal** marks a retry after the keyword parser rejected
+times, manual queries and result counts. Expand **Memory** to see a short
+preview of each suggestion. Click a suggestion to read and copy the matching
+passage, then **Show reference** for its path and message ID.
+**Literal** marks a retry after the keyword parser rejected
 a query. **Updates** marks a search of user messages. **Raw data** shows
 the saved tool input and result.
 
 The server keeps up to 128 turns in memory, with 32 calls per turn and
-query previews of up to 160 characters. Opening the footer requests a
-summary over `server-rpc`. It runs no searches. Reloading clears the
-summaries. **Inspect memory calls** uses up to 256 recent session messages.
+query previews of up to 160 characters. The session summary omits passage
+text and titles. Expanding **Memory** requests that turn's cached previews
+over `server-rpc`. Each excerpt contains up to 2,048 characters from the
+original match. The plugin hides some common credential patterns, but
+previews can contain private text. Opening a preview adds nothing to the
+model request. It neither runs a search nor counts as an agent read.
+Reloading clears summaries and previews.
+**Inspect memory calls** uses up to 256 recent session messages.
 Saved results can be truncated and omit automatic suggestions.
 
 ## Connection limits

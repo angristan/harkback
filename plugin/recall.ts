@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { Metric } from "./metrics"
-import type { Reference } from "./activity"
+import type { Reference, Suggestion } from "./activity"
 import { LookupError, recallBudgetMs, validID } from "./lookup"
 
 export { recallBudgetMs, validID }
@@ -115,6 +115,8 @@ function aliases(option: unknown) {
 
 type Candidate = {
   hit: Hit
+  text: string
+  role: string
   anchor?: Part
   note: boolean
   strength: number
@@ -237,7 +239,7 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
       if (support) {
         if (!best && part.role !== "title" && !illustrative(text) && support(text)) {
           const note = part.role === "note"
-          best = { hit, anchor: note ? undefined : part, note, strength: 1 }
+          best = { hit, text, role: part.role, anchor: note ? undefined : part, note, strength: 1 }
         }
         continue
       }
@@ -253,8 +255,10 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
         if (lines.length === 1 && Buffer.byteLength(lines[0]) <= 144 && !lines[0].includes("?") && !illustrative(lines[0])) quote = lines[0]
       }
       if (best?.strength === strength && (best.quote || !quote)) continue
-      const anchor = note || (strength === 1 && p.parts.length > 1) ? undefined : part
-      best = { hit, anchor, note, strength, quote }
+      // A vector can point to an entire exchange without identifying a speaker.
+      const exchange = strength === 1 && p.parts.length > 1
+      const anchor = note || exchange ? undefined : part
+      best = { hit, text: exchange ? p.text : text, role: exchange ? "" : part.role, anchor, note, strength, quote }
     }
     if (offset !== bytes.length + 1) return
   }
@@ -346,12 +350,12 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
     (a.strength === 2 ? 0 : (b.hit.updated ?? 0) - (a.hit.updated ?? 0)))
   const unique = ranked.filter(c => c.strength === 3).length === 1
   const lines: string[] = []
-  const refs: Reference[] = []
+  const suggestions: Suggestion[] = []
   const sources = new Set<string>()
   const kinds = new Set<boolean>()
   // Try one of each kind first. Keep each quote attached to its citation.
   for (const diverse of [true, false]) {
-    for (const { hit, anchor, note, quote, strength } of ranked) {
+    for (const { hit, text, role, anchor, note, quote, strength } of ranked) {
       // Only a full match can justify a second reference.
       if (sources.size && strength !== 3) break
       const id = key(hit)
@@ -368,14 +372,14 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
         Buffer.byteLength(block([...lines, s])) <= budget)
       if (!line) continue
       lines.push(line)
-      refs.push(ref)
+      suggestions.push(preview(ref, hit.title, text, role))
       sources.add(id)
       kinds.add(note)
       if (sources.size === 2) break
     }
     if (sources.size === 2) break
   }
-  return { text: lines.length ? block(lines) : "", sources, refs }
+  return { text: lines.length ? block(lines) : "", sources, suggestions }
 }
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex")
@@ -397,7 +401,21 @@ type Turn = {
   best?: string
 }
 
-type Pointer = Reference & { title?: string }
+function safeTitle(value?: string) {
+  const title = value?.replace(/\s+/g, " ").trim()
+  return title && !credential.test(title) && !/\p{C}/u.test(title)
+    ? Array.from(title).slice(0, 128).join("") : ""
+}
+
+// Keep the winning text out of the model's reference, even in retries.
+function preview(ref: Reference, title: string | undefined, text: string, role: string): Suggestion {
+  const body = credential.test(text) ? "" : text.replace(/\r\n?/g, "\n")
+    .replace(/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/gu, c => c === "\n" || c === "\t" ? c : "").trim()
+  const excerpt = body.length > 2048 ? body.slice(0, 2048).replace(/[\uD800-\uDBFF]$/, "") + "…" : body
+  return { ref, title: safeTitle(title), text: excerpt, role }
+}
+
+type Pointer = Reference & { title?: string; passage: Passage }
 
 // Compare cosine across collections, never raw BM25 scores. Keep the
 // lexical and vector evidence attached to their own passage ordinals.
@@ -414,7 +432,7 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
     check()
     if (hit.source === session || !validID(hit.library) || !hit.source.split("/").every(validID)) continue
     let score = 0
-    let message: string | undefined
+    let passage: Passage | undefined
     for (const p of [hit.passage, hit.other_passage, hit.second_match?.passage]) {
       if (!p?.parts.length || p.parts.some(part => !validID(part.message_id))) continue
       const body = words(p.text)
@@ -442,15 +460,12 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
       const value = code ? 2 : (hit.profileVector && !calibrated ? 0 : cosine) + (exact ? 0.05 : 0)
       if (value <= score) continue
       score = value
-      message = p.parts.length === 1 && ["user", "assistant"].includes(p.parts[0].role)
-        ? p.parts[0].message_id : undefined
+      passage = p
     }
-    if (!score) continue
-    const pointer: Pointer = { library: hit.library, source: hit.source }
-    if (message) pointer.message = message
-    const title = hit.title?.replace(/\s+/g, " ").trim()
-    if (title && !credential.test(title) && !/\p{C}/u.test(title)) {
-      pointer.title = Array.from(title).slice(0, 128).join("")
+    if (!passage) continue
+    const pointer: Pointer = { library: hit.library, source: hit.source, title: hit.title, passage }
+    if (passage.parts.length === 1 && ["user", "assistant"].includes(passage.parts[0].role)) {
+      pointer.message = passage.parts[0].message_id
     }
     ranked.push({ pointer, score })
   }
@@ -459,14 +474,13 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
 
 function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Set<string>, idsOnly: boolean) {
   const sources = new Set<string>()
-  const refs: Reference[] = []
-  const titles: (string | undefined)[] = []
+  const suggestions: Suggestion[] = []
   // Only promote the prior winner if this query also retrieved it. Keep
   // the latest metadata and do not propagate a promoted hit a second time.
   const prior = previous && ranked.find(p => key(p) === previous)
   const ordered = prior ? [ranked[0], prior, ...ranked.slice(1)] : ranked
   const lines: string[] = []
-  for (const { library, source, message, title } of ordered) {
+  for (const { library, source, message, title, passage } of ordered) {
     const ref: Reference = { library, source }
     const id = key(ref)
     if (recent.has(id) || sources.has(id)) continue
@@ -474,25 +488,25 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
     const line = JSON.stringify(ref)
     if (Buffer.byteLength(block([...lines, line])) > budget) continue
     lines.push(line)
-    refs.push(ref)
-    if (!idsOnly) titles.push(title)
+    suggestions.push(preview(ref, title, passage.text, passage.parts.length === 1 ? passage.parts[0].role : ""))
     sources.add(id)
-    if (refs.length === 2) break
+    if (suggestions.length === 2) break
   }
   // Reserve both references before spending the remaining bytes on labels.
-  let labels = titles.filter(Boolean).length
-  for (const [i, label] of titles.entries()) {
+  let labels = suggestions.filter(s => s.title).length
+  for (const [i, { title: label, ref }] of suggestions.entries()) {
+    if (idsOnly) break
     if (!label) continue
     const available = Math.floor((budget - Buffer.byteLength(block(lines))) / labels--)
     const limit = Buffer.byteLength(lines[i]) + available
     const chars = Array.from(label)
     for (let n = chars.length; n > 0; n--) {
       const title = n === chars.length ? label : chars.slice(0, n).join("") + "…"
-      const line = JSON.stringify({ ...refs[i], title })
+      const line = JSON.stringify({ ...ref, title })
       if (Buffer.byteLength(line) <= limit) { lines[i] = line; break }
     }
   }
-  return { text: lines.length ? block(lines) : "", sources, refs }
+  return { text: lines.length ? block(lines) : "", sources, suggestions }
 }
 
 // Keep the original text for turn binding, and only offsets in the cache.
@@ -569,7 +583,7 @@ export function recall(
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
   pairs: unknown = [],
   referencesOnly = false,
-  suggested?: (session: string, prompt: string, refs: Reference[], ms: number) => void,
+  suggested?: (session: string, prompt: string, suggestions: Suggestion[], ms: number) => void,
   hybrid: boolean | "hybrid-references" = false,
   followupRecall = false,
   record?: (event: Metric) => void,
@@ -720,11 +734,11 @@ export function recall(
         const result = ranked ? hybridBlock(ranked, previous, recent, hybridReferences)
           : select(hits, terms, extra, sessionID, recent, referencesOnly || hybridReferences || !!context, query, check)
         check()
-        if (ranked && result.refs.length) turn.best = key(result.refs[0])
+        if (ranked && result.suggestions.length) turn.best = key(result.suggestions[0].ref)
         turn.sources = result.sources
         const ms = Math.round(elapsed())
-        const count = result.refs.length
-        if (count) suggested?.(sessionID, prompt, result.refs, ms)
+        const count = result.suggestions.length
+        if (count) suggested?.(sessionID, prompt, result.suggestions, ms)
         const event: Metric = { kind: "auto", outcome: count ? "ok" : "empty", count, ms }
         if (hybridReferences) event.mode = useHybrid ? "hybrid" : "lexical"
         record?.(event)

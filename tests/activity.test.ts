@@ -11,6 +11,7 @@ const context = () => ({
 })
 const call = { sessionID, id: "call", messageID: "second", tool: "memory_search", status: "completed" }
 const ref = { library: "notes", source: "Gear.md" }
+const note = { ref, title: "", role: "note", text: "My ski boots" }
 
 test("summaries retain query labels without results, once across retries and queued prompts", async () => {
   const log = activity()
@@ -24,6 +25,7 @@ test("summaries retain query labels without results, once across retries and que
     log.context(event as any)
     await hooks.context(event as any)
     expect(event.messages[0].content[0].text).toContain(ref.source)
+    expect(event.messages[0].content[0].text).not.toContain(note.text)
   }
   log.prompt({ ...prompt, messageID: "queued" } as any)
   const event = context()
@@ -40,6 +42,9 @@ test("summaries retain query labels without results, once across retries and que
   expect(item.prompt).toBe("u")
   expect(item.ms).toBeGreaterThanOrEqual(0)
   expect(item.suggested).toStrictEqual([ref])
+  expect(log.previews(sessionID, "u")).toStrictEqual([note])
+  expect(log.previews("other", "u")).toEqual([])
+  expect(log.previews(sessionID, "queued")).toEqual([])
   expect(log.list(sessionID)).toStrictEqual(JSON.parse(JSON.stringify(log.list(sessionID))))
   expect(item.calls).toHaveLength(3)
   expect(item.calls[0].count).toBe(3)
@@ -52,13 +57,66 @@ test("summaries retain query labels without results, once across retries and que
   expect(JSON.stringify(item)).not.toContain("ski boots")
 })
 
+test("previews follow the winning passage, including a different second match, without changing model pointers", async () => {
+  const first = { ordinal: 1, text: "Earlier topic", parts: [{ role: "user", message_id: "a", start: 0, end: 13 }] }
+  const text = "These ski boots fit."
+  const passage = { ordinal: 2, text, parts: [{ role: "assistant", message_id: "b", start: 0, end: text.length }] }
+  for (const hybrid of [false, "hybrid-references"] as const) {
+    const log = activity()
+    const hooks = recall(async () => [{
+      library: "chat", source: "thread", title: "  Winter\nplans  ", passage: first,
+      second_match: { passage }, vector: { ordinal: 2, score: 0.9, rank: 1 },
+    }], async () => true, [], true, log.suggested, hybrid)
+    hooks.prompt(prompt as any)
+    const event = context()
+    await hooks.context(event as any)
+    const pointer = { library: "chat", source: "thread", [hybrid ? "message" : "context"]: "b" }
+    expect(JSON.parse(event.messages[0].content[0].text.split("\n")[1])).toEqual(pointer)
+    expect(log.previews("s", "u")).toEqual([{ ref: pointer, title: "Winter plans", role: "assistant", text }])
+  }
+})
+
+test("a semantic match across speakers shows the exchange without attributing it to the first speaker", async () => {
+  const text = "Where?\nAt the mountain shop."
+  const parts = [{ role: "user", message_id: "a", start: 0, end: 6 },
+    { role: "assistant", message_id: "b", start: 0, end: text.length - 7 }]
+  for (const hybrid of [false, "hybrid-references"] as const) {
+    const log = activity()
+    const hooks = recall(async () => [{
+      library: "chat", source: "thread", passage: { ordinal: 1, text, parts },
+      profileVector: { ordinal: 1, score: 0.9, rank: 1, eligible: true },
+    }], async () => true, [], true, log.suggested, hybrid)
+    hooks.prompt(prompt as any)
+    await hooks.context(context() as any)
+    expect(log.previews("s", "u")).toEqual([{ ref: { library: "chat", source: "thread" }, title: "", role: "", text }])
+  }
+})
+
+test("Desktop excerpts bound long text and omit suspect values", async () => {
+  const log = activity()
+  const text = "Ski boots " + "fit ".repeat(509) + "a🌲"
+  const hooks = recall(async () => [text, "Ski boots\npassword: example"].map((body, i) => ({
+    library: "chat", source: `thread-${i}`, title: "token: example",
+    passage: { ordinal: 1, text: body, parts: [{ role: "user", message_id: "a", start: 0, end: Buffer.byteLength(body) }] },
+    vector: { ordinal: 1, score: 0.91, rank: 1 },
+  })), async () => true, [], false, log.suggested, "hybrid-references")
+  hooks.prompt(prompt as any)
+  await hooks.context(context() as any)
+  const [long, hidden] = log.previews("s", "u")
+  expect(long.text).toBe(text.slice(0, 2047) + "…")
+  expect(hidden.text).toBe("")
+  expect(hidden.title).toBe("")
+})
+
 test("activity retains a bounded number of references and calls", () => {
   const log = activity()
-  for (let i = 0; i < 128; i++) log.suggested("s", String(i), [ref], 0)
+  for (let i = 0; i < 128; i++) log.suggested("s", String(i), [note], 0)
   log.prompt(prompt as any)
   log.context(context() as any)
   for (let i = 0; i < 35; i++) log.after({ ...call, id: String(i) } as any)
   expect(log.list("s")).toHaveLength(128)
+  expect(log.previews("s", "0")).toEqual([])
+  expect(log.previews("s", "1")).toEqual([note])
   const last = log.list("s").at(-1)!
   expect(last.calls).toHaveLength(32)
   expect(last.omitted).toBe(3)
@@ -71,7 +129,7 @@ const part = { type: "tool", name: call.tool, id: call.id,
 const saved = { id: "second", type: "assistant", content: [part] }
 
 // Execute the packaged Desktop entry with synthetic services and real callbacks.
-function desktop() {
+function desktop(previews: any[] = []) {
   const requests: string[] = []
   const tasks: Function[] = []
   const specs: any = {}
@@ -87,6 +145,10 @@ function desktop() {
       RpcAsync: async (_: string, method: string, input: any, options: any) => {
         expect(options.directory).toBe("/test")
         requests.push(`${method}:${input.sessionID}`)
+        if (method === "previews") {
+          expect(input.prompt).toBe("u")
+          return { ok: true, json: { output: await previews.shift() || [] } }
+        }
         return { ok: activity !== null, json: { output: activity } }
       },
       RequestAsync: async (method: string, path: string) => {
@@ -113,6 +175,7 @@ function desktop() {
   return {
     requests, specs, pages,
     set: (data: any[] | null) => { activity = data },
+    next: () => tasks.shift()!(),
     flush: async () => { while (tasks.length) await tasks.shift()!() },
     footer: (id = "first", completed = true) => specs.slot.render({}, { sessionId: "s", messageId: id, completed }),
   }
@@ -132,7 +195,7 @@ test("footer batches summaries, expands suggestions and opens exactly the reques
   expect(row.props.label).toContain("12 ms recall")
   row.props.onPress()
   const rows = gui.footer().children
-  expect(rows[2].children).toContain("Gear.md")
+  expect(rows[2].props.label).toContain("Gear.md")
   await rows[3].props.onPress()
   expect(gui.requests[1]).toBe("GET:/api/session/s/message/second")
   const text = JSON.stringify(gui.specs.dialog.render())
@@ -189,22 +252,55 @@ test("the message menu spans idle markers and pages without mixing adjacent repl
   expect(JSON.stringify(gui.specs.dialog.render())).toContain("boots")
 })
 
-test("suggestions reveal the full reference locally and collapse with the footer", async () => {
-  const gui = desktop()
+test("opening Memory fetches only this turn’s previews and keeps IDs behind a separate disclosure", async () => {
   const source = "Notes/Winter/Gear.md"
-  gui.set([{ prompt: "u", suggested: [{ ...ref, source, message: "body" }], calls: [] }])
+  const input = { ...ref, source, message: "body" }
+  const gui = desktop([[{ ...note, ref: input, text: "My ski boots\nFit notes" }]])
+  gui.set([{ prompt: "u", suggested: [input], calls: [] }])
   gui.footer()
   await gui.flush()
+  expect(gui.requests).toEqual(["activity:s"])
   gui.footer().children[0].props.onPress()
+  expect(JSON.stringify(gui.footer())).toContain("Loading preview")
+  await gui.flush()
   const suggestion = gui.footer().children[2]
-  expect(suggestion.children).toContain("Gear.md")
-  expect(suggestion.children).not.toContain(source)
+  expect(JSON.stringify(suggestion.children)).toContain("Gear.md")
+  expect(JSON.stringify(suggestion.children)).toContain("My ski boots Fit notes")
+  expect(JSON.stringify(suggestion.children)).not.toContain(source)
   suggestion.props.onPress()
-  expect(gui.footer().children[3]).toBe(`notes\n${source}\nbody`)
+  const details = gui.footer().children[3].children
+  expect(details[0]).toBe("My ski boots\nFit notes")
+  expect(details[1].props.label).toBe("Show reference")
+  details[1].props.onPress()
+  expect(gui.footer().children[3].children[2]).toBe(`Library: notes\nSource: ${source}\nMessage: body`)
   gui.footer().children[0].props.onPress()
   gui.footer().children[0].props.onPress()
   expect(gui.footer().children).toHaveLength(3)
-  expect(gui.requests).toEqual(["activity:s"])
+  expect(gui.requests).toEqual(["activity:s", "previews:s"])
+})
+
+test("a late or mismatched preview never replaces the selected chat", async () => {
+  const input = { library: "chatgpt-2026", source: "thread", message: "m1" }
+  const old = { ref: input, title: "Old", text: "Stale body", role: "user" }
+  const fresh = { ...old, title: "Winter plans", text: "Take the night train." }
+  const pending = Promise.withResolvers<any[]>()
+  const gui = desktop([pending.promise, [{ ...old, ref: { ...input, message: "m2" } }, fresh]])
+  gui.set([{ prompt: "u", suggested: [input], calls: [] }])
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  const first = gui.next()
+  gui.footer().children[0].props.onPress()
+  gui.footer().children[0].props.onPress()
+  await gui.flush()
+  pending.resolve([old])
+  await first
+  const row = gui.footer().children[2]
+  expect(row.props.label).toContain("ChatGPT 2026")
+  expect(row.props.label).toContain("Winter plans")
+  expect(JSON.stringify(row.children)).not.toContain("Stale body")
+  row.props.onPress()
+  expect(gui.footer().children[3].children[0]).toBe(fresh.text)
 })
 
 test("turn suggestions and saved reads label the user ID and show replies separately", async () => {
@@ -221,7 +317,8 @@ test("turn suggestions and saved reads label the user ID and show replies separa
   const suggestion = gui.footer().children[2]
   expect(suggestion.props.label).toContain("Turn: m1")
   suggestion.props.onPress()
-  expect(gui.footer().children[3]).toBe("chat\nthread\nTurn: m1")
+  await gui.flush()
+  expect(gui.footer().children[3].children).toEqual(["Preview unavailable", "Library: chat\nSource: thread\nTurn: m1"])
   await gui.footer().children[4].props.onPress()
   const details = gui.specs.dialog.render().children[2].children
   expect(details[0].children[0]).toBe("chat / thread / Turn: m1")
@@ -417,7 +514,7 @@ test("count only the first completed read of each suggested source in a turn", (
   const log = activity()
   log.prompt(prompt as any)
   log.context(context() as any)
-  log.suggested(sessionID, "u", [ref, { ...ref, source: "Second.md" }], 8)
+  log.suggested(sessionID, "u", [note, { ...note, ref: { ...ref, source: "Second.md" } }], 8)
   log.reading(sessionID, "notes", ref.source) // failed read: never completed
   const one = log.reading(sessionID, "notes", ref.source)
   const concurrent = log.reading(sessionID, "notes", ref.source)

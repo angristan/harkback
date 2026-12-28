@@ -10,7 +10,7 @@ import { createLookup, readArgs } from "../plugin/lookup"
 const failure = "Harkback lookup failed."
 
 // Capture the real tool registrations without installing the OpenCode host.
-async function manual(options: object, hooks?: Record<string, Function[]>, get = async () => ({})) {
+async function manual(options: object, hooks?: Record<string, Function[]>, get = async () => ({}), rpc: Record<string, Function> = {}) {
   const identity = (value: any) => value
   mock.module("@opencode/plugin", () => ({ Plugin: { define: identity } }))
   mock.module("effect", () => ({ Schema: {
@@ -19,7 +19,8 @@ async function manual(options: object, hooks?: Record<string, Function[]>, get =
   const plugin = (await import("../plugin/index")).default
   const tools: Record<string, any> = {}
   await plugin.setup({
-    options, rpc: { register() {} }, session: { get, hook(name: string, fn: Function) { hooks?.[name].push(fn) } },
+    options, rpc: { register(_: unknown, methods: object) { Object.assign(rpc, methods) } },
+    session: { get, hook(name: string, fn: Function) { hooks?.[name].push(fn) } },
     tool: { hook() {}, transform: (edit: Function) => edit({ add: (tool: any) => tools[tool.name] = tool }) },
   } as any)
   return tools
@@ -234,8 +235,9 @@ test("hybrid references keep titles local and fall back only on transient failur
       peer.end(response)
     }, async hybridSocket => {
       const hooks: Record<string, Function[]> = { prompt: [], context: [] }
+      const rpc: Record<string, Function> = {}
       const tools = await manual({ socket, hybridSocket, autoRecall: "hybrid-references", recallTimeoutMs: 500 }, hooks,
-        async () => { now += 12; return {} })
+        async () => { now += 12; return {} }, rpc)
       let id = 0
       async function send(text = "My ski boots") {
         const sessionID = "s" + id++
@@ -252,6 +254,12 @@ test("hybrid references keep titles local and fall back only on transient failur
       const clock = spyOn(performance, "now").mockImplementation(() => now)
       try {
         expect(await send()).toEqual([{ library: "chat", source: "vector", message: "u" }])
+        const summary = await rpc.activity({ sessionID: "s0" })
+        expect(JSON.stringify(summary)).not.toMatch(/Winter plans|new liners/)
+        expect(await rpc.previews({ sessionID: "s0", prompt: "m1" })).toEqual([{
+          ref: { library: "chat", source: "vector", message: "u" },
+          title: "Winter plans", text: "My ski boots have new liners.", role: "user",
+        }])
         expect(hybrid).toEqual([["v3", "suggest-hybrid", "My ski boots", "373"]])
         response = '{"hits":[]}\n'
         expect(await send()).toEqual([])

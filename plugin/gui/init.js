@@ -9,11 +9,12 @@ const failures = ["Stale reference", "Missing reference", "Index changed", "Inva
   "Queue full", "Limit exceeded", "Disconnected", "Cancelled"]
 const muted = Object.freeze({ size: 12, color: "text-muted" })
 const line = Object.freeze({ size: 12, truncate: true, minW: 0, shrink: true })
-const action = Object.freeze({
+const button = Object.freeze({
   role: "button", cursor: "pointer", focusable: true, align: "center",
   hover: "surface-hover", press: "surface-press", radius: 5, gap: 8, px: 8,
-  minW: 0, w: "full", h: 30,
+  minW: 0, w: "full",
 })
+const action = Object.freeze({ ...button, h: 30 })
 
 function header(item, open, onPress) {
   const stats = []
@@ -46,6 +47,7 @@ function sourceName(ref) {
 
 function libraryName(name) {
   const family = name.split("-")[0]
+  if (family === "chatgpt") return name.replace(/^chatgpt-?/, "ChatGPT ").trim()
   if (family === "opencode") return "OpenCode"
   if (family === "obsidian") return "Obsidian"
   if (family === "openclaw") return "OpenClaw"
@@ -67,16 +69,49 @@ function dated(label, ms) {
   return label ? `${label} · ${date}` : date
 }
 
-function suggested(ref, index, open, opened, onPress) {
+function suggested(ref, preview, index, open, opened, onPress) {
   const path = [`${ref.library} / ${ref.source}`, anchor(ref)].filter(Boolean).join(" · ")
-  const label = opened ? "Suggested · source read" : "Suggested"
-  return ui.row({ ...action, key: `source-${index}`, label: `${label} · ${path}`, help: path, onPress }, [
-    ui.icon("link", { size: 14, color: "icon-weak" }),
-    ui.text(label, muted),
-    ui.text(sourceName(ref), { ...line, grow: 1, color: "text-muted" }),
-    ui.text(libraryName(ref.library), { ...line, color: "text-muted" }),
+  const library = libraryName(ref.library)
+  const title = preview && preview.title || (ref.source.endsWith(".md") ? sourceName(ref) : "")
+  const name = title || library
+  const role = preview && (preview.role === "user" ? "User" : preview.role === "assistant" ? "Assistant" : "")
+  const meta = [title && library, role, opened && "source read"].filter(Boolean).join(" · ")
+  const label = ["Suggested", name, meta, path].filter(Boolean).join(" · ")
+  const stacked = open && title && meta
+  const style = stacked ? { size: 12, w: "full", wrap: true } : line
+  const heading = [ui.text(name, { ...style, grow: 1, weight: "medium", color: "text-strong" })]
+  if (meta) heading.push(ui.text(meta, { ...style, color: "text-muted" }))
+  const content = stacked ? heading : [ui.row({ w: "full", minW: 0, gap: 8, align: "center" }, heading)]
+  if (!open) {
+    const text = preview && preview.text ? preview.text.replace(/\s+/g, " ")
+      : preview === undefined ? "Loading preview…" : title ? "Preview unavailable" : sourceName(ref)
+    const snippet = text.length > 110 ? text.slice(0, 109).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…" : text
+    content.push(ui.text(snippet, { ...muted, w: "full", lineHeight: 17, wrap: true, maxLines: 2 }))
+  }
+  return ui.row({ ...button, py: 7, key: `source-${index}`, label, help: path, onPress }, [
+    ui.col({ grow: 1, minW: 0, shrink: true, gap: 3 }, content),
     ui.icon(open ? "chevron-down" : "chevron-right", { size: 12, color: "icon-weak" }),
   ])
+}
+
+function passage(ref, preview, showIDs, toggle) {
+  const rows = []
+  if (preview && preview.text) {
+    rows.push(ui.text(preview.text, {
+      w: "full", wrap: true, selectable: true, size: 13, lineHeight: 20, color: "text-base",
+    }))
+    const label = showIDs ? "Hide reference" : "Show reference"
+    rows.push(ui.row({ ...action, key: "reference", label, onPress: toggle, px: 0, h: 24 }, [
+      ui.text(label, { size: 12, color: "text-interactive" }),
+    ]))
+  } else {
+    rows.push(ui.text(preview === undefined ? "Loading preview…" : "Preview unavailable", muted))
+  }
+  if (showIDs || (preview !== undefined && !preview?.text)) {
+    const fields = [`Library: ${ref.library}`, `Source: ${ref.source}`, ref.message ? `Message: ${ref.message}` : anchor(ref)]
+    rows.push(ui.text(fields.filter(Boolean).join("\n"), { ...muted, wrap: true, selectable: true, w: "full" }))
+  }
+  return ui.col({ w: "full", minW: 0, gap: 4, px: 8, pb: 6 }, rows)
 }
 
 function callRow(key, call, onPress, selected = false) {
@@ -170,6 +205,30 @@ module.exports = plugin.defineWindow(ctx => {
   const changed = ctx.CreateSignal()
   let current = null
   let reader = null
+
+  function expand(state, id, item) {
+    if (state.expanded && state.expanded.id === id) {
+      state.expanded = null
+      changed.Fire()
+      return
+    }
+    const view = { id, source: null, showIDs: false }
+    state.expanded = view
+    changed.Fire()
+    if (!item.suggested.length) return
+    task.spawn(async () => {
+      let previews = []
+      try {
+        const res = await server.RpcAsync("harkback", "previews", { sessionID: state.id, prompt: item.prompt }, state.options)
+        if (res.ok && res.json && Array.isArray(res.json.output)) previews = res.json.output
+      } catch {
+        // Older servers only expose the reference.
+      }
+      if (current !== state || state.expanded !== view) return
+      view.previews = previews
+      changed.Fire()
+    })
+  }
 
   // One batched summary request for a window of replies. The timeline groups
   // all assistant steps by the first step; recall is keyed by the user prompt.
@@ -354,23 +413,25 @@ module.exports = plugin.defineWindow(ctx => {
       }
       const item = state.items.get(id)
       if (!item) return null
-      const open = state.expanded === id
-      const rows = [header(item, open, () => {
-        state.expanded = state.expanded === id ? null : id
-        state.source = null
-        changed.Fire()
-      })]
+      const view = state.expanded
+      const open = view && view.id === id
+      const rows = [header(item, open, () => expand(state, id, item))]
       if (open) {
         rows.push(ui.box({ w: "full", h: 1, fill: "border-weak" }))
         for (const [index, ref] of item.suggested.entries()) {
-          const visible = state.source === index
+          const visible = view.source === index
+          const preview = view.previews && (view.previews.find(p => p && p.ref && p.ref.library === ref.library &&
+            p.ref.source === ref.source && anchor(p.ref) === anchor(ref)) || null)
           const opened = item.calls.some(c => c.opened && c.opened.library === ref.library && c.opened.source === ref.source)
-          rows.push(suggested(ref, index, visible, opened, () => {
-            state.source = visible ? null : index
+          rows.push(suggested(ref, preview, index, visible, opened, () => {
+            view.source = visible ? null : index
+            view.showIDs = false
             changed.Fire()
           }))
-          if (visible) rows.push(ui.text([ref.library, ref.source, anchor(ref)].filter(Boolean).join("\n"),
-            { ...muted, wrap: true, selectable: true, w: "full", px: 8, py: 4 }))
+          if (visible) rows.push(passage(ref, preview, view.showIDs, () => {
+            view.showIDs = !view.showIDs
+            changed.Fire()
+          }))
         }
         for (let i = 0; i < item.calls.length; i++) {
           const call = item.calls[i]

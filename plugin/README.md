@@ -88,9 +88,10 @@ See [selection rules, bilingual aliases and experimental modes](../docs/recall.m
 ## Inspect a reply
 
 In OpenCode Desktop, enable the Harkback GUI plugin and click **Memory**
-below a reply. **View** opens a tool result. **Source read** means the
-agent opened the suggested source during that turn. It may have read a
-different message.
+below a reply. Click a suggestion to read its matching passage and
+**Show reference** to see its IDs. **View** opens a tool result.
+**Source read** means the agent opened the suggested source during that
+turn. It may have read a different message.
 
 For older replies, choose **Inspect memory calls** from the message menu.
 See [activity, local metrics and connection limits](../docs/plugin.md).
