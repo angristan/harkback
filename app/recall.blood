@@ -77,7 +77,9 @@ priv fn recall(root: str, query: str, encoder: Encoder) -> str
         q.lexical.clauses.push(tallyho.Clause { field: "body", kind, text: query.clone() })
     }
     if semantic {
-        let .Some(t) = encoder.profile.recall else { fail tallyho.Error.Unsupported }
+        let .Some(t) = encoder.profile.recall else {
+            fail EncoderError { reason: "semantic recall requires recall.minCosine and recall.minLead" }
+        }
         return select_recall(retrieve(root, query, encoder, move q)?, words, true, t)?
     }
     select_recall(retrieve(root, query, Encoder {}, move q)?, words, false)?

@@ -244,7 +244,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         if context.deadline != std.u64.MAX && std.perf.now_ns() >= context.deadline { fail tallyho.Error.Limit }
         let state = bound_state(item)?
         let use_vector = !encoder.space.is_empty() && !item.lexical_only
-        if use_vector && state.encoder != encoder.space { fail tallyho.Error.Unsupported }
+        if use_vector { check_encoder(state.encoder, encoder.space)? }
         if state.generation == 0 && state.sources.is_empty() { continue }
         if use_vector && request.embedding.is_none() {
             if context.embedding.is_none() {
@@ -307,16 +307,18 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     move out
 }
 
-// A failed collection must not starve the others. Only log labels and fixed error categories.
+priv const SYNC_UNCERTAIN: str = "sync could not be confirmed; retry sync"
+
+// A failed collection must not starve the others. Only log labels and sanitized diagnostics.
 priv fn refresh_one(item: Collection, full: bool, encoder: Encoder) -> bool
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
     let report = sync(item.cache, item.adapter, item.source, full, if item.lexical_only { Encoder {} } else { encoder.clone() }) catch {
         SnapshotBusy {} => { std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: sqlite busy"); return false },
-        EncoderError {} => { std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: encoder"); return false },
+        EncoderError { reason, .. } => { std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: encoder: $reason"); return false },
         e => {
             let reason = match e {
                 .Io => "I/O or lock", .Invalid => "invalid", .Limit => "limit", .Corrupt => "corrupt",
-                .Missing => "missing", .Unsupported => "unsupported", .Uncertain => "uncertain",
+                .Missing => "missing", .Unsupported => "unsupported", .Uncertain => SYNC_UNCERTAIN,
             }
             std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: $reason")
             return false

@@ -1,7 +1,8 @@
 namespace harkback
 
-@derive(Copy)
-priv struct EncoderError {}
+// CLI diagnostics never include free-form profile text, input text or response bodies.
+// Socket clients receive only the existing error code.
+priv struct EncoderError { reason: str = "invalid vector", code: str = "encoder" }
 
 @derive(std.Json)
 priv struct Request { model: str, input: Vec<str> }
@@ -16,9 +17,13 @@ priv fn port_number(text: str) -> u64 fails { tallyho.Error } {
     n
 }
 
+priv fn check_dimensions(expected: u64, received: u64) fails { EncoderError } {
+    if received != expected { fail EncoderError { reason: "expected $expected dimensions, received $received" } }
+}
+
 // Validate even the discarded suffix. Truncate before normalizing for cosine.
 priv fn project(values: Vec<f64>, encoder: Encoder = gemma(0)) -> Vec<f64> fails { EncoderError } {
-    if values.len() != encoder.profile.dimensions { fail EncoderError {} }
+    check_dimensions(encoder.profile.dimensions, values.len())?
     let full = 0.0
     let prefix = 0.0
     for i in 0..values.len() {
@@ -27,14 +32,18 @@ priv fn project(values: Vec<f64>, encoder: Encoder = gemma(0)) -> Vec<f64> fails
         full += v * v
         if i < encoder.width { prefix += v * v }
     }
-    if !full.is_finite() || prefix == 0.0 { fail EncoderError {} }
-    if encoder.space == SPACE && (full < 0.9801 || full > 1.0201) { fail EncoderError {} }
+    if !full.is_finite() { fail EncoderError {} }
+    if prefix == 0.0 { fail EncoderError { reason: "zero vector after projection; check indexDimensions" } }
+    if encoder.space == SPACE && (full < 0.9801 || full > 1.0201) {
+        fail EncoderError { reason: "the port preset requires normalized EmbeddingGemma 2 vectors" }
+    }
     let norm = prefix.sqrt()
     let result: Vec<f64> = []
     for i in 0..encoder.width { result.push(values[i] / norm) }
     move result
 }
 
+// Validate the whole batch's shape before benchmark capture writes any rows.
 priv fn encode_raw(encoder: Encoder, move texts: Vec<str>, deadline: u64 = std.u64.MAX) -> Vec<Vec<f64>>
     needs { http.Client } fails { EncoderError } {
     let count = texts.len()
@@ -46,18 +55,24 @@ priv fn encode_raw(encoder: Encoder, move texts: Vec<str>, deadline: u64 = std.u
     if deadline != std.u64.MAX {
         let now = std.perf.now_ns()
         // A zero timeout disables the HTTP client's limit.
-        if now >= deadline || deadline - now < 1_000_000 { fail EncoderError {} }
+        if now >= deadline || deadline - now < 1_000_000 { fail EncoderError { reason: "deadline exceeded" } }
         ms = std.num.min(ms, (deadline - now) / 1_000_000)
     }
     request.timeout = http.ClientTimeout { connect_ms: std.num.min(500u64, ms), total_ms: ms }
-    let response = http.Client.execute(request) catch { _ => fail EncoderError {} }
-    if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail EncoderError {} }
-    if response.status != 200 { fail EncoderError {} }
-    let body = response.json<Response>() catch { _ => fail EncoderError {} }
-    if body.model != p.model || body.data.len() != count { fail EncoderError {} }
+    let response = http.Client.execute(request) catch {
+        _ => fail EncoderError { reason: "request failed; check the local service and port" }
+    }
+    if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail EncoderError { reason: "deadline exceeded" } }
+    if response.status != 200 { fail EncoderError { reason: "HTTP ${response.status}; check path and server configuration" } }
+    let body = response.json<Response>() catch {
+        _ => fail EncoderError { reason: "expected JSON with model and data rows containing index and embedding" }
+    }
+    if body.model != p.model { fail EncoderError { reason: "response model differs from the requested model" } }
+    if body.data.len() != count { fail EncoderError { reason: "expected $count rows, received ${body.data.len()}" } }
     let vectors: Vec<Vec<f64>> = []
     for row in move body.data {
-        if row.index != vectors.len() || row.embedding.len() != p.dimensions { fail EncoderError {} }
+        if row.index != vectors.len() { fail EncoderError { reason: "expected ordered row indices starting at 0" } }
+        check_dimensions(p.dimensions, row.embedding.len())?
         vectors.push(move row.embedding)
     }
     move vectors

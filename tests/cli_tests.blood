@@ -51,7 +51,7 @@ priv fn create_db(path: str, sql: str) needs { std.sys.Fs } fails { bsqlite.Erro
     let _ = db.exec(sql)?
 }
 
-priv fn invoke(args: Vec<str>, expected: u8) -> str
+priv fn invoke(args: Vec<str>, expected: u8, diagnostic: str = "") -> str
     needs { std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError } {
     let cmd = std.sys.command("./harkback")
     for arg in args { std.sys.arg(mut cmd, arg) }
@@ -61,6 +61,12 @@ priv fn invoke(args: Vec<str>, expected: u8) -> str
         std.sys.Stdio.eprintln("harkback $args: ${out.stderr}")
     }
     assert out.status == .Code(expected)
+    if !diagnostic.is_empty() {
+        assert out.stdout.is_empty()
+        assert out.stderr.contains(diagnostic)
+        assert !out.stderr.contains("private")
+        assert !out.stderr.contains("retry sync")
+    }
     move out.stdout
 }
 
@@ -121,7 +127,7 @@ test "embedding flags require an explicit loopback port and a matching cache" {
             reject(["sync", f.cache.clone(), f.adapter.clone(), f.source.clone(), "--embed", port.clone()])?
         }
         reject(["rescan", f.cache.clone(), f.adapter.clone(), f.source.clone(), "--embed", "9932"])?
-        reject(["search", f.cache.clone(), "climate", "--semantic", "9932"])?
+        let _ = invoke(["search", f.cache.clone(), "climate", "--semantic", "9932"], 1, "keyword-only cache")?
         reject(["search", f.cache.clone(), "climate", "--hybrid", "9932"])?
         assert read(f.state)? == previous
         assert hits(f, "weather")?.len() == 1
@@ -149,8 +155,36 @@ test "profile files are validated before sync and apply to both search modes" {
             assert std.json.decode<Page>(raw)?.hits.is_empty()
         }
         write(file, "{\"port\":9000,\"model\":\"another\",\"dimensions\":3}")?
-        reject(args)?
-        reject(["search", f.cache.clone(), "cycling", "--semantic", "@$file"])?
+        let _ = invoke(args, 1, "profile does not match cache")?
+        let _ = invoke(["search", f.cache.clone(), "cycling", "--semantic", "@$file"], 1, "profile does not match cache")?
         assert read(f.state)? == previous
+    }
+}
+
+test "encoder diagnostics identify configuration errors without printing private text" {
+    provide { std.sys.Host } {
+        let f = vault("profile-errors")?
+        let file = "${f.root}/profile.json"
+        let args: Vec<str> = ["sync", f.cache.clone(), f.adapter.clone(), f.source.clone(), "--embed", "@$file"]
+        let base = "\"port\":9000,\"model\":\"private\",\"dimensions\":3"
+        let _ = invoke(args, 1, "cannot read profile")?
+        write(file, "{\"port\":9000,\"model\":\"private\"}")?
+        let _ = invoke(args, 1, "missing dimensions")?
+        write(file, "{\n$base,\n\"private-key\":1}")?
+        let _ = invoke(args, 1, "line 3")?
+        write(file, "{$base,\"batchSize\":0}")?
+        let _ = invoke(args, 1, "batchSize")?
+        write(file, "{$base,\"indexDimensions\":4}")?
+        let _ = invoke(args, 1, "indexDimensions")?
+        write(file, "{$base,\"recall\":{\"minCosine\":0.6,\"minLead\":0.7}}")?
+        let _ = invoke(args, 1, "recall.minLead")?
+        assert !std.sys.Fs.exists(f.state)?
+        write(file, "{$base}")?
+        let _ = invoke(args, 0)?
+        let _ = invoke(["sync", f.cache.clone(), f.adapter.clone(), f.source.clone()], 1, "requires --embed")?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "notes")?] }))?
+        let _ = invoke(["sync-all", config.clone()], 1, "failed to sync notes: encoder: vector cache requires --embed")?
+        let _ = invoke(["recall", f.cache.clone(), "private term", "--semantic", "@$file"], 1, "recall.minCosine")?
     }
 }

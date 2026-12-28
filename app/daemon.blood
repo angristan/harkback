@@ -179,7 +179,7 @@ priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob, en
     let context = SearchContext { deadline: job.deadline }
     let result = answer(lib, mut readers, job.args, encoder, mut context) catch {
         SnapshotBusy {} => lookup_error("unavailable", job.detailed),
-        EncoderError {} => lookup_error("encoder", job.detailed),
+        EncoderError { code, .. } => lookup_error(code, job.detailed),
         e => {
             if !retryable(e, job.args) {
                 lookup_error(failure_code(e, job.args), job.detailed)
@@ -189,7 +189,7 @@ priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob, en
                 if !pending(job) { return }
                 answer(lib, mut readers, job.args, encoder, mut context) catch {
                     SnapshotBusy {} => lookup_error("unavailable", job.detailed),
-                    EncoderError {} => lookup_error("encoder", job.detailed),
+                    EncoderError { code, .. } => lookup_error(code, job.detailed),
                     retry => lookup_error(failure_code(retry, job.args), job.detailed),
                 }
             }

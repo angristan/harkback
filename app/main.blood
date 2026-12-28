@@ -58,14 +58,15 @@ priv fn saved(root: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
     move state
 }
 
-priv fn load(root: str, database: str, directory: bool, encoder: str) -> State needs { std.sys.Fs } fails { tallyho.Error } {
+priv fn load(root: str, database: str, directory: bool, encoder: str) -> State needs { std.sys.Fs } fails { tallyho.Error, EncoderError } {
     let path = "$root/state.json"
     if !(std.sys.Fs.exists(path) catch { _ => fail tallyho.Error.Io }) {
         if std.sys.Fs.exists("$root/index/CURRENT") catch { _ => fail tallyho.Error.Io } { fail .Corrupt }
         return State { adapter: "", database: database.clone(), directory, encoder: encoder.clone() }
     }
     let state = saved(root)?
-    if state.database != database || state.directory != directory || state.encoder != encoder { fail .Invalid }
+    if state.database != database || state.directory != directory { fail .Invalid }
+    check_encoder(state.encoder, encoder)?
     move state
 }
 
@@ -228,7 +229,7 @@ priv fn retrieve(root: str, query: str, encoder: Encoder, move q: tallyho.Passag
     let state = saved(root)?
     if state.adapter.is_empty() { fail .Uncertain }
     if !encoder.space.is_empty() && (query.trim().is_empty() || query.len() > 4096) { fail tallyho.Error.Invalid }
-    if !encoder.space.is_empty() && state.encoder != encoder.space { fail tallyho.Error.Invalid }
+    if !encoder.space.is_empty() { check_encoder(state.encoder, encoder.space)? }
     if state.generation == 0 && state.sources.is_empty() {
         return SearchPage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
@@ -236,7 +237,7 @@ priv fn retrieve(root: str, query: str, encoder: Encoder, move q: tallyho.Passag
     lookup(root, state, q)?
 }
 
-priv fn run(args: Vec<str>)
+priv fn run(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client,
             std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { tallyho.Error, EncoderError, SnapshotBusy } {
@@ -245,7 +246,7 @@ priv fn run(args: Vec<str>)
         let seconds = std.text.parse_u64(args[3]) catch { _ => fail tallyho.Error.Invalid }
         let encoder = if args.len() == 6 { encoder_arg(args[5])? } else { Encoder {} }
         serve(library(args[1])?, args[2], seconds, encoder)?
-        return
+        return 0
     } else if args.len() >= 3 && args[0] == "query" {
         result = query_socket(args)?
     } else if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
@@ -274,7 +275,7 @@ priv fn run(args: Vec<str>)
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--semantic")) && args[0] == "recall" {
         let encoder = if args.len() == 5 { encoder_arg(args[4])? } else { Encoder {} }
         result = recall(args[1], args[2], encoder)?
-        if result.is_empty() { return }
+        if result.is_empty() { return 0 }
     } else if args.len() == 3 && args[0] == "updates" {
         let readers = Vec.new_linear<Reader>()
         defer readers.drain_with(close_reader)
@@ -284,13 +285,13 @@ priv fn run(args: Vec<str>)
     } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--embed")) &&
               (args[0] == "sync-all" || args[0] == "rescan-all") {
         let encoder = if args.len() == 4 { encoder_arg(args[3])? } else { Encoder {} }
-        if !refresh(library(args[1])?, args[0] == "rescan-all", encoder)? { fail tallyho.Error.Uncertain }
-        return
+        // Each failed collection has already reported its own reason.
+        return if refresh(library(args[1])?, args[0] == "rescan-all", encoder)? { 0 } else { 1 }
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--embed")) && args[0] == "watch" {
         let encoder = if args.len() == 5 { encoder_arg(args[4])? } else { Encoder {} }
         let seconds = std.text.parse_u64(args[2]) catch { _ => fail tallyho.Error.Invalid }
         watch_library(library(args[1])?, seconds, encoder)?
-        return
+        return 0
     } else {
         std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed ENCODER]")
         std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic ENCODER | --hybrid ENCODER [--weights L:V]]")
@@ -308,4 +309,5 @@ priv fn run(args: Vec<str>)
         fail tallyho.Error.Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }
+    0
 }

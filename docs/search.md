@@ -79,6 +79,34 @@ rankings with reciprocal rank fusion. Both accept up to 4,096 UTF-8 bytes
 per query. Check the cited text: a proposed option can outrank the final
 decision, and both modes can return unrelated results when no answer exists.
 
+### llama.cpp example
+
+With a local EmbeddingGemma 2 Q8_0 GGUF file, start `llama-server`:
+
+```sh
+llama-server -m ./embeddinggemma-2-Q8_0.gguf --alias test-gguf \
+  --embeddings --host 127.0.0.1 --port 18080 --parallel 1 \
+  --ctx-size 2048 --ubatch-size 2048
+```
+
+Save this as `encoder.json` and run the [sync and search commands](#embedding-profiles)
+above with a fresh cache:
+
+```json
+{
+  "port": 18080,
+  "model": "test-gguf",
+  "dimensions": 768,
+  "documentPrefix": "title: none | text: ",
+  "queryPrefix": "task: search result | query: "
+}
+```
+
+We tested batched indexing, vector reuse, semantic search and hybrid search
+with llama.cpp 1.0.0 (build 12359). In single-model mode this build echoed
+even an incorrect `model` name and returned the same vectors. Check which
+GGUF the server loaded and set `revision` when replacing the weights.
+
 ## Hybrid search
 
 `search`, `explore`, `find` and `explore-all` accept an optional weight

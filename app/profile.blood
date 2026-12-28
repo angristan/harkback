@@ -44,23 +44,38 @@ priv fn gemma(port: u64) -> Encoder {
     } }
 }
 
-priv fn configured(move p: Profile) -> Encoder fails { tallyho.Error } {
+priv fn configured(move p: Profile) -> Encoder fails { EncoderError } {
     let width = p.indexDimensions ?? p.dimensions
-    if p.port == 0 || p.port > 65535 || p.model.trim().is_empty() || p.model.len() > 1024 ||
-       width == 0 || width > p.dimensions || p.dimensions > 16384 ||
-       p.batchSize == 0 || p.batchSize > BATCH { fail .Invalid }
+    if p.port == 0 || p.port > 65535 { fail EncoderError { reason: "port must be 1–65535" } }
+    if p.model.trim().is_empty() || p.model.len() > 1024 {
+        fail EncoderError { reason: "model must be nonblank and at most 1024 bytes" }
+    }
+    if p.dimensions == 0 || p.dimensions > 16384 { fail EncoderError { reason: "dimensions must be 1–16384" } }
+    if width == 0 || width > p.dimensions {
+        fail EncoderError { reason: "indexDimensions must be between 1 and dimensions" }
+    }
+    if p.batchSize == 0 || p.batchSize > BATCH { fail EncoderError { reason: "batchSize must be 1–$BATCH" } }
     // Only the path can vary. Never interpret a URL, query or fragment.
-    if !p.path.starts_with("/") || p.path.starts_with("//") { fail .Invalid }
+    if !p.path.starts_with("/") || p.path.starts_with("//") {
+        fail EncoderError { reason: "path must start with a single /" }
+    }
     for i in 0..p.path.len() {
         let b = p.path.byte(i)
-        if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' && b != '.' { fail .Invalid }
+        if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' && b != '.' {
+            fail EncoderError { reason: "path allows only ASCII letters, digits, /, -, _ and ." }
+        }
     }
     if p.recall is .Some(t) {
-        if !t.minCosine.is_finite() || !t.minLead.is_finite() || t.minCosine <= 0.0 ||
-           t.minCosine > 1.0 || t.minLead < 0.0 || t.minLead > t.minCosine { fail .Invalid }
+        if !t.minCosine.is_finite() || t.minCosine <= 0.0 || t.minCosine > 1.0 {
+            fail EncoderError { reason: "recall.minCosine must be greater than 0 and at most 1" }
+        }
+        if !t.minLead.is_finite() || t.minLead < 0.0 || t.minLead > t.minCosine {
+            fail EncoderError { reason: "recall.minLead must be between 0 and recall.minCosine" }
+        }
     }
     let storage: tallyho.EmbeddingStorage = match p.storage {
-        "i8" => .I8, "f32" => .F32, "f64" => .F64, _ => fail tallyho.Error.Invalid,
+        "i8" => .I8, "f32" => .F32, "f64" => .F64,
+        _ => fail EncoderError { reason: "storage must be i8, f32 or f64" },
     }
     // Routing, batching and selection policy can change without altering
     // a single coordinate. Serialize fields separately to avoid collisions.
@@ -69,17 +84,51 @@ priv fn configured(move p: Profile) -> Encoder fails { tallyho.Error } {
     let space = "local-v1/${digest(std.json.encode(fields))}"
     // Tallyho's 32 KiB passage limit includes the model, field and frame header.
     let probe = tallyho.Embedding { field: "dense", model: space.clone(), values: Vec.filled<f64>(width, 1.0) }
-    let field = tallyho.embedding_field_as(probe, storage)?
-    let .Bytes(bytes) = field.value else { fail .Invalid }
-    if bytes.len() > 32768 { fail .Limit }
+    let field = tallyho.embedding_field_as(probe, storage) catch {
+        _ => fail EncoderError { reason: "unsupported indexDimensions or storage" }
+    }
+    let .Bytes(bytes) = field.value else { fail EncoderError { reason: "expected a binary embedding field" } }
+    if bytes.len() > 32768 {
+        fail EncoderError { reason: "vector exceeds 32 KiB; use i8 storage or reduce indexDimensions if supported" }
+    }
     Encoder { space: move space, width, storage, profile: move p }
 }
 
-priv fn encoder_arg(text: str) -> Encoder needs { std.sys.Fs } fails { tallyho.Error } {
-    if !text.starts_with("@") { return gemma(port_number(text)?) }
-    let path = std.text.strip_prefix(text, "@") catch { _ => fail tallyho.Error.Invalid }
-    if path.is_empty() || path.contains("\u{0000}") { fail .Invalid }
-    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 16_384) catch { _ => fail tallyho.Error.Io }
-    let profile = std.json.decode_bytes<Profile>(raw.view_of()) catch { _ => fail tallyho.Error.Invalid }
+// Unknown keys can contain private text. Only name fields from our schema.
+priv fn profile_error(e: std.json.Bad, raw: [u8]) -> EncoderError {
+    let loc = e.location(raw)
+    let location = "profile at line ${loc.line}, column ${loc.column}"
+    if e.field is .Some(field) {
+        match field {
+            "port" | "model" | "dimensions" | "revision" | "path" | "documentPrefix" | "queryPrefix" |
+            "indexDimensions" | "storage" | "batchSize" | "recall" | "minCosine" | "minLead" => {
+                if e.found is .Missing { return EncoderError { reason: "$location: missing $field" } }
+                return EncoderError { reason: "$location: invalid $field" }
+            },
+            _ => {},
+        }
+    }
+    EncoderError { reason: "$location: invalid JSON or unknown field" }
+}
+
+priv fn encoder_arg(text: str) -> Encoder needs { std.sys.Fs } fails { EncoderError } {
+    if !text.starts_with("@") {
+        let port = port_number(text) catch { _ => fail EncoderError { reason: "expected a port (1–65535) or @profile.json" } }
+        return gemma(port)
+    }
+    let path = std.text.strip_prefix(text, "@") ?? ""
+    if path.is_empty() || path.contains("\u{0000}") { fail EncoderError { reason: "expected a profile path after @" } }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 16_384) catch {
+        _ => fail EncoderError { reason: "cannot read profile; use a regular file up to 16 KiB, without a symlink" }
+    }
+    let profile = std.json.decode_bytes<Profile>(raw.view_of()) catch { e => fail profile_error(e, raw.view_of()) }
     configured(move profile)?
+}
+
+priv fn check_encoder(saved_space: str, requested: str) fails { EncoderError } {
+    if saved_space == requested { return }
+    let reason = if requested.is_empty() { "vector cache requires --embed with a matching preset or profile" }
+        else if saved_space.is_empty() { "keyword-only cache; sync a new cache with --embed" }
+        else { "profile does not match cache; use a matching preset or profile, or sync a new cache" }
+    fail EncoderError { reason: move reason, code: "unavailable" }
 }

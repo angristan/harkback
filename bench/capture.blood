@@ -226,7 +226,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if !args.is_empty() && args[0] == "archive" {
             archive_run(args) catch {
-                EncoderError {} => { std.sys.Stdio.eprintln("archive: encoder failure"); return 1 },
+                EncoderError { reason, .. } => { std.sys.Stdio.eprintln("archive: encoder: $reason"); return 1 },
                 tallyho.Error.Missing => { std.sys.Stdio.eprintln("archive: missing evidence"); return 1 },
                 _ => { std.sys.Stdio.eprintln("archive: invalid input or I/O error"); return 1 },
             }
@@ -239,7 +239,7 @@ pub fn main() -> u8 {
             return 0
         }
         capture_run(args) catch {
-            EncoderError {} => { std.sys.Stdio.eprintln("capture: encoder failure"); return 1 },
+            EncoderError { reason, .. } => { std.sys.Stdio.eprintln("capture: encoder: $reason"); return 1 },
             _ => { std.sys.Stdio.eprintln("capture: input or I/O failure"); return 1 },
         }
         0

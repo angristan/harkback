@@ -31,18 +31,27 @@ test "prefix projection renormalizes and rejects invalid stored coordinates" {
     assert (try project(row.embedding)).ok().is_none()
 }
 
+priv fn rejected_batch(count: u64) -> str needs { http.Client } {
+    let _ = encode_raw(gemma(1234), Vec.filled<str>(count, "private input")) catch {
+        EncoderError { reason, .. } => return move reason,
+    }
+    ""
+}
+
 test "reject the wrong model, missing rows, reordered indices and bad responses" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/v1/embeddings", 200,
             std.json.encode(Response { model: "another", data: [unit_row(0, 0)] }))
-        assert (try query_embedding(gemma(1234), "test")).ok().is_none()
+        assert rejected_batch(1) == "response model differs from the requested model"
         reply([unit_row(0, 0)])
-        assert (try encode(gemma(1234), ["a", "b"])).ok().is_none()
+        assert rejected_batch(2) == "expected 2 rows, received 1"
         reply([unit_row(1, 0), unit_row(0, 1)])
-        assert (try encode(gemma(1234), ["a", "b"])).ok().is_none()
+        assert rejected_batch(2).contains("ordered row indices")
+        reply([unit_row(0, 0), Row { index: 1, embedding: [1.0, 2.0] }])
+        assert rejected_batch(2) == "expected 768 dimensions, received 2"
         http.ClientStubCtrl.clear_routes()
-        http.ClientStubCtrl.on_post("/v1/embeddings", 503, "unavailable")
-        assert (try query_embedding(gemma(1234), "test")).ok().is_none()
+        http.ClientStubCtrl.on_post("/v1/embeddings", 503, "private response")
+        assert rejected_batch(1) == "HTTP 503; check path and server configuration"
     }
 }
 
@@ -577,7 +586,7 @@ test "incompatible vector caches and invalid reader SQL are service errors" {
             let context = SearchContext {}
             let result = answer(lib, mut readers, args, gemma(1234), mut context) catch {
                 SnapshotBusy {} => "unexpected lock",
-                EncoderError {} => "unexpected encoder call",
+                EncoderError { code, .. } => move code,
                 e => failure_code(e, args),
             }
             assert result == "unavailable"

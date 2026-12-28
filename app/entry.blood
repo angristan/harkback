@@ -8,8 +8,8 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("harkback: sqlite busy")
                 return 1
             },
-            EncoderError {} => {
-                std.sys.Stdio.eprintln("harkback: local embedding service unavailable or invalid response")
+            EncoderError { reason, .. } => {
+                std.sys.Stdio.eprintln("harkback: encoder: $reason")
                 return 1
             },
             e => {
@@ -20,12 +20,11 @@ pub fn main() -> u8 {
                     .Limit => "batch or field limit exceeded",
                     .Missing => "missing index",
                     .Unsupported => "unsupported index",
-                    .Uncertain => "publication uncertain; retry sync",
+                    .Uncertain => SYNC_UNCERTAIN,
                 }
                 std.sys.Stdio.eprintln("harkback: $reason")
                 return 1
             }
         }
-        0
     }
 }
