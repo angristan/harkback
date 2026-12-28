@@ -15,6 +15,8 @@ pkgs.runCommand name pkgs.bloodBuild (''
   export HOME=$TMPDIR/home BLOOD_JOBS=$NIX_BUILD_CORES
   mkdir -p "$HOME" src/pkg
   cd src
+  mkdir -p pkg/git
+  cp -r ${blood.source}/pkg/git/config pkg/git/
   cp -r ${blood.source}/pkg/{walk,watch,zip,bsqlite,lua,regex,verify,html,schedule,tls,http} pkg/
   cp -r ${tallyho} tallyho
   # Pass a mutable slice element to helpers before mutating nested maps.
