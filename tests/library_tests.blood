@@ -10,7 +10,11 @@ priv struct Catalog { sources: Vec<Link> }
 @derive(std.Json)
 priv struct Result { library: str, source: str, passage: Passage, after: Vec<Passage> = [] }
 @derive(std.Json)
-priv struct Results { hits: Vec<Result> }
+priv struct Results { hits: Vec<Result>, corpus: Option<Corpus> = .None }
+@derive(std.Json)
+priv struct Corpus { documents: u64, terms: Vec<TermFrequency> }
+@derive(std.Json, Eq)
+priv struct TermFrequency { term: str, documents: u64 }
 @derive(std.Json)
 priv struct Fragment {
     id: str, role: str, text: str, start: u64, end: u64
@@ -44,6 +48,7 @@ test "unified lookup follows citations to authoritative notes and individual mes
         let _ = invoke(["sync-all", config.clone()], 0)?
         for command in ["find", "explore-all"] {
             let raw = invoke([command.clone(), config.clone(), "montmartre"], 0)?
+            assert !raw.contains("\"corpus\":")
             let found = std.json.decode<Results>(raw)?
             assert found.hits.len() == 2
             let chat_index: u64 = if found.hits[0].library == "chat" { 0 } else { 1 }
@@ -454,11 +459,19 @@ test "suggest reads bounded literal stdin and keeps five candidates per collecti
         let config = "${a.root}/library.json"
         write(config, std.json.encode(Catalog { sources: [link(a, "a")?, link(b, "b")?] }))?
         let _ = invoke(["sync-all", config.clone()], 0)?
-        let prompt = "source:missing \"\n-Ferry"
+        let prompt = "source:missing \"\n-Ferry ferry"
         let full = "$prompt${std.text.repeat(" ", 4096 - prompt.len())}"
         let raw = suggestions(config, std.bytes.of_str(full), 0)?
         assert !raw.contains("\"vector\":")
-        let hits = std.json.decode<Results>(raw)?.hits
+        let result = std.json.decode<Results>(raw)?
+        let .Some(corpus) = result.corpus else { assert false; return }
+        assert corpus.documents == 12
+        assert corpus.terms == [
+            TermFrequency { term: "source", documents: 0 },
+            TermFrequency { term: "missing", documents: 0 },
+            TermFrequency { term: "ferry", documents: 12 },
+        ]
+        let hits = move result.hits
         assert hits.len() == 10
         let count: u64 = 0
         for hit in hits { if hit.library == "a" { count += 1 } }
@@ -470,6 +483,39 @@ test "suggest reads bounded literal stdin and keeps five candidates per collecti
         assert suggestions(config, b" ", 1)?.is_empty()
         reject(["suggest", config.clone(), "ferry"])?
         reject(["suggest", config.clone(), "--semantic", "1234"])?
+    }
+}
+
+test "suggest counts live passages after edits and bounds statistics by distinct terms" {
+    provide { std.sys.Host } {
+        let notes = vault("suggest-counts")?
+        let config = "${notes.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(notes, "notes")?] }))?
+        let path = "${notes.source}/route.md"
+        write(path, "ferry")?
+        let _ = sync(notes)?
+        // The title and two body chunks are separate passage documents.
+        write(path, std.text.repeat("train ", 300))?
+        let _ = sync(notes)?
+        let raw = suggestions(config, b"ferry Train train route", 0)?
+        let result = std.json.decode<Results>(raw)?
+        assert result.hits.len() == 1
+        let .Some(corpus) = result.corpus else { assert false; return }
+        assert corpus.documents == 3
+        assert corpus.terms == [
+            TermFrequency { term: "ferry", documents: 0 },
+            TermFrequency { term: "train", documents: 2 },
+            TermFrequency { term: "route", documents: 1 },
+        ]
+        // Keep the title as the winning passage: this fixture's strict
+        // Part decoder only accepts complete, unfragmented messages.
+        let prompt = "route route"
+        for i in 0..31 { prompt.push(" absent$i") }
+        let bounded = suggestions(config, std.bytes.of_str(prompt), 0)?
+        assert std.json.decode<Results>(bounded)?.corpus is .Some(stats) && stats.terms.len() == 32
+        let over = suggestions(config, std.bytes.of_str("$prompt extra"), 0)?
+        assert !over.contains("\"corpus\":")
+        assert std.json.decode<Results>(over)?.hits.len() == 1
     }
 }
 
@@ -546,5 +592,30 @@ test "library preferences reject invalid weights and skip embeddings for keyword
         let raw = invoke(["find", config.clone(), "ferry"], 0)?
         assert std.json.decode<Results>(raw)?.hits[0].source == "dock.md"
         reject(["find", config.clone(), "ferry", "--hybrid", "1234"])?
+
+        // An empty vector collection enables mixed lookup without an HTTP request.
+        let empty = vault("suggest-empty")?
+        write(config, std.json.encode(Catalog { sources: [link(empty, "empty")?, move entry] }))?
+        let _ = invoke(["sync-all", config.clone(), "--embed", "1234"], 0)?
+        let hybrid = invoke_stdin(["suggest", config.clone(), "--hybrid", "1234"], b"absent", 0)?
+        let result = std.json.decode<Results>(hybrid)?
+        assert result.hits.is_empty()
+        let .Some(corpus) = result.corpus else { assert false; return }
+        assert corpus.documents == 1
+        assert corpus.terms == [TermFrequency { term: "absent", documents: 0 }]
+    }
+}
+
+test "suggest preserves unspaced runs in the index and query statistics" {
+    provide { std.sys.Host } {
+        let f = vault("suggest-unspaced")?
+        let text = "長距離走"
+        write("${f.source}/topic.md", text)?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "notes")?] }))?
+        let _ = invoke(["sync-all", config.clone()], 0)?
+        let result = std.json.decode<Results>(suggestions(config, std.bytes.of_str(text), 0)?)?
+        assert result.hits.len() == 1 && result.hits[0].passage.text == "topic\n$text"
+        assert result.corpus is .Some(c) && c.terms == [TermFrequency { term: text.clone(), documents: 1 }]
     }
 }

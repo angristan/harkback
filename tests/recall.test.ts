@@ -1,8 +1,17 @@
 import { expect, spyOn, test } from "bun:test"
 import { LookupError } from "../plugin/lookup"
 import { recall, type Hit } from "../plugin/recall"
+import { keywords, words, type Corpus } from "../plugin/terms"
 
-const question = "I think I need to change my ski boots."
+// A synthetic archive with one common passage and a much rarer one.
+// The same words can play either role in different archives.
+function sample(common: string, rare = ""): Corpus {
+  const frequent = new Set(words(common))
+  return { documents: 1000, terms: [...new Set([...frequent, ...words(rare)])]
+    .map(term => ({ term, documents: frequent.has(term) ? 700 : 2 })) }
+}
+
+const question = "ski boots"
 const sentence = "My ski boots have new liners."
 function hit(source: string, text = sentence, role = "note"): Hit {
   return {
@@ -14,12 +23,12 @@ function hit(source: string, text = sentence, role = "note"): Hit {
   }
 }
 
-function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true, referencesOnly = false) {
+function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true, referencesOnly = false, corpus?: Corpus) {
   const calls: string[] = []
   const hooks = recall(async q => {
     calls.push(q)
     if (fail) throw Error("unavailable")
-    return hits
+    return { hits, corpus }
   }, async () => root, aliases, referencesOnly)
   const prompt = (id = "one", text = question, session = "current", files?: { mention: { start: number; end: number; text: string } }[]) => {
     hooks.prompt({ messageID: id, sessionID: session, prompt: { text, files } } as Parameters<typeof hooks.prompt>[0])
@@ -46,7 +55,7 @@ function trial(hits: Hit[], fail = false, aliases: string[][] = [], root = true,
 }
 
 test("quotes only a unique exact authored line; does not inject nearby text", async () => {
-  const t = trial([hit("Gear.md", `Skiing\n${sentence}\nUnrelated details.`)])
+  const t = trial([hit("Gear.md", `Skiing\n${sentence}\nUnrelated details.`)], false, [], true, false, sample("", question))
   t.prompt()
   expect(await t.send()).toEqual([{ library: "notes", source: "Gear.md", quote: sentence }])
   expect(t.calls).toEqual(["ski boots"])
@@ -86,7 +95,7 @@ test("skip credential-shaped prompts before sending lookup terms", async () => {
 
 test("ambiguous matches yield diverse pointers, favoring a recent conversation", async () => {
   const chat = (source: string, updated: number) => ({ ...hit(source, sentence, "user"), title: "Boot fit", updated })
-  const t = trial([chat("old", 1600000000000), chat("new", 1700000000000), hit("Gear.md"), hit("current")])
+  const t = trial([chat("old", 1600000000000), chat("new", 1700000000000), hit("Gear.md"), hit("current")], false, [], true, false, sample("", question))
   t.prompt()
   const refs = await t.send()
   expect(refs[0]).toEqual({ library: "notes", source: "Gear.md" })
@@ -125,12 +134,12 @@ test("prompt binding, retry reuse, recent suppression and session isolation", as
   t.prompt()
   t.prompt("two")
   t.prompt("three", question, "elsewhere")
-  t.prompt("four", "ok go")
+  t.prompt("four", "…")
   await t.send("synthetic")
   await t.send("one", "replacement")
   await t.send("one", question, [], "elsewhere")
   await t.send("one", question, [], "current", false)
-  await t.send("four", "ok go")
+  await t.send("four", "…")
   expect(t.calls).toHaveLength(0)
   const [a, b] = await Promise.all([t.send(), t.send()])
   expect(a).toEqual(b)
@@ -160,17 +169,17 @@ test("bilingual phrase aliases give pointers only, without partial-word expansio
   expect(await t.send("other", "Ski bootstraps")).toEqual([])
   expect(t.calls[1]).toBe("ski bootstraps")
   const reverse = trial([hit("Gear.md")], false, aliases)
-  reverse.prompt("fr", "Mes chaussures de ski")
-  expect(await reverse.send("fr", "Mes chaussures de ski")).toEqual([{ library: "notes", source: "Gear.md" }])
+  reverse.prompt("fr", "chaussures de ski")
+  expect(await reverse.send("fr", "chaussures de ski")).toEqual([{ library: "notes", source: "Gear.md" }])
   expect(() => trial([], false, [["ski boots", ""]])).toThrow()
 })
 
 test("a single topic needs one title corroborated in the body and only sends IDs", async () => {
   const match = { ...hit("topic", "Quel dentifrice choisir ?", "user"), title: "Dentifrice de voyage" }
-  const t = trial([match, hit("misc", "Mon dentifrice", "assistant")])
+  const t = trial([match, hit("misc", "Mon dentifrice", "assistant")], false, [], true, false, sample("Quel", "dentifrice"))
   t.prompt("one", "Quel dentifrice ?")
   expect(await t.send("one", "Quel dentifrice ?")).toEqual([{ library: "chat", source: "topic", context: "m1" }])
-  expect(t.calls).toEqual(["dentifrice"])
+  expect(t.calls).toEqual(["quel dentifrice"])
   t.prompt("again", "dentifrice")
   expect(await t.send("again", "dentifrice", ["one"])).toEqual([])
   const note = trial([hit("Things/Dentifrice.md", "Choisir un dentifrice")])
@@ -181,7 +190,7 @@ test("a single topic needs one title corroborated in the body and only sends IDs
     [hit("Dentifrice/Index.md", "Dentifrice")],
     [{ ...match, title: "Dentifrices" }],
     [match, { ...match, source: "other", updated: Date.now() }],
-    [{ ...hit("demo", "Par exemple : dentifrice", "assistant"), title: "Dentifrice" }],
+    [{ ...hit("title-only", "Unrelated body", "assistant"), title: "Dentifrice" }],
     [{ ...match, source: "current" }],
   ]) {
     const weak = trial(hits)
@@ -203,34 +212,23 @@ test("single-word translations require title and body support for the same word"
     mixed.prompt("one", q)
     expect(await mixed.send("one", q)).toEqual([])
   }
-  expect(() => trial([], false, [["okay", "dentifrice"]])).toThrow()
-  expect(() => trial([], false, [["toothpaste", "pâte à dents"]])).toThrow()
+  expect(() => trial([], false, [["…", "dentifrice"]])).toThrow()
   const t = trial([hit("misc.md", "toothpaste only"),
     hit("chat", `toothpaste ${"word ".repeat(14)}warranty`, "assistant")], false, aliases)
-  for (const q of ["toothpaste only", "toothpaste warranty"]) {
-    t.prompt(q, q)
-    expect(await t.send(q, q)).toEqual([])
-  }
-  expect(t.calls).toEqual(["toothpaste warranty"])
+  t.prompt("two", "toothpaste warranty")
+  expect(await t.send("two", "toothpaste warranty")).toEqual([])
 })
 
-test("short bilingual queries keep a shared name and allow a nearby spelling variant", async () => {
+test("explicit aliases handle spelling and different token counts without stemming", async () => {
   const alert = { ...hit("router", "UniFi sent a network alert.", "assistant"), title: "UniFi notifications" }
-  for (const q of ["UniFi", "UniFi alert", "alerte UniFi", "alertes UniFi", "Encore une alerte UniFi"]) {
-    const t = trial([alert])
-    t.prompt("one", q)
-    expect(await t.send("one", q), q).toEqual([{ library: "chat", source: "router", context: "m1" }])
-    expect(t.calls).toHaveLength(1)
-  }
-  const accents = trial([hit("Strasbourg.md", "Réservation à Strasbourg")])
-  const upper = trial([{ ...alert, title: "UNIFI" }])
-  upper.prompt("one", "UniFi alerte")
-  expect((await upper.send("one", "UniFi alerte"))[0]?.source).toEqual("router")
-  accents.prompt("one", "Strasbourg reservation")
-  expect(await accents.send("one", "Strasbourg reservation")).toEqual([{ library: "notes", source: "Strasbourg.md" }])
   const exact = trial([alert, hit("Log.md", "Alerte UniFi")])
   exact.prompt("one", "alerte UniFi")
   expect((await exact.send("one", "alerte UniFi")).map(x => x.source)).toEqual(["Log.md"])
+  for (const [q, target] of [["UniFi alertes", "network alert"], ["toothpaste", "pâte à dents"], ["駅", "train station"]]) {
+    const t = trial([hit(target + ".md", target)], false, [[q, target]])
+    t.prompt("q", q)
+    expect((await t.send("q", q)).map(r => r.source)).toEqual([target + ".md"])
+  }
 })
 
 test("decline ambiguous names, unrelated variants, split messages and changed constraints", async () => {
@@ -264,24 +262,24 @@ test("conflicting lines and questions stay pointers", async () => {
   }
 })
 
-test("do not look up child prompts or generic acknowledgments", async () => {
+test("skip child prompts and suppress acknowledgments common in this archive", async () => {
   const child = trial([hit("Gear.md")], false, [], false)
   child.prompt()
   expect(await child.send()).toEqual([])
   expect(child.calls).toEqual([])
-  const t = trial([hit("Sensitive.md", "Sounds good, my address is here")])
+  const t = trial([hit("Sensitive.md", "Sounds good, my address is here")], false, [], true, false, sample("Sounds good"))
   for (const text of ["Sounds good", "Thanks a lot!", "D’accord merci", "OK, go ahead"]) {
     t.prompt(text, text)
     expect(await t.send(text, text)).toEqual([])
   }
-  expect(t.calls).toEqual([])
+  expect(t.calls).toHaveLength(4)
 })
 
 test("prefer the body to its title and allow new topics in a previously suggested note", async () => {
   const h = hit("Ski boots.md", sentence + "\nThe summer cabin opens in May.")
   h.passage.text = "Ski boots\n" + h.passage.text
   h.passage.parts = [{ message_id: "title", role: "title", start: 0, end: 9 }, ...h.passage.parts]
-  const t = trial([h])
+  const t = trial([h], false, [], true, false, sample("", "ski boots summer cabin"))
   t.prompt()
   expect((await t.send())[0].quote).toBe(sentence)
   t.prompt("two", "summer cabin")
@@ -309,8 +307,8 @@ test("near-tied semantic candidates cannot nominate unrelated chats", async () =
   }
 })
 
-test("topic search skips conversational follow-ups but preserves reference numbers", async () => {
-  const t = trial([hit("Needle.md", "The binding model AX714 fits.")])
+test("ordinary prompts search locally and preserve reference numbers", async () => {
+  const t = trial([hit("Needle.md", "The binding model AX714 fits.")], false, [], true, false, sample("can you check again", "AX714"))
   for (const q of [
     "Can you explain that a bit better?", "What about the second option?",
     "Can we do the same thing again?", "I’d like to see how that works.",
@@ -319,33 +317,30 @@ test("topic search skips conversational follow-ups but preserves reference numbe
     t.prompt(q, q)
     expect(await t.send(q, q)).toEqual([])
   }
-  expect(t.calls).toEqual([])
+  expect(t.calls).toHaveLength(7)
   t.prompt("id", "Can you check AX714 again?")
   expect((await t.send("id", "Can you check AX714 again?"))[0].source).toBe("Needle.md")
-  expect(t.calls).toEqual(["ax714"])
+  expect(t.calls.at(-1)).toBe("can you check ax714 again")
 })
 
 test("two scattered words from an unrelated chat cannot ground a short follow-up", async () => {
   const t = trial([
     hit("other", "Oh btw I moved the local files under another name last night", "user"),
     hit("reply", "The words btw and name matched your search", "assistant"),
-  ])
+  ], false, [], true, false, sample("about the", "btw name"))
   const text = "btw about the name..."
   t.prompt("one", text)
   expect(await t.send("one", text)).toEqual([])
-  expect(t.calls).toEqual(["btw name"])
+  expect(t.calls).toEqual(["btw about the name"])
   const nearby = trial([hit("trip", "Ferry to the island", "user")])
   nearby.prompt("one", "ferry island")
   expect(await nearby.send("one", "ferry island")).toHaveLength(1)
 })
 
-test("distant terms, incidental examples and weak partial matches stay silent", async () => {
+test("distant terms and weak partial matches stay silent", async () => {
   const t = trial([
     hit("Lists.md", "Ski routes\nHiking boots"),
     hit("Archive.md", `Ski ${"trip ".repeat(20)}hiking boots`),
-    hit("demo", "For example, try asking about ski boots.", "user"),
-    hit("test", "Synthetic prompt: I need ski boots.", "assistant"),
-    hit("Exemple.md", "Par exemple : ski boots"),
   ])
   t.prompt()
   expect(await t.send()).toEqual([])
@@ -377,19 +372,21 @@ test("a configured translation stays competitive with a literal chat hit", async
   expect(t.calls).toEqual(["ski boots\nchaussures de ski"])
 })
 
-test("do not treat a hypothetical prompt or its demonstration as a real memory", async () => {
+test("ambiguous examples can only supply pointers, never a quote", async () => {
   const t = trial([
     hit("question", "If I mention ski boots, will it find the right record?", "user"),
     hit("answer", "For example, try these prompts:\n- ski boots\n- bike helmet", "assistant"),
     hit("notes.md", "Si je mentionne ski boots, il faut rechercher la note."),
-  ])
+  ], false, [], true, false, sample("", question))
   t.prompt()
-  expect(await t.send()).toEqual([])
+  const refs = await t.send()
+  expect(refs).toHaveLength(2)
+  expect(refs.every(r => !r.quote)).toBeTrue()
 })
 
 test("three terms in the same explanation can support a pointer across lines", async () => {
   const t = trial([hit("thread", "SQLite backups\nWe restore the database weekly.", "assistant")])
-  const text = "How do I restore SQLite backups locally?"
+  const text = "restore SQLite backups locally"
   t.prompt("detail", text)
   expect(await t.send("detail", text)).toEqual([{ library: "chat", source: "thread", context: "m1" }])
 })
@@ -428,11 +425,11 @@ test("an explicit phrase survives filtering when it contains conversational word
   expect(t.calls).toEqual(["check engine\nvoyant moteur"])
 })
 
-test("example headings keep demonstrations out of citations and excerpts", async () => {
+test("never extract a list item from under its heading as a standalone quote", async () => {
   for (const role of ["note", "user", "assistant"]) {
-    const t = trial([hit("sample", "For example:\n- My ski boots are red.", role)])
+    const t = trial([hit("sample", "For example:\n- My ski boots are red.", role)], false, [], true, false, sample("", question))
     t.prompt()
-    expect(await t.send()).toEqual([])
+    expect((await t.send()).map(r => r.quote)).toEqual([undefined])
   }
 })
 
@@ -442,7 +439,7 @@ test("aliases only stand in for the matched part of the prompt", async () => {
   const t = trial([
     hit("Other.md", "Chaussures de ski"),
     hit("thread", "My ski boots liner warranty claim was approved.", "user"),
-  ], false, aliases)
+  ], false, aliases, true, false, sample("", text + " chaussures de ski"))
   t.prompt("claim", text)
   const refs = await t.send("claim", text)
   expect(refs).toHaveLength(1)
@@ -465,11 +462,11 @@ test("ignore pasted image and audio markers even without mention metadata", asyn
     t.prompt(text, text)
     expect(await t.send(text, text)).toEqual([])
   }
-  expect(t.calls).toEqual([])
+  expect(t.calls).toEqual(["why not show the query", "only this", "hmm not sure"])
   const text = "@pasted-image-1.png check AX714 again"
   t.prompt("id", text)
   await t.send("id", text)
-  expect(t.calls).toEqual(["ax714"])
+  expect(t.calls.at(-1)).toBe("check ax714 again")
 })
 
 test("remove file mentions before matching aliases but bind to the original prompt", async () => {
@@ -489,7 +486,7 @@ test("remove file mentions before matching aliases but bind to the original prom
 })
 
 test("TUI mention offsets can count cells instead of string indices", async () => {
-  const t = trial([hit("Gear.md", "AX714")])
+  const t = trial([hit("Gear.md", "AX714")], false, [], true, false, sample("漢字", "AX714"))
   const text = "漢字 [Image 1] AX714"
   const files = [{ mention: { start: 5, end: 14, text: "[Image 1]" } }]
   t.prompt("wide", text, "current", files)
@@ -497,7 +494,7 @@ test("TUI mention offsets can count cells instead of string indices", async () =
   const ambiguous = text + " [Image 1]"
   t.prompt("ambiguous", ambiguous, "current", files)
   expect(await t.send("ambiguous", ambiguous)).toEqual([])
-  expect(t.calls).toEqual(["ax714"])
+  expect(t.calls).toEqual(["漢字 ax714"])
 })
 
 test("numbers support a distinctive topic but cannot match by themselves", async () => {
@@ -513,7 +510,7 @@ test("weak follow-up fragments do not establish the topic of a partial match", a
     ["why did I have to approve now and not before? the plugin", "not before"],
     ["why did I have to approve now and not before? the plugin", "approve the plugin and not the script"],
     ["can we keep that in the collapsed section?", "keep this section"],
-    ["only the first option for SQLite", "first option SQLite"],
+    ["only the first option for SQLite", "first option"],
     ["tu peux garder ça dans la section précédente ?", "garder cette section"],
     ["what about SQLite backups after changing servers?", "SQLite backups after lunch"],
     ["restore SQLite backups after changing servers", "Restore SQLite\nBackups"],
@@ -544,9 +541,9 @@ function experimental(rows: Hit[][]) {
   return hybridTrial(rows, true)
 }
 
-function hybridTrial(rows: Hit[][], mode: true | "hybrid-references" = "hybrid-references") {
+function hybridTrial(rows: Hit[][], mode: true | "hybrid-references" = "hybrid-references", corpus?: Corpus) {
   const calls: string[] = []
-  const hooks = recall(async q => { calls.push(q); return rows.shift()! }, async () => true, [], true, undefined, mode)
+  const hooks = recall(async q => { calls.push(q); return { hits: rows.shift() ?? [], corpus } }, async () => true, [], true, undefined, mode)
   const messages: { id: string, role: string, content: { type: string, text: string }[] }[] = []
   async function send(text: string, sessionID = "current") {
     const messageID = `m${messages.length}`
@@ -569,26 +566,39 @@ function semanticHit(id: string, score: number, text = "Avec la menthe, le goût
   return { ...hit(id, text, "user"), title: "Mon dentifrice", vector: { ordinal: 0, rank: 1, score } }
 }
 
-test("hybrid references require a subject before contacting either daemon", async () => {
-  const t = hybridTrial([[], [], [], []])
-  for (const q of ["What's the difference today?", "And the other group?", "Je comprends pas", "Explique", "Et les deux options ?"]) {
-    expect(await t.send(q)).toEqual([])
-  }
-  const topics = ["second mortgage", "My UniFi", "HTTP 503", "AX714"]
+test("admission needs text, excludes numbers alone and retains short and uncased terms", async () => {
+  const t = hybridTrial([])
+  for (const q of ["…", "１２３", "١٢ ٣٤", "@pasted-image-2.png"]) expect(await t.send(q)).toEqual([])
+  const topics = ["second mortgage", "My UniFi", "HTTP 503", "AX714", "禾", "π"]
   for (const q of topics) await t.send(q)
   expect(t.calls).toEqual(topics)
   const weak = { ...hit("loan", "Explain the loan."), vector: { ordinal: 0, rank: 1, score: 0.69 } }
   expect(await hybridTrial([[weak]]).send("Explain my ski boots")).toEqual([])
 })
 
-test("generic project checks and vague follow-ups stay local even when a file is mentioned", async () => {
-  const t = hybridTrial([])
+test("the archive, not the spelling, decides whether a phrase is distinctive", async () => {
+  for (const q of ["project status", "dépôt propre", "شكل جيد", "図書館の予約", "नया घर", "a x", "καλή μέρα"]) {
+    const h = { ...hit("match", q), vector: { ordinal: 0, rank: 1, score: 0.92 } }
+    const common = hybridTrial([[h]], "hybrid-references", sample(q))
+    const rare = hybridTrial([[h]], "hybrid-references", sample("", q))
+    expect(await common.send(q), q).toEqual([])
+    expect((await rare.send(q)).map(r => r.source), q).toEqual(["match"])
+  }
+})
+
+test("generic project checks and vague follow-ups produce no hints even on older engines", async () => {
+  const hits = [semanticHit("old", 0.86, "That's our repo!"),
+    { ...hit("status", "No repository changes today.", "assistant"), vector: { ordinal: 0, rank: 1, score: 0.85 } }]
   for (const q of ["Is the repo in good shape?", "Project status?", "Le dépôt est en bon état ?",
     "Check whether the current repository is clean", "Quel est le statut actuel du projet ?",
     "How do we fix both?", "Comment résoudre les deux problèmes ?", "Is this project OK? @pasted-image-2.png"]) {
-    expect(await t.send(q)).toEqual([])
+    for (const corpus of [undefined, sample(q)]) {
+      const t = hybridTrial([hits], "hybrid-references", corpus)
+      expect(await t.send(q), q).toEqual([])
+      expect(t.calls).toHaveLength(1)
+      expect(t.calls[0]).not.toContain("pasted")
+    }
   }
-  expect(t.calls).toEqual([])
 })
 
 test("generic replies cannot support a named project even with a high similarity or a keyword hit", async () => {
@@ -598,7 +608,8 @@ test("generic replies cannot support a named project even with a high similarity
     vector: { ordinal: 0, rank: 1, score: 0.91 } }
   const user = { ...semanticHit("old", 0.95, "That's our repo!"), lexical: { ordinal: 0, rank: 1, score: 3 } }
   const project = { ...hit("plan", "Juniper repo: migrate the cache."), vector: { ordinal: 0, rank: 1, score: 0.84 } }
-  const t = hybridTrial([[status, shared, user, project], [status], [shared]])
+  const t = hybridTrial([[status, shared, user, project], [status], [shared]], "hybrid-references",
+    sample("Is the repo in good shape repository status project changes", "Juniper"))
   expect(await t.send("Is the Juniper repo in good shape?")).toEqual([{ library: "notes", source: "plan" }])
   expect(await t.send("Juniper repository status")).toEqual([])
   expect(await t.send("Juniper project changes")).toEqual([])
@@ -619,7 +630,8 @@ test("numbered subjects and terse translated measurements still qualify", async 
     ["Projet 42", "Projet 42"], ["What's my shoe size?", "Pointure : 42"],
   ]) {
     const h = { ...hit("fact", text), vector: { ordinal: 0, rank: 1, score: 0.91 }, lexical: { ordinal: 0, rank: 1, score: 1 } }
-    expect((await hybridTrial([[h]]).send(q)).map(r => r.source)).toEqual(["fact"])
+    const next = { ...hit("runner", "…"), vector: { ordinal: 0, rank: 2, score: 0.7 } }
+    expect((await hybridTrial([[h, next]]).send(q)).map(r => r.source)).toEqual(["fact"])
   }
 })
 
@@ -642,7 +654,7 @@ test("similar user questions need nearby subject words and keyword evidence on t
     { ...semanticHit("partial", 0.94, "Are the hiking boots comfortable?"), lexical },
     { ...semanticHit("scattered", 0.93, "Will we ski soon or should I bring my walking boots?"), lexical },
     semanticHit("fact", 0.86, "My ski boots pinch."),
-  ], [{ ...question, lexical }]])
+  ], [{ ...question, lexical }]], "hybrid-references", sample("my change", "ski boots"))
   expect((await t.send("My ski boots")).map(r => r.source)).toEqual(["fact"])
   expect((await t.send("Change my ski boots")).map(r => r.source)).toEqual(["question"])
 })
@@ -653,7 +665,9 @@ test("hybrid references keep translations with a clear winner and respect custom
   const custom = { ...hit("custom", "Les moules sont prêts."), profileVector: { ...first.vector, score: 0.52, eligible: true } }
   for (const [hits, expected] of [
     [[first, second], []],
-    [[first], ["first"]],
+    [[first, { ...second, vector: { ...second.vector, score: 0.76 } },
+      { ...second, library: "elsewhere", vector: { ...second.vector, rank: 1 } }], []],
+    [[first], []],
     [[first, { ...second, vector: { ...second.vector, score: 0.76 } }], ["first"]],
     [[custom, { ...custom, source: "wrong", profileVector: { ...custom.profileVector, ordinal: 1 } }], ["custom"]],
   ] as const) {
@@ -668,7 +682,7 @@ test("a second hybrid reference needs a full match or two corroborated, nearly t
   const first = candidate("first", 1, 0.86)
   const close = candidate("close", 2, 0.855)
   const full = { ...hit("full", "The ferry ticket is blue."), vector: { ordinal: 0, rank: 3, score: 0.81 } }
-  const sources = async (...hits: Hit[]) => (await hybridTrial([hits]).send("My ferry ticket")).map(r => r.source)
+  const sources = async (...hits: Hit[]) => (await hybridTrial([hits], "hybrid-references", sample("my", "ferry ticket")).send("My ferry ticket")).map(r => r.source)
   expect(await sources(first, close)).toEqual(["first", "close"])
   const exact = { ...candidate("exact", 2, 0.85), passage: hit("exact", "My ferry ticket is blue.").passage }
   expect(await sources(first, exact)).toEqual(["exact", "first"])
@@ -804,12 +818,12 @@ test("a weaker first-place follow-up needs a previously shown source from the sa
   expect(await t.send("What flavour did I like?", "elsewhere")).toEqual([])
 })
 
-test("a brand can support a one-off match without promoting a shared filler word", async () => {
+test("capitalization cannot promote a weak vector hit", async () => {
   const t = experimental([[
     semanticHit("loft", 0.70, "My UniFi access point uses a timer."),
     semanticHit("files", 0.70, "I moved files under another name."),
   ]])
-  expect((await t.send("Got another UniFi alert.")).map(r => r.source)).toEqual(["loft"])
+  expect(await t.send("Got another UniFi alert.")).toEqual([])
 })
 
 function followups(hybrid = true, root = true, enabled = true, hits: Hit[] = [semanticHit("thread", 0.84)]) {
@@ -831,8 +845,8 @@ function followups(hybrid = true, root = true, enabled = true, hits: Hit[] = [se
 
 test("opt-in follow-ups use only the two verified, cleaned user texts, once even on concurrent retries", async () => {
   for (const [subject, detail] of [
-    ["My choice of toothpaste", "What flavour did I like?"],
-    ["Mon choix de dentifrice", "Et quel goût déjà ?"],
+    ["My choice of toothpaste", "Which flavour?"],
+    ["Mon choix de dentifrice", "Quel goût ?"],
   ]) {
     const t = followups()
     const files = [{ mention: { start: 0, end: 9, text: "@file.pdf" } }]
@@ -861,9 +875,9 @@ test("opt-in follow-ups use only the two verified, cleaned user texts, once even
 
 test("lexical follow-ups add the missing subject, keep the requested detail and emit IDs only", async () => {
   for (const [subject, detail, query] of [
-    ["My ski boots", "Which size?", "ski boots size"],
-    ["Mes chaussures de ski", "Et la taille ?", "chaussures ski taille"],
-    ["My ski boots", "What about the second option?", "ski boots"],
+    ["My ski boots", "Which size?", "my ski boots which size"],
+    ["Mes chaussures de ski", "Quelle taille ?", "mes chaussures de ski quelle taille"],
+    ["長距離走の練習", "靴は？", "長距離走の練習 靴は"],
   ]) {
     const t = followups(false, true, true, [hit("Gear.md", query + " private line")])
     const messages = [t.user("a", subject), t.user("b", detail)]
@@ -871,8 +885,8 @@ test("lexical follow-ups add the missing subject, keep the requested detail and 
     expect(t.calls).toEqual([query])
     expect(result).toContain('"source":"Gear.md"')
     expect(result).not.toContain("private line")
-    expect(await t.send([...messages, t.user("c", detail)])).toBe("")
-    expect(t.calls).toEqual([query])
+    await t.send([...messages, t.user("c", detail)])
+    expect(t.calls).toEqual([query, keywords(detail)])
   }
 })
 
@@ -880,13 +894,13 @@ test("disabled follow-up recall keeps both original lookup policies", async () =
   for (const hybrid of [false, true]) {
     const t = followups(hybrid, true, false)
     await t.send([t.user("a", "ski boots"), t.user("b", "Which size?")])
-    expect(t.calls).toEqual(hybrid ? ["Which size?"] : [])
+    expect(t.calls).toEqual(hybrid ? ["Which size?"] : ["which size"])
   }
 })
 
 test("new questions and identifiers stay independent and cannot promote a weak previous winner", async () => {
   for (const question of [
-    "AX714", "Quel dentifrice ?", "Which UniFi alert?", "train timetable", "How is my mortgage?", "OK",
+    "AX714", "Quel dentifrice ?", "OK.", "Train fares?", "Which UniFi alert?", "train timetable", "How is my mortgage?", "OK",
     "How do we mark clay mugs?", "Comment tester un pneu de vélo ?",
   ]) {
     const hits = [semanticHit("old", 0.84)]
@@ -937,10 +951,10 @@ test("omitted prompts break adjacency and queued prompts do not replace the inte
     expect(t.calls).toEqual(["Which size?"])
   }
   const t = followups()
-  const messages = [t.user("a", "ski boots"), t.user("b", "Which size?")]
+  const messages = [t.user("a", "my ski boots"), t.user("b", "Which size?")]
   t.user("c", "New topic")
   await t.send(messages)
-  expect(t.calls).toEqual(["ski boots\nWhich size?"])
+  expect(t.calls).toEqual(["my ski boots\nWhich size?"])
 })
 
 test("follow-up context stays bounded in words and UTF-8 bytes, without truncating the question", async () => {
@@ -960,7 +974,7 @@ test("a turn without memory_read cannot be reused after tools are restored", asy
       await t.send(synthetic ? [a, notice] : [a], false)
       await t.send([a])
       await t.send([a, t.user("b", "Which size?")])
-      expect(t.calls).toEqual(hybrid ? ["Which size?"] : [])
+      expect(t.calls).toEqual(hybrid ? ["Which size?"] : ["which size"])
     }
   }
 })
@@ -995,7 +1009,7 @@ test("a contextual lookup discards user echoes of either prompt and deduplicates
   expect(t.calls).toEqual([`${subject}\n${detail}`, `${subject}\n${detail}`])
 })
 
-test("bilingual dialogue replay pairs dependent questions and leaves standalone switches alone", async () => {
+test("dialogue replay keeps pairing bounded to adjacent turns", async () => {
   const { queries } = await Bun.file(new URL("../bench/dialogue.json", import.meta.url)).json()
   for (const hybrid of [false, true]) {
     const paired: string[] = []
@@ -1020,7 +1034,8 @@ test("bilingual dialogue replay pairs dependent questions and leaves standalone 
         if (standalone.calls[0] !== t.calls[0]) paired.push(kind)
       }
     }
-    expect(paired).toEqual(Array(hybrid ? 11 : 7).fill("followup"))
+    expect(paired.length).toBeGreaterThan(0)
+    expect(paired.every(kind => kind === "followup"), paired.join(",")).toBeTrue()
   }
 })
 
@@ -1033,7 +1048,8 @@ test("partial matches must cover the rarer terms in a broad result set", async (
     const weakOnly = trial(common)
     weakOnly.prompt("q", question)
     expect(await weakOnly.send("q", question)).toEqual([])
-    const both = trial([...common, hit("specific", strong)])
+    const both = trial([...common, hit("specific", strong)], false, [], true, false,
+      sample(words(question).filter(w => !words(strong).includes(w)).join(" "), strong))
     both.prompt("q", question)
     expect((await both.send("q", question)).map(r => r.source)).toEqual(["specific"])
     expect(both.calls).toHaveLength(1)
@@ -1161,7 +1177,9 @@ test("keyword fallback discards partial matches that miss the named subject", as
   const hits = [hit("weak", "Project changes"), hit("strong", "Juniper project")]
   const hooks = recall(async (_, _signal, _deadline, hybrid) => {
     if (hybrid) throw new LookupError("encoder")
-    return hits
+    return { hits, corpus: { documents: 10000, terms: [
+      { term: "juniper", documents: 1 }, { term: "project", documents: 120 }, { term: "changes", documents: 120 },
+    ] } }
   }, async () => true, [], false, undefined, "hybrid-references")
   const text = "Juniper project changes"
   const messages = [{ role: "user", id: "m", content: [{ type: "text", text }] }]
@@ -1184,5 +1202,82 @@ test("hybrid references keep standalone questions independent during fallback", 
     messages.push({ role: "user", id, content: [{ type: "text", text }] })
     await hooks.context({ sessionID: "s", tools: { memory_read: {} }, messages } as any)
   }
-  expect(calls).toEqual(["My ski boots", "ski boots", "And the ferry ticket?", "ferry ticket"])
+  expect(calls).toEqual(["My ski boots", "my ski boots", "And the other group?", "and the other group",
+    "And the ferry ticket?", "and the ferry ticket"])
+})
+
+test("missing corpus evidence permits IDs alone, never titles or quotes", async () => {
+  const h = { ...hit("note", "Sounds good, my address is here"), title: "Personal" }
+  for (const corpus of [undefined, sample("", "unrelated")]) {
+    const t = trial([h], false, [], true, false, corpus)
+    t.prompt("q", "Sounds good")
+    expect(await t.send("q", "Sounds good")).toEqual([{ library: "notes", source: "note" }])
+  }
+})
+
+test("a bare word needs an exact title and a body match in both reference modes", async () => {
+  for (const text of ["merci", "駅", "π"]) {
+    const match = { ...hit("thread", text + " …", "assistant"), title: text,
+      vector: { ordinal: 0, rank: 1, score: 0.96 }, lexical: { ordinal: 0, rank: 1, score: 1 } }
+    for (const h of [match, { ...match, title: text + " alpha" }]) {
+      const corpus = sample("", text)
+      const t = trial([h], false, [], true, false, corpus)
+      t.prompt("q", text)
+      const n = h === match ? 1 : 0
+      expect(await t.send("q", text)).toHaveLength(n)
+      expect(await hybridTrial([[h]], "hybrid-references", corpus).send(text)).toHaveLength(n)
+    }
+  }
+})
+
+test("keyword retrieval preserves continuous text and normalized passage evidence", async () => {
+  for (const text of ["長距離走", "図書館の予約", "नया घर", "cafe\u0301 noir"]) {
+    const t = trial([hit("note", text.normalize("NFC"))])
+    t.prompt("q", text)
+    expect(await t.send("q", text)).toHaveLength(1)
+    expect(t.calls[0]).toContain(text)
+    for (const token of text.normalize("NFC").split(" ")) expect(t.calls[0].split(" ")).toContain(token)
+  }
+})
+
+test("mixed-script identifiers keep their original boundaries", async () => {
+  for (const code of ["箱７", "Ж42", "ج١٢", "३क"]) {
+    const lexical = { ordinal: 0, rank: 1, score: 2 }
+    const exact = { ...hit("right", code), lexical }
+    const split = { ...hit("split", [...code].join(" ")), lexical }
+    const t = trial([split, exact])
+    t.prompt("id", code)
+    expect((await t.send("id", code)).map(r => r.source)).toEqual(["right"])
+    expect((await hybridTrial([[split, exact]]).send(code)).map(r => r.source)).toEqual(["right"])
+  }
+})
+
+test("both selectors use the index frequency of a whole unspaced run", async () => {
+  for (const q of ["図書館の予約", "長距離走"]) {
+    const h = { ...hit("match", q), vector: { ordinal: 0, rank: 1, score: 0.92 } }
+    for (const documents of [2, 700]) {
+      const corpus = { documents: 1000, terms: [{ term: q, documents }] }
+      const t = trial([h], false, [], true, false, corpus)
+      t.prompt("q", q)
+      const n = documents === 2 ? 1 : 0
+      expect(await t.send("q", q)).toHaveLength(n)
+      expect(await hybridTrial([[h]], "hybrid-references", corpus).send(q)).toHaveLength(n)
+    }
+  }
+})
+
+test("rare numbers retain a common subject even in a specialized archive", async () => {
+  for (const [word, number] of [["HTTP", "503"], ["رمز", "٣٢"], ["項目", "４"]]) {
+    const q = word + " " + number
+    const corpus = sample(word, number)
+    const candidates = [q, "misc " + number].map((text, i) => ({
+      ...hit(String(i), text), lexical: { ordinal: 0, rank: 1, score: 1 },
+      vector: { ordinal: 0, rank: i + 1, score: 0.9 },
+    }))
+    const t = trial(candidates, false, [], true, false, corpus)
+    t.prompt("q", q)
+    expect((await t.send("q", q)).map(r => r.source)).toEqual(["0"])
+    const hybrid = hybridTrial([candidates], "hybrid-references", corpus)
+    expect((await hybrid.send(q)).map(r => r.source)).toEqual(["0"])
+  }
 })

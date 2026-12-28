@@ -535,7 +535,7 @@ For the 12 questions about the other of two alternatives, they found
 only three and four first, respectively. All three dense methods
 ranked 9/10 cross-language direct questions first.
 
-The final hybrid rule paired 11/20 follow-ups and none of the 20 topic
+The hybrid rule used in this run paired 11/20 follow-ups and none of the 20 topic
 switches. Using that choice of input in the offline scorer, passages
 ranked 5/20 targets first and the sampled blend ranked 6/20 first.
 Both put 11/20 in the top five. These are ranks before the plugin
@@ -556,6 +556,30 @@ only one source per question received credit. The source counts cannot
 establish answer accuracy or generalize to the whole archive.
 
 ### What the plugin suggested
+
+#### Archive frequencies, 29 December 2026
+
+We indexed the 20 fictional OpenCode chats (68 passages) from `recall.json`
+and `fusion.json`. We queried `suggest-hybrid` with the port preset and
+1:8 weights, then passed the same candidates through both versions of
+`hybrid-references`. Each prompt started a fresh session. The 150 prompts
+come from those two files, `holdout.json`, `translated.json` and all of
+`dialogue.json` except dependent follow-ups.
+
+| Result | [Previous selector](https://github.com/angristan/harkback/tree/dc8ec525a7fc97d3dc070e7e1f5a5cd13021d487) | Archive frequencies |
+| --- | ---: | ---: |
+| Labeled source in either reference | 92/120 | 87/120 |
+| Labeled source first | 90/120 | 86/120 |
+| Labeled source on identifier queries | 16/16 | 16/16 |
+| Labeled source on translated queries | 10/20 | 9/20 |
+| Any suggestion when the answer was absent | 9/30 | 8/30 |
+
+The new selector missed five more sources and made one fewer suggestion
+on negative controls. We used these fixtures during development. The
+scores measure source selection on a small archive. They tell us little
+about answer accuracy or performance on unseen prompts.
+
+#### Earlier follow-up experiment
 
 For a separate replay, we indexed just the 20 fictional chats in a
 temporary OpenCode collection. We fed the release daemon's `suggest`

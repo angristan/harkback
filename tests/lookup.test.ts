@@ -194,7 +194,7 @@ test("v3 suggestions subtract the session check and reserve 15 ms before roundin
           messages: [{ role: "user", id: "m", content: [{ type: "text", text }] }] })
       }
       expect(requests).toEqual([
-        ["v3", "suggest", "ski boots", "158"],
+        ["v3", "suggest", "my ski boots", "158"],
         ["v3", "suggest-hybrid", "My ski boots", "750"],
       ])
     } finally {
@@ -268,7 +268,7 @@ test("hybrid references keep titles local and fall back only on transient failur
         response = '{"error":"lookup failed","code":"invalid_query"}\n'
         expect(await send()).toEqual([])
         response = '{"error":"lookup failed","code":"encoder"}\n'
-        for (const text of ["OK", "Indeed!", "What about the second option?", "Et ensuite ?", "Can you explain?"]) {
+        for (const text of ["…", "１２３", "١٢", "@pasted-image-1.jpg", "📷"]) {
           expect(await send(text)).toEqual([])
         }
         expect(hybrid).toHaveLength(4)
@@ -276,7 +276,7 @@ test("hybrid references keep titles local and fall back only on transient failur
         for (const code of ["encoder", "busy", "queue_timeout", "timeout"]) {
           response = JSON.stringify({ error: "lookup failed", code }) + "\n"
           expect(await send()).toEqual([{ library: "chat", source: "keyword", context: "u" }])
-          expect(primary.at(-1)).toEqual(["v3", "suggest", "ski boots", "123"])
+          expect(primary.at(-1)).toEqual(["v3", "suggest", "my ski boots", "123"])
         }
         expect(primary.length).toBe(4)
         expect(hybrid.length).toBe(8)

@@ -202,6 +202,14 @@ The CLI returns candidates, including weak ones. The
 [OpenCode plugin](../plugin/README.md#automatic-recall-opt-in) decides whether
 to include a quote, a reference or nothing in a model request.
 
+For up to 32 distinct index terms, `suggest` and the socket commands
+`suggest` and `suggest-hybrid` also return `corpus`. Its `documents`
+counts live passage documents across the library. Each entry in `terms`
+contains the normalized `term` and the number of `documents` containing
+it, including a zero for absent terms. Counts use the same snapshot as
+the hits and need no extra embedding. If inspection reaches its limit,
+the engine omits the entire field. Manual searches omit it too.
+
 Custom profiles return raw scores for evaluation. The plugin requires
 lexical evidence until you set `recall` in the profile. For example,
 `"recall": {"minCosine": 0.8, "minLead": 0.05}` requires a cosine of at
@@ -234,13 +242,14 @@ For the last example, add `recall` to `encoder.json` first.
 * By default the entire query must match as a token phrase in exactly one
   source. Operators are literal words. A single mixed letter-and-digit
   code like `AX714` uses exact token lookup, even with `--semantic`. This
-  path needs no encoder. Other queries need at least two tokens after
-  filtering English and French stopwords.
+  path needs no encoder. Other queries need at least two distinct tokens
+  after lowercasing. The index groups consecutive Unicode letters and
+  numbers, so a phrase without spaces can count as one token.
 * With `--semantic`, custom profiles require `recall`. The highest cosine
   must reach `minCosine` and beat the next source, if any, by `minLead`
   (0.80 and 0.05 for the port preset). The comparison uses the raw cosine
-  from each source's best passage. Every query token containing an ASCII
-  digit must also appear in each returned passage.
+  from each source's best passage. Every query token containing a
+  number must also appear in each returned passage.
 * When the next best passage from that source immediately follows the
   first, recall includes it in order. In semantic mode it must also reach
   `minCosine - minLead`. This can surface a correction alongside an earlier suggestion.

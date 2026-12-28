@@ -36,6 +36,38 @@ test "literal recall requires a unique source and a phrase or reference" {
     }
 }
 
+test "recall counts distinct normalized tokens without language presets" {
+    provide { std.sys.Host } {
+        let f = vault("recall-phrases")?
+        write("${f.source}/phrases.md", "The harbor. Le port. 青い 港. Море море синее.")?
+        let _ = sync(f)?
+        for query in ["the harbor", "le port", "青い 港", "море море синее"] {
+            let hit = std.json.decode<Recall>(recall(f, query)?)?
+            assert hit.source == "phrases.md"
+        }
+        for query in ["港", "Море море", "…"] {
+            assert recall(f, query)? == ""
+            assert invoke(["recall", f.cache.clone(), query.clone(), "--semantic", "9932"], 0)? == ""
+        }
+    }
+}
+
+test "recall looks up mixed Unicode references exactly without an encoder" {
+    provide { std.sys.Host } {
+        let f = vault("recall-references")?
+        write("${f.source}/codes.md", "Ж42 箱７ ج١٢ １２３ Ж42 Ж42")?
+        let _ = sync(f)?
+        for query in ["ж42", "箱７", "ج١٢"] {
+            let raw = invoke(["recall", f.cache.clone(), query.clone(), "--semantic", "9932"], 0)?
+            let hit = std.json.decode<Recall>(raw)?
+            assert hit.source == "codes.md"
+        }
+        for query in ["１２３", "Ж42 Ж42", "箱7", "ج٢١"] {
+            assert recall(f, query)? == ""
+        }
+    }
+}
+
 test "recall leaves the output empty for oversized evidence or an empty cache" {
     provide { std.sys.Host } {
         let f = vault("long-evidence")?

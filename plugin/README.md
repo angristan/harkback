@@ -83,7 +83,10 @@ check, lookup and ranking. To change it, set `recallTimeoutMs` in `options`
 to an integer from 25 to 1000. This leaves manual tool timeouts unchanged.
 The plugin adds at most 300 UTF-8 bytes to the model request and leaves
 the saved prompt unchanged.
-See [selection rules, bilingual aliases and experimental modes](../docs/recall.md).
+
+The plugin uses word frequencies from your archive. Even short replies
+can trigger a local lookup. For best results, update the engine and plugin
+together. See [selection rules, aliases and experimental modes](../docs/recall.md).
 
 ## Inspect a reply
 

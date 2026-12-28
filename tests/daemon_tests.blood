@@ -245,7 +245,9 @@ test "serve validates a fixed embedding port and starts the watcher with vector 
         let raw = invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"absent", 0)?
         assert std.json.decode<Results>(raw)?.hits.is_empty()
         let timed = request(socket, "[\"v3\",\"suggest-hybrid\",\"dover\",\"185\"]\n")?
-        assert std.json.decode<Results>(timed)?.hits.len() == 1
+        let result = std.json.decode<Results>(timed)?
+        assert result.hits.len() == 1
+        assert result.corpus is .Some(c) && c.terms == [TermFrequency { term: "dover", documents: 1 }]
         reject_query(socket, ["suggest-hybrid", "1234"])?
     }
 }
@@ -297,7 +299,9 @@ test "a ready suggestion overtakes an incomplete line and the listener validates
         defer { std.sys.Net.close(move first) ?? () }
         std.sys.Net.send(first, b"[\"find\",\"do")?
         let hit = request(socket, "[\"v3\",\"suggest\",\"ferry\",\"185\"]\n")?
-        assert std.json.decode<Results>(hit)?.hits.len() == 1
+        let result = std.json.decode<Results>(hit)?
+        assert result.hits.len() == 1
+        assert result.corpus is .Some(c) && c.terms == [TermFrequency { term: "ferry", documents: 1 }]
         std.sys.Net.send(first, b"ver\"]\n")?
         assert std.json.decode<Results>(socket_reply(first)?)?.hits.len() == 1
 

@@ -29,6 +29,10 @@ const passage = Schema.Struct({
 })
 const evidence = Schema.Struct({ ordinal: Schema.Int, score: Schema.Finite, rank: Schema.Int })
 const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
+  corpus: Schema.optionalKey(Schema.Struct({
+    documents: Schema.Int,
+    terms: Schema.Array(Schema.Struct({ term: Schema.NonEmptyString, documents: Schema.Int })),
+  })),
   hits: Schema.Array(Schema.Struct({
     library: Schema.NonEmptyString,
     source: Schema.NonEmptyString,
@@ -90,7 +94,7 @@ export default Plugin.define({
     if (autoRecall) {
       const hooks = recall(
         async (query, signal, abortAt, useHybrid) =>
-          decodeSuggestions(await lookup(useHybrid ? "suggest-hybrid" : "suggest", [query], signal, abortAt)).hits,
+          decodeSuggestions(await lookup(useHybrid ? "suggest-hybrid" : "suggest", [query], signal, abortAt)),
         async sessionID => !(await ctx.session.get({ sessionID })).parentID,
         ctx.options.recallAliases,
         autoRecall === "references",

@@ -3,6 +3,8 @@ import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { Metric } from "./metrics"
 import type { Reference, Suggestion } from "./activity"
+import { aliases, identifier, keywords, letters, numbered, subject, topic, words,
+  type Alias, type Corpus, type Subject } from "./terms"
 import { LookupError, recallBudgetMs, validID } from "./lookup"
 
 export { recallBudgetMs, validID }
@@ -23,95 +25,7 @@ export type Hit = {
   lexical?: Evidence
 }
 
-// Keep generic conversational filler out of the evidence threshold.
-const filler = new Set(`accord ahead good great lot merci okay sounds thank thanks yes yeah
-  about again also are can change could did does for from get have how into just
-  know let like look more need our please remember should some tell that the them then there these they
-  think this those was were what when where which who why will with would you your
-  avec ces cette comment dans des donc elle est être faire faut les mes mon nous par pas plus pour
-  peux que quel quelle qui quoi ses son sur une vous veux`.split(/\s+/))
-
-function words(text: string) {
-  return text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-}
-
-function anchors(text: string) {
-  return [...new Set(words(text).filter(w => /\d/.test(w) || (w.length >= 3 && !filler.has(w))))]
-}
-
-// Omit conversational framing from the lookup, while keeping the original
-// prompt intact for matching configured aliases and binding the turn.
-const framing = new Set(`all and any but check doing don explain find here make now out see show than too very want well
-  aux expliquer fait moi non`.split(/\s+/))
-
-// Some words matter in a specific phrase ("second mortgage"), but can't
-// establish a topic on their own ("what about the second option?").
-const generic = new Set(`agree already another anything back best better bit continue
-  different done else even example first give happens idea ideas last mean
-  new next one option other part practice really recommendation result right same second
-  shorter something specific step still take thing things time try understand
-  update use way work works
-  alors autre chose déjà encore exemple fois idée mieux même peu suite voir`.split(/\s+/))
-
-// Keep qualifiers in the query, especially negation, but don't count them
-// as a subject or let them supply the second word of a weak match.
-const qualifiers = new Set(`actually after before keep maybe never not nothing only
-  pretty quite seems simply sure though while après avant garder jamais peut rien seulement`.split(/\s+/))
-
-function distinctive(term: string) {
-  return !generic.has(term) && !qualifiers.has(term) && !/^\d+$/.test(term)
-}
-
-// A lone word needs independent support from the title and the passage.
-// Short mixed-case names (e.g. product names) can be distinctive too.
-function namedTopic(text: string, word: string) {
-  return !filler.has(word) && !framing.has(word) && distinctive(word) && /^\p{L}{5,}$/u.test(word) &&
-    (word.length >= 8 || (text.normalize("NFC").match(/\p{L}+/gu) ?? [])
-      .some(w => w.toLowerCase() === word && /\p{Ll}\p{Lu}/u.test(w)))
-}
-
-type Alias = { from: string[]; to: string[] }
-
-function topic(text: string, extra: Alias[]) {
-  const terms = anchors(text).filter(w => !framing.has(w) || extra.some(a => a.from.includes(w)))
-  if (terms.length > 16 || (!extra.length && !terms.some(distinctive))) return
-  if (!extra.length && terms.filter(w => !qualifiers.has(w)).length < 2 &&
-      !terms.some(w => /\d/.test(w) && /\p{L}/u.test(w)) &&
-      !(terms.length === 1 && namedTopic(text, terms[0]))) return
-  return terms
-}
-
-function aliases(option: unknown) {
-  if (!Array.isArray(option) || option.length > 64) throw new Error("Invalid Harkback recallAliases.")
-  const pairs = option.map(pair => {
-    if (!Array.isArray(pair) || pair.length !== 2) throw new Error("Expected a pair of phrases.")
-    const terms = pair.map((phrase: unknown) => {
-      if (typeof phrase !== "string" || Buffer.byteLength(phrase) > 96 ||
-          (anchors(phrase).length < 2 && !namedTopic(phrase, phrase.toLowerCase()))) {
-        throw new Error("Expected a short phrase or a distinctive topic name.")
-      }
-      return words(phrase)
-    })
-    if ((terms[0].length === 1) !== (terms[1].length === 1)) throw new Error("Pair topic names with topic names.")
-    return terms
-  })
-  return (query: string) => {
-    const text = ` ${words(query).join(" ")} `
-    const extra = new Map<string, Alias>()
-    for (const [left, right] of pairs) {
-      const first = text.includes(` ${left.join(" ")} `)
-      const second = text.includes(` ${right.join(" ")} `)
-      if (first === second) continue
-      const [from, to] = first ? [left, right] : [right, left]
-      // Single-word translations are only for standalone topics. They
-      // must not relax proximity or admission for a longer question.
-      if (from.length === 1 && anchors(query).some(w => w !== from[0] && !framing.has(w))) continue
-      extra.set(to.join(" "), { from, to })
-      if (extra.size === 3) break
-    }
-    return [...extra.values()]
-  }
-}
+type Results = { hits: readonly Hit[]; corpus?: Corpus }
 
 type Candidate = {
   hit: Hit
@@ -123,20 +37,11 @@ type Candidate = {
   quote?: string
 }
 
-// Treat explicitly hypothetical prompts as examples, even when they
-// contain a perfect copy of the query.
-const example = /\b(?:for example|par exemple|(?:sample|synthetic) (?:prompt|query|example)|test fixture)\b/i
-const hypothetical = /\b(?:(?:if|when) (?:i|you) (?:mention|say|ask)|si je (?:mentionne|dis|demande))\b/i
-
-function illustrative(text: string) {
-  return example.test(text) || hypothetical.test(text)
-}
-
 // Estimate relative rarity from the passages already returned by the one
 // lookup. These are ranked candidates, not global document frequencies.
 // Delay tokenization until a partial match would otherwise qualify.
 function partialCoverage(hits: readonly Hit[], terms: string[], extra: Alias[], check: () => void) {
-  const focus = terms.filter(distinctive)
+  const focus = terms.filter(letters)
   if (hits.length < 4 || focus.length < 3) return
   let weights: Map<string, number> | undefined
   let total = 0
@@ -173,13 +78,11 @@ function partialCoverage(hits: readonly Hit[], terms: string[], extra: Alias[], 
 
 function localMatch(text: string, terms: string[], extra: Alias[], role: string, related: boolean,
   covers?: (matched: string[]) => boolean) {
-  // A demonstration can span several list items in the same fragment.
-  if (illustrative(text)) return 0
   const lines = text.split(/\r?\n/).map(words)
-  const numeric = terms.filter(w => /\d/.test(w))
-  // An exact number can support a subject ("HTTP 503"). Several numbers
+  const numeric = terms.filter(numbered)
+  // An exact number can support a subject. Several numbers
   // alone must never pass the partial-match threshold.
-  const numberBonus = numeric.some(w => /^\d+$/.test(w)) ? 1 : 0
+  const numberBonus = numeric.some(w => !letters(w)) ? 1 : 0
 
   // Keep short matches and numeric constraints together on one line.
   // Three or more matching words may also support a pointer across lines
@@ -188,7 +91,7 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
     const close = scope === "line"
     // Two isolated words in a sentence can be unrelated. Require a short
     // phrase unless an identifier or an explicit alias anchors the query.
-    const pair = terms.length === 2 && !numeric.length && !extra.length
+    const pair = terms.length === 2 && !numeric.length && !extra.some(a => a.from.length > 1 || a.to.length > 1)
     const span = pair ? (role === "assistant" ? 2 : 4) : 16
     const size = close ? span : 96
     const minimum = close && role !== "assistant" ? 2 : 3
@@ -204,7 +107,7 @@ function localMatch(text: string, terms: string[], extra: Alias[], role: string,
       if (close && matched.length === terms.length) return 3
       // Three nearby topic words can support a longer question. Require
       // tighter coverage for scattered matches or a pair of words.
-      const count = matched.filter(distinctive).length + numberBonus
+      const count = matched.filter(letters).length + numberBonus
       const required = close && count >= 3 ? terms.length / 2 : terms.length * 2 / 3
       if (count >= minimum && count >= required && (!covers || covers(matched))) best = 2
     }
@@ -237,7 +140,7 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
       const text = bytes.toString("utf8", offset, end)
       offset = end + 1
       if (support) {
-        if (!best && part.role !== "title" && !illustrative(text) && support(text)) {
+        if (!best && part.role !== "title" && support(text)) {
           const note = part.role === "note"
           best = { hit, text, role: part.role, anchor: note ? undefined : part, note, strength: 1 }
         }
@@ -252,7 +155,8 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
       if (strength === 3 && (part.role === "user" || part.role === "note") && part.start === 0) {
         const phrase = ` ${terms.join(" ")} `
         const lines = text.split(/\r?\n/).filter(line => ` ${words(line).join(" ")} `.includes(phrase))
-        if (lines.length === 1 && Buffer.byteLength(lines[0]) <= 144 && !lines[0].includes("?") && !illustrative(lines[0])) quote = lines[0]
+        if (lines.length === 1 && Buffer.byteLength(lines[0]) <= 144 && !credential.test(lines[0]) &&
+          /^[\p{L}\p{N}]/u.test(lines[0]) && !lines[0].includes("?")) quote = lines[0]
       }
       if (best?.strength === strength && (best.quote || !quote)) continue
       // A vector can point to an entire exchange without identifying a speaker.
@@ -274,62 +178,29 @@ const budget = 300
 // Some providers concatenate adjacent text parts without a separator.
 const block = (lines: string[]) => header + lines.join("\n") + "\n\n"
 
-// A short query can miss the normal proximity check when the topic is
-// repeated in a longer answer or a word has a different spelling. Require
-// corroboration in the title and a single message; never quote this match.
-function titleMatch(hit: Hit, terms: string[], extra: Alias[], query: string) {
+// Require independent title and body evidence for a single term.
+function titleMatch(hit: Hit, term: string, extra: Alias[], whole: boolean) {
   const name = hit.source.split("/").at(-1)!
-  const title = hit.title ?? (/\.md$/i.test(name) ? name.slice(0, -3) : "")
-  const tokens = words(title)
-  if (terms.length === 1) {
-    for (const word of [terms[0], ...extra.map(a => a.to[0])]) {
-      if (!tokens.includes(word)) continue
-      const item = evidence(hit, [word], [], false, { support: body => words(body).includes(word) })
-      if (item) return item
-    }
-    return
-  }
-  for (const [i, topic] of terms.entries()) {
-    if (!tokens.includes(topic) || !(namedTopic(query, topic) || namedTopic(title, topic))) continue
-    const stem = fold(terms[1 - i])
-    if (stem.length < 5 || stem === fold(topic)) continue
-    const item = evidence(hit, terms, [], false, { support: body => {
-      const text = words(body)
-      const positions = text.flatMap((w, j) => w === topic ? [j] : [])
-      // Keep isolated mentions in short messages. A repeated
-      // topic in a titled conversation can also span a short list.
-      if (positions.length < 2) {
-        return text.length <= 16 && positions.length === 1 && text.some(w => fold(w) === stem)
-      }
-      return text.some((w, j) => fold(w) === stem && positions.some(k => Math.abs(j - k) < 16))
-    } })
+  const title = words(hit.title ?? name.replace(/\.[^.]+$/, ""))
+  for (const phrase of [[term], ...extra.map(a => a.to)]) {
+    const contains = (tokens: string[]) => tokens.some((_, i) => phrase.every((w, j) => tokens[i + j] === w))
+    if (!contains(title) || (whole && title.length !== phrase.length)) continue
+    const item = evidence(hit, [term], [], false, { support: body => contains(words(body)) })
     if (item) return item
   }
 }
 
-function fold(word: string) {
-  return word.normalize("NFD").replace(/\p{M}/gu, "").replace(/s$/, "").replace(/e$/, "")
-}
-
 function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: string, recent: Set<string>,
-  referencesOnly: boolean, query: string, check: () => void, subject?: string[]) {
+  referencesOnly: boolean, bare: boolean, check: () => void, coverage?: (matched: string[]) => boolean) {
   const ranked: Candidate[] = []
   const fallback: Candidate[] = []
-  const coverage = partialCoverage(hits.filter(h => h.source !== session), terms, extra, check)
-  // A partial keyword fallback must still cover the subject of the lookup.
-  const required = subject?.filter(specific)
-  const covers = required?.length
-    ? (matched: string[]) => matched.some(w => required.includes(w)) && (!coverage || coverage(matched))
-    : coverage
-  const single = terms.length === 1 && !/\d/.test(terms[0])
-  const focus = terms.filter(t => !generic.has(t))
-  const pair = terms.length <= 3 && focus.length === 2 && !extra.length &&
-    focus.every(t => distinctive(t) && /^\p{L}{5,}$/u.test(t))
+  const covers = coverage ?? partialCoverage(hits.filter(h => h.source !== session), terms, extra, check)
+  const single = terms.length === 1 && !identifier(terms[0])
   for (const hit of hits) {
     check()
     if (hit.source === session || !validID(hit.library) || !hit.source.split("/").every(validID)) continue
     if (single) {
-      const item = titleMatch(hit, terms, extra, query)
+      const item = titleMatch(hit, terms[0], extra, bare)
       if (item) fallback.push(item)
       continue
     }
@@ -341,10 +212,6 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
         vector.score - other.vector.score >= 0.05))
     const item = evidence(hit, terms, extra, semantic, { covers })
     if (item) ranked.push(item)
-    else if (pair && !ranked.length) {
-      const alternate = titleMatch(hit, focus, extra, query)
-      if (alternate) fallback.push(alternate)
-    }
   }
   // Never infer a unique subject from recency or break a tie by language.
   if (!ranked.length && fallback.length === 1) {
@@ -397,7 +264,7 @@ const credential = /\b(?:bearer\s+|(?:password|passwd|secret|token|api[ _-]?key)
 type Turn = {
   session: string
   digest: string
-  topic: string
+  topic?: string
   mentions: [number, number][]
   followupOf?: string
   contextual?: boolean
@@ -425,39 +292,6 @@ function preview(ref: Reference, title: string | undefined, text: string, role: 
   return { ref, title: safeTitle(title), text: excerpt, role }
 }
 
-// A generic qualifier can complete a keyword phrase without identifying a
-// subject for a semantic search. Keep the original query for the encoder.
-const vague = new Set(`both btw difference either enough everything exactly further general
-  help much possible today yet aussi comprends deux différence explique général maintenant
-  pourquoi quand tout tous`.split(/\s+/))
-
-function subjectWord(word: string) {
-  return distinctive(word) && !vague.has(word)
-}
-
-// These words describe a task or refer back to the current conversation.
-// They can qualify a named subject, but don't identify one together.
-const general = new Set(`app changes clean code current file files fix issue issues its
-  problem problems project repo repository shape state status stuff whether
-  actuel actuelle appli bon bonne changements corriger dépôt dossier état fichier
-  fichiers forme problème problèmes projet propre régler résoudre statut`.split(/\s+/))
-
-function specific(word: string) {
-  return !general.has(word)
-}
-
-function hybridTopic(query: string, terms: string[]) {
-  const focus = terms.filter(subjectWord)
-  if (terms.some(w => /\d/.test(w))) return focus.length > 0
-  return focus.some(specific) && (focus.length >= 2 || namedTopic(query, focus[0]))
-}
-
-// Keep short translated facts such as a measurement and its value.
-function informative(body: string[]) {
-  const subjects = [...new Set(body.filter(w => w.length >= 3 && !filler.has(w) && !framing.has(w) && subjectWord(w)))]
-  return subjects.some(specific) && (subjects.length >= 2 || body.some(w => /\d/.test(w)))
-}
-
 type Pointer = Reference & { title?: string; passage: Passage; full: boolean; tie?: Evidence }
 
 // Two similar sources can describe different choices. Keep a close runner-up
@@ -469,17 +303,22 @@ function nearTie(first: Pointer, next: Pointer) {
   return a.rank === 1 && b.rank === 2 && Math.abs(a.score - b.score) <= 0.01 + Number.EPSILON
 }
 
+const presetLead = 0.04
+
 // Compare cosine across collections, never raw BM25 scores. Keep the
 // lexical and vector evidence attached to their own passage ordinals.
 function hybridCandidates(hits: readonly Hit[], query: string, session: string, check: () => void,
-  previous?: string, prompts: string[] = [], focus?: string[]) {
+  previous?: string, prompts: string[] = [], querySubject?: Subject) {
+  const { focus, covers, numeric } = querySubject ?? {}
   const tokens = words(query)
   const echoes = new Set([tokens.join(" "), ...prompts.map(text => words(text).join(" "))])
-  const codes = tokens.filter(w => /\d/.test(w))
-  const identifier = codes.some(w => /\p{L}/u.test(w))
-  const names = new Set((query.normalize("NFC").match(/[\p{L}\p{N}]+/gu) ?? [])
-    .filter(w => w.length >= 4 && /\p{Ll}\p{Lu}/u.test(w)).map(w => w.toLowerCase()))
+  const codes = tokens.filter(numbered)
+  const hasCode = codes.some(identifier)
   const phrase = ` ${tokens.join(" ")} `
+  // Only the port preset shares one cosine scale with a fixed margin.
+  // A local winner can be almost tied with another collection.
+  const leaders = hits.filter(h => h.vector?.rank === 1)
+    .sort((a, b) => b.vector!.score - a.vector!.score)
   const ranked: { pointer: Pointer; score: number }[] = []
   for (const hit of hits) {
     check()
@@ -496,45 +335,39 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
       const vector = hit.profileVector ?? hit.vector
       const cosine = vector?.ordinal === p.ordinal ? vector.score : 0
       const lexical = hit.lexical?.ordinal === p.ordinal
-      const exact = lexical && lines.some(line => ` ${line.join(" ")} `.includes(phrase))
-      const code = lexical && identifier
-      const supported = (focus ?? tokens).some(w => (!focus || specific(w)) &&
-        (names.size ? names.has(w) : w.length >= 7) && body.includes(w))
+      const verbatim = lines.some(line => ` ${line.join(" ")} `.includes(phrase))
+      const exact = lexical && verbatim
+      const code = lexical && hasCode
       const winner = hit.vector?.rank === 1
       const runner = winner && hits.find(other => other.library === hit.library && other.vector?.rank === 2)?.vector
-      const lead = !!runner && tokens.length >= 4 && cosine - runner.score >= 0.04
+      const lead = !!runner && cosine - runner.score >= presetLead
       // Reconfirm a follow-up against the current passage. A topic switch
       // cannot pull in a previous winner from the cache alone.
       const repeat = winner && key(hit) === previous && cosine >= 0.70
       const calibrated = hit.profileVector === undefined
-        ? repeat || cosine >= 0.8 || (cosine >= 0.75 && lead) || (cosine >= 0.68 && supported)
+        ? repeat || cosine >= 0.8 || (lead && cosine >= 0.75)
         : hit.profileVector.eligible && hit.profileVector.ordinal === p.ordinal
-      const semantic = tokens.some(w => w.length >= 4) && calibrated
-      if (!code && !semantic && !(exact && (supported || tokens.length >= 2 && phrase.length >= 12))) continue
+      const semantic = tokens.some(letters) && calibrated
+      if (!code && !semantic && !(exact && tokens.length >= 2)) continue
       // Similar questions often share wording across unrelated topics.
       // Require evidence in this passage, never in another hit or its title.
       let full = true
       let tie: Evidence | undefined
       if (focus && !code) {
         const matched = focus.filter(w => body.includes(w))
-        const shared = matched.length
-        const identified = matched.some(specific) || (codes.length > 0 && shared > 0 && !focus.some(specific))
-        full = shared >= 2 && shared === focus.length &&
-          evidence({ library: hit.library, source: hit.source, passage: p }, focus, [], false)?.strength === 3
-        if (userOnly) {
-          if (!identified) continue
-          if (p.text.includes("?")) {
-            if (!full || !lexical) continue
-          } else if (!full && !(lexical && shared >= Math.min(2, focus.length))) continue
-        }
-        // A translation may share no words. Require a calibrated collection
-        // winner; if a preset runner-up is visible, check the lead as well.
-        const translation = semantic && (hit.profileVector !== undefined || (winner && (!runner || lead)))
-        if (!identified && !translation) continue
-        // A short status update can score highly on wording alone. Keep
-        // terse facts when there's keyword evidence for the actual subject.
-        if (!full && !(identified && lexical) && !informative(body)) continue
-        if (!userOnly && lexical && identified && semantic && !hit.profileVector) tie = hit.vector
+        const strength = evidence({ library: hit.library, source: hit.source, passage: p }, focus, [], false, { covers })?.strength
+        if (numeric && !strength) continue
+        full = focus.length >= 2 && strength === 3
+        // Similar user prompts by themselves are weak evidence. Keep
+        // proximity and speaker boundaries even for a high vector score.
+        if (userOnly && (!full || (!lexical && !verbatim))) continue
+        const anchored = matched.some(letters) && (covers ? covers(matched) : matched.length * 2 >= focus.length)
+        const corroborated = anchored && (lexical || !!strength)
+        const clearWinner = lead && leaders[0] === hit &&
+          (!leaders[1] || cosine - leaders[1].vector!.score >= presetLead)
+        const translation = semantic && (hit.profileVector !== undefined || clearWinner)
+        if (!corroborated && (!translation || userOnly || new Set(body).size < 2)) continue
+        if (!userOnly && lexical && anchored && semantic && !hit.profileVector) tie = hit.vector
       }
       const value = code ? 2 : (hit.profileVector && !calibrated ? 0 : cosine) + (exact ? 0.05 : 0)
       if (value <= score) continue
@@ -599,15 +432,10 @@ function searchText(text: string, mentions: [number, number][]) {
   return text.replace(/@pasted-(?:image|audio)-\d+\.[a-z0-9]+\b/gi, " ")
 }
 
-// Prefer standalone searches for identifiers, names, long words and prose.
-// Question shape is only a hint: two short questions can change subjects.
-function shortQuestion(query: string) {
-  const text = query.trim().normalize("NFC")
-  if (!/^\p{L}[\p{L}\p{Zs}'’-]+\?$/u.test(text)) return false
-  const tokens = text.match(/\p{L}+/gu) ?? []
-  if (tokens.length < 2 || tokens.length > 9 || tokens.some(w => w.length > 7)) return false
-  if (tokens.some((w, i) => w.length > 1 && /\p{Lu}/u.test(i === 0 ? w.slice(1) : w))) return false
-  return tokens.length === 2 || tokens.some(w => w.length <= 3)
+// Opt-in only. Limit pairing to a single punctuated fragment without
+// internal punctuation, numbers or a newline.
+function followup(text: string) {
+  return /^[\p{L}\p{M}\p{Zs}]+\p{Sentence_Terminal}$/u.test(text.trim())
 }
 
 type Message = SessionContext["messages"][number]
@@ -619,12 +447,14 @@ function boundText(message: Message, turn: Turn) {
   if (part?.type === "text") return searchText(part.text, turn.mentions)
 }
 
-function subject(message: Message, prior: Turn, current: string) {
+function previousText(message: Message, prior: Turn, current: string) {
   if (prior.denied || prior.contextual) return
   const text = boundText(message, prior)?.trim()
   if (!text || Buffer.byteLength(text + "\n" + current.trim()) > 1024) return
   const tokens = words(text)
-  if (tokens.length > 32 || !tokens.some(w => w.length >= 4) || tokens.join(" ") === words(current).join(" ")) return
+  const detail = words(current)
+  if (tokens.length > 32 || !tokens.some(letters) || tokens.join(" ") === detail.join(" ")) return
+  if (detail.length < 2 || detail.length >= tokens.length || detail.length > Math.max(2, Math.sqrt(tokens.length))) return
   return text
 }
 
@@ -662,7 +492,7 @@ async function timedRecall(
 }
 
 export function recall(
-  lookup: (query: string, signal: AbortSignal, abortAt: number, useHybrid: boolean) => Promise<readonly Hit[]>,
+  lookup: (query: string, signal: AbortSignal, abortAt: number, useHybrid: boolean) => Promise<readonly Hit[] | Results>,
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
   pairs: unknown = [],
   referencesOnly = false,
@@ -711,18 +541,9 @@ export function recall(
       mentions.sort((a, b) => b[0] - a[0])
       if (mentions.some(([, end], i) => i > 0 && end > mentions[i - 1][0])) return
       const query = searchText(text, mentions)
-      const terms = experimental ? words(query) : topic(query, expand(query))
-      if (hybridReferences && terms && !hybridTopic(query, terms)) return
-      // Reuse the standalone topic check in both modes. Short questions
-      // like "How do we mark clay mugs?" can introduce a new subject.
-      let followupOf: string | undefined
-      if (previous && shortQuestion(query)) {
-        const standalone = experimental ? topic(query, []) : terms
-        if (!standalone || (experimental && standalone.length > 1 && standalone.filter(distinctive).length < 2)) {
-          followupOf = previous
-        }
-      }
-      if (!terms?.length && !followupOf) return
+      const terms = experimental ? words(query) : topic(query)
+      if (!terms?.length) return
+      const followupOf = previous && followup(query) ? previous : undefined
       if (turns.size >= 128) {
         const [id, oldest] = turns.entries().next().value!
         if (latest.get(oldest.session) === id) latest.delete(oldest.session)
@@ -730,7 +551,7 @@ export function recall(
       }
       if (followupRecall) latest.set(sessionID, messageID)
       turns.set(messageID, {
-        session: sessionID, digest: digest(text), topic: digest((terms ?? []).join(" ")), mentions, followupOf,
+        session: sessionID, digest: digest(text), mentions, followupOf,
       })
     },
     async context({ sessionID, messages, tools }: SessionContext) {
@@ -760,7 +581,7 @@ export function recall(
         // back for a substitute, even on a retry of an already cached result.
         const last = history.at(-1)
         const prior = turns.get(turn.followupOf)
-        if (last?.id === turn.followupOf && prior?.session === sessionID) context = subject(last, prior, current)
+        if (last?.id === turn.followupOf && prior?.session === sessionID) context = previousText(last, prior, current)
         if (turn.result && turn.contextual !== !!context) return
         turn.contextual = !!context
       }
@@ -772,16 +593,32 @@ export function recall(
         const query = context ? context + "\n" + current.trim() : current
         if (followupRecall && credential.test(query)) return ""
         const extra = hybrid ? [] : expand(context ?? current)
-        const terms = experimental ? [] : topic(context ?? current, extra)
+        const terms = experimental ? words(query) : topic(query)
         if (!terms) return ""
-        if (context) {
-          if (!experimental) {
-            const detail = anchors(current).filter(w => distinctive(w) && !framing.has(w) && !terms.includes(w))
-            terms.push(...detail)
-            if (terms.length > 16) return ""
-          }
-          turn.topic = digest((experimental ? words(query) : terms).join(" "))
+        const literal = [keywords(query), ...extra.map(a => a.query)].join("\n")
+        check()
+        const remaining = abortAt - performance.now()
+        if (remaining < 1) throw new LookupError("timeout")
+        // Give the independent keyword reader time to recover a failed
+        // vector lookup. Both attempts share the original abort signal.
+        const reserve = hybridReferences ? Math.min(100, remaining / 4) : 0
+        let useHybrid = !!hybrid
+        let response: readonly Hit[] | Results
+        try {
+          response = await lookup(hybrid ? query.trim() : literal, signal, abortAt - reserve, useHybrid)
+        } catch (error) {
+          if (!hybridReferences || !(error instanceof LookupError) ||
+              !["encoder", "unavailable", "busy", "queue_timeout", "timeout", "disconnected"].includes(error.code)) throw error
+          check()
+          if (abortAt - performance.now() < 1) throw new LookupError("timeout")
+          useHybrid = false
+          response = await lookup(literal, signal, abortAt, false)
         }
+        check()
+        const { hits, corpus } = "hits" in response ? response : { hits: response, corpus: undefined }
+        const querySubject = subject(terms, extra, experimental ? undefined : corpus)
+        const { focus, covers, distinct } = querySubject
+        turn.topic = digest(focus.join(" "))
         const recent = new Set<string>()
         let previous: string | undefined
         for (const prev of history) {
@@ -792,32 +629,17 @@ export function recall(
           }
         }
         if (followupRecall && !context) previous = undefined
-        const keywords = [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
-        check()
-        const remaining = abortAt - performance.now()
-        if (remaining < 1) throw new LookupError("timeout")
-        // Give the independent keyword reader time to recover a failed
-        // vector lookup. Both attempts share the original abort signal.
-        const reserve = hybridReferences ? Math.min(100, remaining / 4) : 0
-        let useHybrid = !!hybrid
-        let hits: readonly Hit[]
-        try {
-          hits = await lookup(hybrid ? query.trim() : keywords, signal, abortAt - reserve, useHybrid)
-        } catch (error) {
-          if (!hybridReferences || !(error instanceof LookupError) ||
-              !["encoder", "unavailable", "busy", "queue_timeout", "timeout", "disconnected"].includes(error.code)) throw error
-          check()
-          if (abortAt - performance.now() < 1) throw new LookupError("timeout")
-          useHybrid = false
-          hits = await lookup(keywords, signal, abortAt, false)
-        }
-        check()
-        const focus = hybridReferences ? terms.filter(subjectWord) : undefined
-        const ranked = useHybrid
-          ? hybridCandidates(hits, query.trim(), sessionID, check, previous, context ? [context, current] : undefined, focus)
+        const eligible = experimental || focus.some(letters)
+        // A bare word can be an acknowledgment in any language. Require
+        // one independently named source, even with a high similarity.
+        const bare = terms.length === 1 && !identifier(terms[0])
+        const ranked = useHybrid && eligible && !(hybridReferences && bare)
+          ? hybridCandidates(hits, query.trim(), sessionID, check, previous, context ? [context, current] : undefined,
+            hybridReferences ? querySubject : undefined)
           : undefined
         const result = ranked ? hybridBlock(ranked, previous, recent, hybridReferences)
-          : select(hits, terms, extra, sessionID, recent, referencesOnly || hybridReferences || !!context, query, check, focus)
+          : select(eligible ? hits : [], focus, extra, sessionID, recent,
+            referencesOnly || hybridReferences || !!context || !distinct, bare, check, covers)
         check()
         if (ranked && result.suggestions.length) turn.best = key(result.suggestions[0].ref)
         turn.sources = result.sources

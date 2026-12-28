@@ -4,7 +4,7 @@ import { activity } from "../plugin/activity"
 import { recall } from "../plugin/recall"
 
 const sessionID = "s"
-const prompt = { sessionID, messageID: "u", prompt: { text: "Change my ski boots" } }
+const prompt = { sessionID, messageID: "u", prompt: { text: "Ski boots" } }
 const context = () => ({
   sessionID, tools: { memory_read: {} },
   messages: [{ id: "u", role: "user", content: [{ type: "text", text: prompt.prompt.text }] }],
@@ -84,7 +84,7 @@ test("a weaker full match cannot supply the winning passage's preview or second 
   const thread = {
     library: "chat", source: "thread", passage: passage(1, "Change my ski boots?"),
     lexical: { ordinal: 1, score: 4, rank: 1 },
-    other_passage: winner, vector: { ordinal: 2, score: 0.86, rank: 1 },
+    other_passage: winner, profileVector: { ordinal: 2, score: 0.86, rank: 1, eligible: true },
   }
   const stronger = { library: "notes", source: "gear", passage: passage(0, "Ski boots fit."),
     vector: { ordinal: 0, score: 0.91, rank: 1 } }

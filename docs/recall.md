@@ -25,9 +25,9 @@ If an older daemon rejects the `v3` request with exactly
 once without the version and timeout. Both attempts share the original
 budget. Detailed errors and dropped connections end the lookup.
 
-## Bilingual aliases
+## Aliases
 
-Add `recallAliases` to `options` for terms you use in both languages:
+Use `recallAliases` for translations, alternative spellings or synonyms:
 
 ```json
 {
@@ -36,12 +36,10 @@ Add `recallAliases` to `options` for terms you use in both languages:
 }
 ```
 
-“I need to change my ski boots” now searches for `ski boots` and
-`chaussures de ski`. The reverse works too. Aliases match whole word
-sequences regardless of case or punctuation. Use phrases with at least two
-significant words or distinctive single words such as `toothpaste` and
-`dentifrice`. The plugin accepts up to 64 pairs of 96 UTF-8 bytes per
-entry and adds up to three alternate phrases per lookup.
+The plugin searches both ways. A phrase matches consecutive words in
+the prompt. A one-word alias must match the whole topic. Each alternative
+covers only the words it replaces. The plugin accepts up to 64 pairs of
+96 UTF-8 bytes per entry and adds up to three alternatives per lookup.
 
 By default, matching uses keywords. With CLI `embeddingProfile` or `port`,
 the local encoder receives the extracted terms and matching aliases for
@@ -54,18 +52,16 @@ prompts marked with `sessionOrigin`, and requests without `memory_read`.
 It matches the original prompt ID and text, then excludes file mentions
 and generated clipboard labels from the lookup.
 
-All modes skip prompts over 1,024 UTF-8 bytes. Ordinary recall also skips
-prompts with more than 16 significant terms. [Experimental hybrid recall](#experimental-hybrid-recall)
+All modes skip prompts over 1,024 UTF-8 bytes and some common credential
+patterns. Keep secrets out of prompts: the checks are incomplete. Ordinary
+and hybrid reference modes require at least one letter and at most 32
+distinct terms. [Experimental hybrid recall](#experimental-hybrid-recall)
 can send the full prompt within the byte limit.
 
-Most keyword queries need two
-distinct terms after filtering common English and French words. A single
-alphanumeric code such as `AX714` or a distinctive topic can suffice.
-The plugin skips some common credential patterns
-and long tokens. Keep secrets out of prompts: the checks are incomplete.
-By default, generic follow-ups like “What about the second option?”
-skip the lookup. The plugin matches configured aliases on the original text
-before dropping conversational words.
+Even an acknowledgment can trigger a local lookup. The plugin needs
+the archive's word frequencies to distinguish common expressions from
+topics. It has no built-in stopwords, spelling rules or lists of names.
+Examples, hypothetical questions and short replies can still match.
 
 The last 128 eligible prompts share a bounded in-memory cache of hashes and
 selected evidence. A retry or tool continuation reuses the turn's lookup.
@@ -74,22 +70,36 @@ user messages. Restarting the plugin clears that history.
 
 ## Choosing a match
 
-The plugin prefers notes and recent chats for full matches. Partial matches
-keep search order within each source type. It suggests one source by
-default. A second must match every term, allowing for aliases.
+For keyword and hybrid reference modes, the engine counts how many
+indexed passages contain each query term. The plugin scores a word by
+inverse document frequency: `log((passages + 1) / (matches + 1))`. A
+word counts as distinctive if it scores at least half as much as a word
+seen once. Unseen terms carry no weight. Common words drop out unless
+they belong to an explicit alias or help identify a number. When a rare
+number accompanies only common words, the plugin keeps the least frequent
+of those words as a required subject.
 
-A reference contains `library`, `source` and, for some conversations, a
-`context` message ID. With `autoRecall: true` the plugin may add a title,
-date or verbatim line from a note or user message. A quote requires one
-unique full match or exact alias, and the line must contain the original
-terms in order as a phrase.
+The plugin uses Unicode word boundaries and keeps numbered runs intact.
+Keyword lookups preserve uninterrupted text so they can match the index.
+The index can treat a whole phrase without spaces as one term. Its
+segments inherit the frequency of that term. Segments without statistics
+must match literally and get no rarity bonus. A keyword search can still
+miss a substring of a longer indexed word.
 
-The entire block fits in 300 UTF-8 bytes including labels and JSON escaping.
-The plugin drops details or whole references to fit.
+With `autoRecall: true`, one distinctive full match can supply a short
+verbatim line from a note or user message. The line must include the
+retained words in order. Other matches can include titles and dates.
+Without evidence of distinctiveness, including on an older engine, this
+mode sends IDs alone. The entire block fits in 300 UTF-8 bytes including
+labels and JSON escaping.
 
 ### Keyword matches
 
-A full match needs every term or a configured phrase within 16 words on
+The plugin prefers notes and recent chats for full matches. Partial matches
+keep search order within each source type. Only a full match can add a
+second reference. Conversation references can include a `context` ID.
+
+A full match needs all retained terms or their aliases within 16 words on
 one line. For two terms without digits or an alias, the window shrinks to
 four words in notes and user messages. In assistant replies the two terms
 must be adjacent.
@@ -102,14 +112,15 @@ Partial matches count distinctive words and at most one exact number:
 | One line in a note or user message | Two nearby words covering two thirds |
 | Across lines of one message | Three words covering two thirds within 96 words |
 
-With at least four candidates and three distinctive terms, partial matches
-must also cover half the weight of those terms. Rarer words carry more
-weight. Each word counts once per hit across passages. The plugin credits
-aliases and excludes the active chat from the sample.
+Partial matches must cover at least half the terms with positive weight.
+The sum of their squared weights must reach the largest individual squared
+weight in the query. This stops several common words from drowning out a
+rare one. An alias cannot claim more weight than its rarest translated
+word. Numbered terms must match exactly on the same line.
 
-Terms with digits must match exactly within the shorter window. The
-plugin skips examples marked with phrases like “if I mention…” or
-“for example…”. Incidental mentions can still match.
+Without archive statistics the plugin keeps all query terms. For partial
+matches with at least four candidates and three words, it estimates
+frequencies from the returned sources and requires half the total weight.
 
 ### Semantic matches
 
@@ -123,15 +134,11 @@ lexical evidence can qualify a passage.
 
 ### Short topics
 
-When normal keyword matching finds nothing, a short query can still give
-one pointer. A single topic word must appear in both a conversation title
-or note filename and a message or note body. The word can be a configured
-translation. It needs at least eight letters, or five with an internal
-lowercase-to-uppercase transition. A two-word topic can also match a
-titled name plus a nearby word with different accents or a final `e`, `s`
-or `es` (for example, `UniFi alert` and `alerte UniFi`). The name must
-match exactly apart from case. Only one returned source may qualify.
-These matches always send IDs alone.
+For a single non-code term, keyword recall requires one qualifying source.
+The term or its alias must appear in both a title or note filename and
+a message or note body. If the prompt itself is just one term, it must
+match the whole title or filename stem. The plugin sends IDs alone.
+There is no minimum word length or capitalization requirement.
 
 ## Hybrid references
 
@@ -146,32 +153,28 @@ With two [local daemons](daemon.md#hybrid-search), set:
 }
 ```
 
-After the [usual prompt checks](#eligible-prompts), the plugin looks for
-two distinct subject words, a distinctive name or a subject with a number
-or code. Generic terms like “other” and “difference” don't count. A phrase
-like “project status” needs a more specific subject. The local encoder
-receives the prompt without file mentions or clipboard labels.
+The local encoder receives the [eligible prompt](#eligible-prompts)
+without file mentions or clipboard labels. A one-word prompt follows the
+[short topic rule](#short-topics). Otherwise the plugin applies the
+[hybrid ranking rules](#experimental-hybrid-recall) with extra checks:
 
-The plugin applies the [hybrid ranking rules](#experimental-hybrid-recall)
-with extra checks on the matching passage:
-
-- A user question alone (marked with `?`) needs keyword evidence and all
-  subject words close together on one line, with at least two such words.
-  Other user-only passages can also qualify with keyword evidence and two
-  shared subject words (one for a single-word subject). An exact keyword
-  match on an alphanumeric code suffices in either case.
-- Terse replies need keyword evidence and a specific word in common with
-  the prompt. A specific word plus a numeric value can stand on its own.
-- Without a shared specific word (for example, in a translation), a passage
-  needs a specific subject of its own and more than user text. The preset
-  requires the top vector hit. If the runner-up is present, the prompt
-  needs at least four words and the winner must lead by 0.04 cosine.
-  Custom models use their [profile thresholds](search.md#candidates-for-automatic-recall).
+- A passage containing only user text needs at least two nearby subject
+  words covering the full topic and either keyword evidence or the full
+  prompt phrase. An exact keyword hit on a mixed letter-and-number code
+  also qualifies.
+- Other passages need overlapping subject words with enough coverage and
+  keyword or proximity evidence. Without statistics they must share at
+  least half the subject words.
+- A translation can qualify without overlap. It needs more than user text
+  and at least two distinct words. With the port preset the winning source
+  must lead its collection's visible runner-up and the other collections'
+  returned winners by at least 0.04 cosine. Custom models use their
+  [profile thresholds](search.md#candidates-for-automatic-recall).
 
 References are optional. Open one only if it could fill a gap in the current
 conversation. By default the plugin sends one qualifying reference to the
 model provider: the library, source ID or note path and an optional
-message ID. A second needs all subject words close together (at least
+message or context ID. A second needs all subject words close together (at least
 two) or an exact code.
 With the preset, the top two vector hits in a collection can also qualify
 within 0.01 cosine of each other if both passages have keyword support,
@@ -183,10 +186,9 @@ Omit `port`, `embeddingProfile` and `recallAliases`.
 The plugin reserves a quarter of the remaining lookup time for keyword
 fallback, up to 100 ms. If the encoder or vector reader is unavailable,
 busy, disconnected or times out, the plugin tries keywords on `socket`
-within the original deadline. Partial keyword matches must still cover
-a specific subject word when present. A successful search with weak or empty
-results ends the lookup. Manual tools keep their existing routing and
-timeouts.
+within the original deadline. The same keyword rules apply.
+A successful search with weak or empty results ends the lookup.
+Manual tools keep their existing routing and timeouts.
 
 ## Experimental hybrid recall
 
@@ -202,7 +204,7 @@ Use this `options` object:
 
 Omit `port`, `embeddingProfile` and `recallAliases`. Each eligible turn sends
 the latest prompt without file mentions to the local encoder. This mode
-skips the conversational word lists. The same credential checks, session
+skips the archive frequency check. The same credential checks, session
 checks, 1,024-byte prompt limit and [time budget](#time-budget) still apply.
 The plugin leaves the prompt alone if the lookup fails.
 
@@ -213,10 +215,11 @@ historical data. A topical match can still be irrelevant or out of date.
 
 An exact alphanumeric code takes priority. Numbers in a prompt must
 occur together on a single line. Otherwise the plugin ranks passages
-by cosine similarity with a bonus for an exact phrase. With the preset, weaker
-matches need support from a shared long or mixed-case word, or a clear lead
-over the next result. The plugin discards user-only passages containing
-one word or a copy of the prompt. The preset lowers the threshold for
+by cosine similarity with a bonus for an exact phrase. For the port
+preset, a score of 0.80 qualifies, or 0.75 with a lead of at least 0.04
+over the collection's runner-up. An exact keyword phrase of at least
+two words can qualify independently. The plugin discards user-only
+passages containing one word or a copy of the prompt. The preset lowers the threshold for
 the previous turn's first suggestion if it wins the new vector search in
 its collection. It can also take the second slot if it still qualifies on its
 own. Previous turns stay out of the encoder input by default.
@@ -227,17 +230,17 @@ Set `"followupRecall": true` alongside `autoRecall` to let a short
 question borrow the subject of the preceding user prompt. It defaults
 to `false` and has no effect when automatic recall is off.
 
-For example, after “My ski boots”, “Which size?” can search for
-`ski boots size`. After “Mes chaussures de ski”, “Et la taille ?”
-can search for `chaussures ski taille`. Keyword searches only use context
-when the question lacks a standalone topic. They keep the preceding
-topic's aliases and return IDs alone for contextual matches.
+The plugin can pair a punctuated fragment with the previous prompt.
+It uses only letters, combining marks and spaces before the final
+sentence punctuation. It requires at least two words and fewer words
+than the previous prompt. The limit is two words or the square root
+of the previous word count, whichever is larger. This heuristic can
+miss a follow-up or pair an unrelated short statement.
 
-**In either hybrid mode, the local encoder can receive both
-prompts**, separated by a newline. Only `experimental-hybrid` also allows context
-for a multi-term topic with fewer than two distinctive terms, such as
-“And the other group?” When follow-up recall is on, only a contextual
-question can promote the previous winner.
+Keyword searches keep the previous prompt's aliases and return IDs alone
+for contextual matches. **In either hybrid mode, the local encoder can
+receive both prompts**, separated by a newline. With follow-up recall
+enabled, only a contextual turn can promote the previous winner.
 
 The plugin checks both prompt IDs and text hashes against the same
 session and removes file mentions and clipboard labels from each.
@@ -247,11 +250,6 @@ the pair, as does a turn where `memory_read` was unavailable.
 A contextual question cannot pass its subject to a third turn.
 The cache keeps no prompt text. A pair shares one [time budget](#time-budget).
 
-The heuristic looks for a question ending in `?` with two to nine short
-words. It skips numbers, most capitalized names and words longer than
-seven letters. The previous prompt must fit within 32 words and the
-combined query within 1,024 UTF-8 bytes before keyword extraction.
-This can miss follow-ups without punctuation. A new question with short
-words can also pick up an unrelated subject.
-See the [replay results](../bench/README.md#what-the-plugin-suggested)
-for how often this helped and when it suggested the wrong chat.
+The previous prompt must fit within 32 words and the combined query
+within 1,024 UTF-8 bytes. See the [replay results](../bench/README.md#what-the-plugin-suggested)
+for the limitations of automatic pairing.

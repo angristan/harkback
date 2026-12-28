@@ -70,9 +70,16 @@ priv struct Match {
 }
 
 @derive(std.Json)
+priv struct TermFrequency { term: str, documents: u64 = 0 }
+
+@derive(std.Json)
+priv struct Corpus { documents: u64 = 0, terms: Vec<TermFrequency> = [] }
+
+@derive(std.Json)
 priv struct Results {
     hits: Vec<Match> = []
     @std.Json(omit_empty: true) literal: Option<bool> = .None
+    @std.Json(omit_empty: true) corpus: Option<Corpus> = .None
 }
 
 // In a mixed library BM25 and fusion scores have different scales.
@@ -126,12 +133,33 @@ priv fn reader_for(mut readers: Vec<Reader>, root: str) -> u64
     readers.len() - 1
 }
 
+priv fn add_corpus(index: tallyho.Index, mut corpus: Option<Corpus>, deadline: u64) fails { tallyho.Error } {
+    // Drop the whole aggregate if any collection exceeds its inspection budget.
+    // The request deadline still applies independently of Tallyho's limits.
+    let .Some(total) = std.mem.replace(mut corpus, .None) else { return }
+    let field = tallyho.field_stats(index, "body")?
+    total.documents += field.documents
+    for item in mut total.terms {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+        let stats = tallyho.term_stats(index, "body", item.term) catch {
+            tallyho.Error.Limit => return,
+            e => fail e,
+        }
+        item.documents += stats.documents
+    }
+    corpus = .Some(move total)
+}
+
 priv fn library_lookup(mut readers: Vec<Reader>, reuse: bool, root: str, state: State,
-                       q: tallyho.PassageQuery, rerank: bool = false) -> SearchPage
+                       q: tallyho.PassageQuery, mut corpus: Option<Corpus>, deadline: u64,
+                       rerank: bool = false) -> SearchPage
     needs { std.sys.Fs } fails { tallyho.Error } {
-    if !reuse { return lookup(root, state, q, rerank)? }
+    if !reuse && corpus.is_none() { return lookup(root, state, q, rerank)? }
     let at = reader_for(mut readers, root)?
-    search_index(readers[at].index, state, q, rerank)?
+    let page = search_index(readers[at].index, state, q, rerank)?
+    if corpus.is_some() { add_corpus(readers[at].index, mut corpus, deadline)? }
+    if !reuse { close_reader(readers.swap_remove(at) catch { _ => fail tallyho.Error.Corrupt }) }
+    move page
 }
 
 priv fn suggest(lib: Library, query: str, encoder: Encoder) -> Results
@@ -240,6 +268,13 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     let lexical = request.clone()
     lexical.second_match = true
     let results = Results {}
+    if suggesting && request.lexical.clauses.len() <= 32 {
+        let corpus = Corpus {}
+        for clause in request.lexical.clauses {
+            corpus.terms.push(TermFrequency { term: clause.text.clone() })
+        }
+        results.corpus = .Some(move corpus)
+    }
     for item in lib.sources {
         if context.deadline != std.u64.MAX && std.perf.now_ns() >= context.deadline { fail tallyho.Error.Limit }
         let state = bound_state(item)?
@@ -252,8 +287,11 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             }
             request.embedding = context.embedding.clone()
         }
-        let page = if mixed && item.lexical_only { library_lookup(mut readers, reuse, item.cache, state, lexical)? }
-                   else { library_lookup(mut readers, reuse, item.cache, state, request, rerank)? }
+        let page = if mixed && item.lexical_only {
+            library_lookup(mut readers, reuse, item.cache, state, lexical, mut results.corpus, context.deadline)?
+        } else {
+            library_lookup(mut readers, reuse, item.cache, state, request, mut results.corpus, context.deadline, rerank)?
+        }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
             let score = if encoder.space.is_empty() || mixed { 1.0 / (61 + i).to_f64() }

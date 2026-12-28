@@ -8,17 +8,19 @@ priv struct Recall {
     passages: Vec<tallyho.PassageChunk>
 }
 
-priv fn numbered(text: str) -> bool {
-    for i in 0..text.len() {
-        if std.text.is_ascii_digit(text.byte(i)) { return true }
+// Tallyho's simple tokenizer keeps only Unicode alphanumeric characters.
+// Within these tokens, non-alphabetic characters are numbers.
+priv fn numbered(token: tallyho.Token) -> bool {
+    for scalar: u32 in token.text.chars() {
+        if !std.text.is_alphabetic(std.text.Char(scalar)) { return true }
     }
     false
 }
 
-priv fn identifier(text: str) -> bool {
-    if !numbered(text) { return false }
-    for i in 0..text.len() {
-        if std.text.is_ascii_alpha(text.byte(i)) { return true }
+priv fn identifier(token: tallyho.Token) -> bool {
+    if !numbered(token) { return false }
+    for scalar: u32 in token.text.chars() {
+        if std.text.is_alphabetic(std.text.Char(scalar)) { return true }
     }
     false
 }
@@ -27,7 +29,7 @@ priv fn identifier(text: str) -> bool {
 priv fn references_match(words: Vec<tallyho.Token>, passage: str) -> bool fails { tallyho.Error } {
     let tokens = tallyho.tokenize(passage, tallyho.Tokenizer {})?
     for word in words {
-        if numbered(word.text) && !(tokens.any { t => t.text == word.text }) { return false }
+        if numbered(word) && !(tokens.any { t => t.text == word.text }) { return false }
     }
     true
 }
@@ -64,12 +66,9 @@ priv fn recall(root: str, query: str, encoder: Encoder) -> str
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let words = tallyho.tokenize(query, tallyho.Tokenizer {})?
-    let code = words.len() == 1 && identifier(words[0].text)
-    if !code {
-        let en = tallyho.with_stopwords(tallyho.Tokenizer {}, "en")?
-        let content = tallyho.tokenize(query, tallyho.with_stopwords(en, "fr")?)?
-        if content.len() < 2 { return "" }
-    }
+    let .Some(first) = words.get_view(0) else { return "" }
+    let code = words.len() == 1 && identifier(first)
+    if !code && !(words.any { word => word.text != first.text }) { return "" }
     let semantic = !encoder.space.is_empty() && !code
     let q = tallyho.PassageQuery { scope: "local", k: 2, context: 0, second_match: true }
     if !semantic {
