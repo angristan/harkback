@@ -43,8 +43,8 @@ significant words or distinctive single words such as `toothpaste` and
 `dentifrice`. The plugin accepts up to 64 pairs of 96 UTF-8 bytes per
 entry and adds up to three alternate phrases per lookup.
 
-By default, matching uses keywords. If you configure a CLI `port`, the
-local encoder receives the extracted terms and matching aliases for
+By default, matching uses keywords. With CLI `embeddingProfile` or `port`,
+the local encoder receives the extracted terms and matching aliases for
 hybrid search. Socket users can opt into [hybrid references](#hybrid-references).
 
 ## Eligible prompts
@@ -114,8 +114,12 @@ plugin skips examples marked with phrases like “if I mention…” or
 ### Semantic matches
 
 For a query without numbers, similarity alone can supply a reference.
-The best vector hit must score at least 0.80 cosine and lead the runner-up
-by at least 0.05. Both must appear in that collection's returned candidates.
+With the EmbeddingGemma preset, the best vector hit must score at least
+0.80 cosine and lead the runner-up by at least 0.05. Both must appear in
+that collection's returned candidates. For custom models, the profile's
+[recall thresholds](search.md#candidates-for-automatic-recall) replace the
+preset rules here and in both hybrid modes. Without those thresholds, only
+lexical evidence can qualify a passage.
 
 ### Short topics
 
@@ -147,7 +151,7 @@ the prompt without file mentions or clipboard labels to the vector daemon.
 It ranks the results with the [hybrid rules](#experimental-hybrid-recall).
 The model provider receives up to two source references, including note
 paths and optional message IDs. Titles and excerpts stay local until read.
-Omit `port` and `recallAliases`.
+Omit `port`, `embeddingProfile` and `recallAliases`.
 
 The plugin reserves a quarter of the remaining lookup time for keyword
 fallback, up to 100 ms. If the encoder or vector reader is unavailable,
@@ -168,8 +172,8 @@ Use this `options` object:
 }
 ```
 
-Omit `port` and `recallAliases`. Each eligible turn sends the latest
-prompt, minus file mentions, to the daemon's local encoder. This mode
+Omit `port`, `embeddingProfile` and `recallAliases`. Each eligible turn sends
+the latest prompt without file mentions to the local encoder. This mode
 skips the conversational word lists. The same credential checks, session
 checks, 1,024-byte prompt limit and [time budget](#time-budget) still apply.
 The plugin leaves the prompt alone if the lookup fails.
@@ -181,12 +185,12 @@ historical data. A topical match can still be irrelevant or out of date.
 
 An exact alphanumeric code takes priority. Numbers in a prompt must
 occur together on a single line. Otherwise the plugin ranks passages
-by cosine similarity with a bonus for an exact phrase. Weaker matches
-need support from a shared long or mixed-case word, or a clear lead
+by cosine similarity with a bonus for an exact phrase. With the preset, weaker
+matches need support from a shared long or mixed-case word, or a clear lead
 over the next result. The plugin discards user-only passages containing
-one word or a copy of the prompt. The previous turn's first suggestion
-can qualify at a lower threshold if it wins the new vector search in its
-collection. It can also take the second slot if it still qualifies on its
+one word or a copy of the prompt. The preset lowers the threshold for
+the previous turn's first suggestion if it wins the new vector search in
+its collection. It can also take the second slot if it still qualifies on its
 own. Previous turns stay out of the encoder input by default.
 
 ## Experimental follow-up recall

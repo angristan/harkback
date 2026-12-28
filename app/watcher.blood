@@ -62,17 +62,17 @@ priv fn attach_once(mut w: watch.Watch, mut roots: Set<str>, path: str) -> bool 
 
 // Keep the full-rescan deadline across watcher rebuilds and timed fallback.
 // Return the next incremental retry deadline, if one is needed.
-priv fn refresh_due(item: Collection, port: u64, mut full_at: u64) -> u64
+priv fn refresh_due(item: Collection, encoder: Encoder, mut full_at: u64) -> u64
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client, std.sys.Clock } fails { tallyho.Error } {
     let full = std.sys.Clock.now() >= full_at
-    let ok = refresh_one(item, full, port)?
+    let ok = refresh_one(item, full, encoder)?
     let done = std.sys.Clock.now()
     if full { full_at = done + (if ok { 86_400u64 } else { 60u64 }) * SECOND }
     if ok { std.u64.MAX } else { done + 60 * SECOND }
 }
 
 // True when coverage was lost and roots need a moment to settle.
-priv fn listen(lib: Library, seconds: u64, port: u64, mut full_at: Vec<u64>) -> bool
+priv fn listen(lib: Library, seconds: u64, encoder: Encoder, mut full_at: Vec<u64>) -> bool
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, http.Client }
     fails { tallyho.Error, std.sys.IoError } {
     // Separate recursive source trees from shallow parent watches. Watching
@@ -127,7 +127,7 @@ priv fn listen(lib: Library, seconds: u64, port: u64, mut full_at: Vec<u64>) -> 
                     (try std.sys.Fs.stat(targets[i].path)).ok()
                 }
                 if now >= full_at[i] || stamp.is_none() || stamp != targets[i].previous {
-                    targets[i].due = refresh_due(lib.sources[i], port, mut full_at[i])?
+                    targets[i].due = refresh_due(lib.sources[i], encoder, mut full_at[i])?
                     targets[i].retrying = targets[i].due != std.u64.MAX
                     targets[i].previous = if targets[i].retrying { .None } else { stamp }
                 } else {
@@ -170,17 +170,17 @@ priv fn listen(lib: Library, seconds: u64, port: u64, mut full_at: Vec<u64>) -> 
     false
 }
 
-priv fn watch_library(lib: Library, seconds: u64, port: u64)
+priv fn watch_library(lib: Library, seconds: u64, encoder: Encoder)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.os.Libc, http.Client } fails { tallyho.Error } {
     if seconds < 5 || seconds > 86400 { fail .Invalid }
     let full_at = Vec.filled<u64>(lib.sources.len(), std.sys.Clock.now() + 86_400 * SECOND)
     while true {
-        let lost = listen(lib, seconds, port, mut full_at) catch {
+        let lost = listen(lib, seconds, encoder, mut full_at) catch {
             std.sys.IoError {} => {
                 std.sys.Stdio.eprintln("harkback: filesystem watcher unavailable; falling back to timed sync")
                 let retry = std.num.min(seconds, 300u64)
                 for i in 0..lib.sources.len() {
-                    if refresh_due(lib.sources[i], port, mut full_at[i])? != std.u64.MAX {
+                    if refresh_due(lib.sources[i], encoder, mut full_at[i])? != std.u64.MAX {
                         retry = std.num.min(retry, 60u64)
                     }
                 }

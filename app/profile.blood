@@ -1,0 +1,85 @@
+namespace harkback
+
+// The port shorthand keeps the original EmbeddingGemma cache identity.
+priv const PROVIDER: str = "embeddinggemma-2-litert-ptl-v1"
+priv const SPACE: str = "embeddinggemma-2-litert-ptl-v1/search-v1/512-i8"
+priv const WIDTH: u64 = 512
+priv const BATCH: u64 = 8
+priv const MIN_COSINE: f64 = 0.80
+priv const MIN_LEAD: f64 = 0.05
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Thresholds { minCosine: f64, minLead: f64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Profile {
+    port: u64
+    model: str
+    dimensions: u64
+    revision: str = ""
+    path: str = "/v1/embeddings"
+    documentPrefix: str = ""
+    queryPrefix: str = ""
+    indexDimensions: Option<u64> = .None
+    storage: str = "i8"
+    batchSize: u64 = BATCH
+    recall: Option<Thresholds> = .None
+}
+
+// An empty space selects lexical search. Workers get an immutable snapshot
+// of the resolved profile, never a path supplied by a socket client.
+priv struct Encoder {
+    space: str = ""
+    profile: Profile = Profile { port: 0, model: "", dimensions: 0 }
+    width: u64 = 0
+    storage: tallyho.EmbeddingStorage = .I8
+}
+
+priv fn gemma(port: u64) -> Encoder {
+    Encoder { space: SPACE, width: WIDTH, profile: Profile {
+        port, model: PROVIDER, dimensions: 768, documentPrefix: "title: none | text: ",
+        queryPrefix: "task: search result | query: ", recall: .Some(Thresholds { minCosine: MIN_COSINE, minLead: MIN_LEAD })
+    } }
+}
+
+priv fn configured(move p: Profile) -> Encoder fails { tallyho.Error } {
+    let width = p.indexDimensions ?? p.dimensions
+    if p.port == 0 || p.port > 65535 || p.model.trim().is_empty() || p.model.len() > 1024 ||
+       width == 0 || width > p.dimensions || p.dimensions > 16384 ||
+       p.batchSize == 0 || p.batchSize > BATCH { fail .Invalid }
+    // Only the path can vary. Never interpret a URL, query or fragment.
+    if !p.path.starts_with("/") || p.path.starts_with("//") { fail .Invalid }
+    for i in 0..p.path.len() {
+        let b = p.path.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' && b != '.' { fail .Invalid }
+    }
+    if p.recall is .Some(t) {
+        if !t.minCosine.is_finite() || !t.minLead.is_finite() || t.minCosine <= 0.0 ||
+           t.minCosine > 1.0 || t.minLead < 0.0 || t.minLead > t.minCosine { fail .Invalid }
+    }
+    let storage: tallyho.EmbeddingStorage = match p.storage {
+        "i8" => .I8, "f32" => .F32, "f64" => .F64, _ => fail tallyho.Error.Invalid,
+    }
+    // Routing, batching and selection policy can change without altering
+    // a single coordinate. Serialize fields separately to avoid collisions.
+    let fields: Vec<str> = [p.model.clone(), p.revision.clone(), "${p.dimensions}", "$width",
+                            p.storage.clone(), p.documentPrefix.clone(), p.queryPrefix.clone()]
+    let space = "local-v1/${digest(std.json.encode(fields))}"
+    // Tallyho's 32 KiB passage limit includes the model, field and frame header.
+    let probe = tallyho.Embedding { field: "dense", model: space.clone(), values: Vec.filled<f64>(width, 1.0) }
+    let field = tallyho.embedding_field_as(probe, storage)?
+    let .Bytes(bytes) = field.value else { fail .Invalid }
+    if bytes.len() > 32768 { fail .Limit }
+    Encoder { space: move space, width, storage, profile: move p }
+}
+
+priv fn encoder_arg(text: str) -> Encoder needs { std.sys.Fs } fails { tallyho.Error } {
+    if !text.starts_with("@") { return gemma(port_number(text)?) }
+    let path = std.text.strip_prefix(text, "@") catch { _ => fail tallyho.Error.Invalid }
+    if path.is_empty() || path.contains("\u{0000}") { fail .Invalid }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 16_384) catch { _ => fail tallyho.Error.Io }
+    let profile = std.json.decode_bytes<Profile>(raw.view_of()) catch { _ => fail tallyho.Error.Invalid }
+    configured(move profile)?
+}

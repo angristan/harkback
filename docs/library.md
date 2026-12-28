@@ -56,8 +56,10 @@ from `passage.parts` instead of `body`.
 `find` returns up to five hits. It interleaves collections by keyword rank
 and uses the local score to break ties. `explore-all` also shows neighboring
 passages and a second match when available. For [vector indexes](search.md),
-use `--semantic PORT` to compare cosines or `--hybrid PORT` to combine both
-rankings. Both modes encode the query once.
+use `--semantic ENCODER` to compare cosines or `--hybrid ENCODER` to combine both
+rankings. Both modes encode the query once. `ENCODER` is an
+[embedding profile](search.md#embedding-profiles) such as `@encoder.json`
+or a port number for the EmbeddingGemma 2 preset.
 
 If the keyword parser rejects an unquoted query such as `/train`, both
 commands retry once with literal keywords and set `literal: true`. The limit
@@ -123,11 +125,11 @@ For paraphrases, try [hybrid search](search.md#hybrid-search).
 ## Search one cache
 
 ```text
-harkback sync    ROOT ADAPTER.lua SOURCE [--embed PORT]
-harkback rescan  ROOT ADAPTER.lua SOURCE [--embed PORT]
-harkback search  ROOT QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]
-harkback explore ROOT QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]
-harkback recall  ROOT QUERY [--semantic PORT]
+harkback sync    ROOT ADAPTER.lua SOURCE [--embed ENCODER]
+harkback rescan  ROOT ADAPTER.lua SOURCE [--embed ENCODER]
+harkback search  ROOT QUERY [--semantic ENCODER | --hybrid ENCODER [--weights L:V]]
+harkback explore ROOT QUERY [--semantic ENCODER | --hybrid ENCODER [--weights L:V]]
+harkback recall  ROOT QUERY [--semantic ENCODER]
 ```
 
 Keyword and hybrid queries accept apostrophes and hyphens inside words.

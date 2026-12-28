@@ -149,9 +149,23 @@ function socketPath(path: unknown) {
   return path
 }
 
-function configure({ socket, hybridSocket, binary, library, port }: Record<string, unknown>) {
+export function encoderArgument({ port, embeddingProfile }: Record<string, unknown>): string | undefined {
+  if (embeddingProfile !== undefined) {
+    if (port !== undefined || !absolute(embeddingProfile)) throw new Error("Use an absolute Harkback embeddingProfile path or a port.")
+    return "@" + embeddingProfile
+  }
+  if (port === undefined) return
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("Invalid Harkback embedding port.")
+  }
+  return String(port)
+}
+
+function configure(options: Record<string, unknown>) {
+  const { socket, hybridSocket, binary, library } = options
+  const encoder = encoderArgument(options)
   if (socket !== undefined) {
-    if (port !== undefined) throw new Error("Harkback socket mode does not support an embedding port.")
+    if (encoder !== undefined) throw new Error("Configure the encoder on the Harkback daemon.")
     return {
       socket: socketPath(socket),
       hybridSocket: hybridSocket === undefined ? undefined : socketPath(hybridSocket),
@@ -161,10 +175,7 @@ function configure({ socket, hybridSocket, binary, library, port }: Record<strin
   if (!absolute(binary) || !absolute(library)) {
     throw new Error("Harkback requires absolute binary and library paths.")
   }
-  if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)) {
-    throw new Error("Invalid Harkback embedding port.")
-  }
-  return { binary, library, port }
+  return { binary, library, encoder }
 }
 
 export function createLookup(options: Record<string, unknown>) {
@@ -189,8 +200,8 @@ export function createLookup(options: Record<string, unknown>) {
         stdout = await socketExchange(config.socket, [command, ...args], deadline, signal)
       } else {
         if (command === "suggest-hybrid") throw new Error()
-        const { binary, library, port } = config
-        const flags = suggest ? (port === undefined ? [] : ["--hybrid", String(port)]) : args
+        const { binary, library, encoder } = config
+        const flags = suggest ? (encoder === undefined ? [] : ["--hybrid", encoder]) : args
         const pending = exec(binary, [command, library, ...flags], {
           cwd: "/",
           env: { LANG: "C.UTF-8" },

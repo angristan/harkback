@@ -18,6 +18,7 @@ export type Hit = {
   passage: Passage
   other_passage?: Passage
   second_match?: { passage: Passage }
+  profileVector?: Evidence & { eligible: boolean }
   vector?: Evidence
   lexical?: Evidence
 }
@@ -225,7 +226,7 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
   let best: Candidate | undefined
   for (const p of [hit.passage, hit.other_passage, hit.second_match?.passage]) {
     if (!p) continue
-    const related = semantic && hit.vector?.ordinal === p.ordinal
+    const related = semantic && (hit.profileVector ?? hit.vector)?.ordinal === p.ordinal
     const bytes = Buffer.from(p.text)
     let offset = 0
     for (const part of p.parts) {
@@ -325,9 +326,9 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
     // Fusion can omit the vector runner-up. Without it, abstain from
     // semantic-only suggestions because the lead is unknown.
     const vector = hit.vector
-    const semantic = vector?.rank === 1 && vector.score >= 0.80 &&
+    const semantic = hit.profileVector?.eligible ?? (vector?.rank === 1 && vector.score >= 0.80 &&
       hits.some(other => other.library === hit.library && other.vector?.rank === 2 &&
-        vector.score - other.vector.score >= 0.05)
+        vector.score - other.vector.score >= 0.05))
     const item = evidence(hit, terms, extra, semantic, { covers })
     if (item) ranked.push(item)
     else if (pair && !ranked.length) {
@@ -421,7 +422,8 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
           (body.length < 2 || echoes.has(body.join(" "))))) continue
       const lines = p.text.split(/\r?\n/).map(words)
       if (codes.length && !lines.some(line => codes.every(code => line.includes(code)))) continue
-      const cosine = hit.vector?.ordinal === p.ordinal ? hit.vector.score : 0
+      const vector = hit.profileVector ?? hit.vector
+      const cosine = vector?.ordinal === p.ordinal ? vector.score : 0
       const lexical = hit.lexical?.ordinal === p.ordinal
       const exact = lexical && lines.some(line => ` ${line.join(" ")} `.includes(phrase))
       const code = lexical && identifier
@@ -432,10 +434,12 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
       // Reconfirm a follow-up against the current passage. A topic switch
       // cannot pull in a previous winner from the cache alone.
       const repeat = winner && key(hit) === previous && cosine >= 0.70
-      const semantic = tokens.some(w => w.length >= 4) &&
-        (repeat || cosine >= 0.8 || (cosine >= 0.75 && lead) || (cosine >= 0.68 && supported))
+      const calibrated = hit.profileVector === undefined
+        ? repeat || cosine >= 0.8 || (cosine >= 0.75 && lead) || (cosine >= 0.68 && supported)
+        : hit.profileVector.eligible && hit.profileVector.ordinal === p.ordinal
+      const semantic = tokens.some(w => w.length >= 4) && calibrated
       if (!code && !semantic && !(exact && (supported || tokens.length >= 2 && phrase.length >= 12))) continue
-      const value = code ? 2 : cosine + (exact ? 0.05 : 0)
+      const value = code ? 2 : (hit.profileVector && !calibrated ? 0 : cosine) + (exact ? 0.05 : 0)
       if (value <= score) continue
       score = value
       message = p.parts.length === 1 && ["user", "assistant"].includes(p.parts[0].role)

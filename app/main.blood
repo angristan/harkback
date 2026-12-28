@@ -140,7 +140,7 @@ priv fn scan_source(input: str, path: str, mut vm: lua.Vm, config: lua.Value, ol
     scan_db(path, mut vm, config, old, mut next, mut report)?
 }
 
-priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
+priv fn sync(root: str, adapter: str, source_path: str, full: bool, encoder: Encoder)
     -> Report needs { std.sys.Clock, std.sys.Fs, std.sys.Process, http.Client } fails { SnapshotBusy, tallyho.Error, EncoderError } {
     let path = std.sys.Fs.resolve(source_path) catch { _ => fail tallyho.Error.Io }
     let info = std.sys.Fs.stat(path) catch { _ => fail tallyho.Error.Io }
@@ -161,9 +161,8 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     let fd = std.sys.Fs.open("$root/sync.lock", .ReadWriteCreateNoFollow) catch { _ => fail tallyho.Error.Io }
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => fail tallyho.Error.Io }
-    let encoder = if port == 0 { "" } else { SPACE }
-    let old = load(root, path, directory, encoder)?
-    let next = State { adapter: digest(script), database: path.clone(), directory, encoder }
+    let old = load(root, path, directory, encoder.space)?
+    let next = State { adapter: digest(script), database: path.clone(), directory, encoder: encoder.space.clone() }
     let report = Report {}
     let index = "$root/index"
     if full {
@@ -188,14 +187,14 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
         }
         return move report
     }
-    if port != 0 {
-        batch.model = SPACE
-        batch.dimensions = WIDTH
-        batch.storage = .I8
+    if !encoder.space.is_empty() {
+        batch.model = encoder.space.clone()
+        batch.dimensions = encoder.width
+        batch.storage = encoder.storage
     }
     let .Some(plan) = tallyho.plan_passages(index, batch)? else { fail .Uncertain }
     // Finish inference before invalidating the last searchable state.
-    let vectors = documents(port, tallyho.passage_plan(plan))?
+    let vectors = documents(encoder, tallyho.passage_plan(plan))?
     // Record all possible new IDs before publication. A retry reconciles both
     // inventories, even if the source changed again before the restart.
     let pending = Set.new<str>()
@@ -216,24 +215,24 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
     move report
 }
 
-priv fn search(root: str, query: str, port: u64, semantic: bool, explore: bool = false, weights: Weights = Weights {}) -> SearchPage
+priv fn search(root: str, query: str, encoder: Encoder, semantic: bool, explore: bool = false, weights: Weights = Weights {}) -> SearchPage
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore,
                                    lexical_weight: weights.lexical, vector_weight: weights.vector }
     if !semantic { q.lexical = tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })? }
-    retrieve(root, query, port, move q)?
+    retrieve(root, query, encoder, move q)?
 }
 
-priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery) -> SearchPage
+priv fn retrieve(root: str, query: str, encoder: Encoder, move q: tallyho.PassageQuery) -> SearchPage
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let state = saved(root)?
     if state.adapter.is_empty() { fail .Uncertain }
-    if port != 0 && (query.trim().is_empty() || query.len() > 4096) { fail tallyho.Error.Invalid }
-    if port != 0 && state.encoder != SPACE { fail tallyho.Error.Invalid }
+    if !encoder.space.is_empty() && (query.trim().is_empty() || query.len() > 4096) { fail tallyho.Error.Invalid }
+    if !encoder.space.is_empty() && state.encoder != encoder.space { fail tallyho.Error.Invalid }
     if state.generation == 0 && state.sources.is_empty() {
         return SearchPage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
-    if port != 0 { q.embedding = .Some(query_embedding(port, query)?) }
+    if !encoder.space.is_empty() { q.embedding = .Some(query_embedding(encoder, query)?) }
     lookup(root, state, q)?
 }
 
@@ -244,37 +243,37 @@ priv fn run(args: Vec<str>)
     let result = ""
     if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) && args[0] == "serve" {
         let seconds = std.text.parse_u64(args[3]) catch { _ => fail tallyho.Error.Invalid }
-        let port = if args.len() == 6 { port_number(args[5])? } else { 0 }
-        serve(library(args[1])?, args[2], seconds, port)?
+        let encoder = if args.len() == 6 { encoder_arg(args[5])? } else { Encoder {} }
+        serve(library(args[1])?, args[2], seconds, encoder)?
         return
     } else if args.len() >= 3 && args[0] == "query" {
         result = query_socket(args)?
     } else if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) &&
        (args[0] == "sync" || args[0] == "rescan") {
-        let port = if args.len() == 6 { port_number(args[5])? } else { 0 }
-        result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan", port)?)
+        let encoder = if args.len() == 6 { encoder_arg(args[5])? } else { Encoder {} }
+        result = std.json.encode(sync(args[1], args[2], args[3], args[0] == "rescan", encoder)?)
     } else if (args.len() == 3 || (args.len() == 5 && (args[3] == "--semantic" || args[3] == "--hybrid")) ||
                (args.len() == 7 && args[3] == "--hybrid" && args[5] == "--weights")) &&
               (args[0] == "search" || args[0] == "explore" || args[0] == "find" || args[0] == "explore-all") {
-        let port = if args.len() >= 5 { port_number(args[4])? } else { 0 }
-        let semantic = port != 0 && args[3] == "--semantic"
+        let encoder = if args.len() >= 5 { encoder_arg(args[4])? } else { Encoder {} }
+        let semantic = !encoder.space.is_empty() && args[3] == "--semantic"
         let weights = if args.len() == 7 { parse_weights(args[6])? } else { Weights {} }
         if args[0] == "search" || args[0] == "explore" {
-            result = std.json.encode(search(args[1], args[2], port, semantic, args[0] == "explore", weights)?)
+            result = std.json.encode(search(args[1], args[2], encoder, semantic, args[0] == "explore", weights)?)
         } else {
             let lib = library(args[1])?
             let ratio = if args.len() == 7 { weights } else { parse_weights(lib.weights)? }
-            result = std.json.encode(find_all(lib, args[2], port, semantic, args[0] == "explore-all", ratio)?)
+            result = std.json.encode(find_all(lib, args[2], encoder, semantic, args[0] == "explore-all", ratio)?)
         }
     } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--hybrid")) && args[0] == "suggest" {
-        let port = if args.len() == 4 { port_number(args[3])? } else { 0 }
+        let encoder = if args.len() == 4 { encoder_arg(args[3])? } else { Encoder {} }
         let lib = library(args[1])?
         let bytes = std.sys.Stdio.read_all_bytes(4096) catch { _ => fail tallyho.Error.Invalid }
         let query = std.text.from_utf8_slice(bytes.view_of()) catch { _ => fail tallyho.Error.Invalid }
-        result = std.json.encode(suggest(lib, query, port)?)
+        result = std.json.encode(suggest(lib, query, encoder)?)
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--semantic")) && args[0] == "recall" {
-        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
-        result = recall(args[1], args[2], port)?
+        let encoder = if args.len() == 5 { encoder_arg(args[4])? } else { Encoder {} }
+        result = recall(args[1], args[2], encoder)?
         if result.is_empty() { return }
     } else if args.len() == 3 && args[0] == "updates" {
         let readers = Vec.new_linear<Reader>()
@@ -284,27 +283,28 @@ priv fn run(args: Vec<str>)
         result = std.json.encode(read_from(library(args[1])?, args)?)
     } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--embed")) &&
               (args[0] == "sync-all" || args[0] == "rescan-all") {
-        let port = if args.len() == 4 { port_number(args[3])? } else { 0 }
-        if !refresh(library(args[1])?, args[0] == "rescan-all", port)? { fail tallyho.Error.Uncertain }
+        let encoder = if args.len() == 4 { encoder_arg(args[3])? } else { Encoder {} }
+        if !refresh(library(args[1])?, args[0] == "rescan-all", encoder)? { fail tallyho.Error.Uncertain }
         return
     } else if (args.len() == 3 || (args.len() == 5 && args[3] == "--embed")) && args[0] == "watch" {
-        let port = if args.len() == 5 { port_number(args[4])? } else { 0 }
+        let encoder = if args.len() == 5 { encoder_arg(args[4])? } else { Encoder {} }
         let seconds = std.text.parse_u64(args[2]) catch { _ => fail tallyho.Error.Invalid }
-        watch_library(library(args[1])?, seconds, port)?
+        watch_library(library(args[1])?, seconds, encoder)?
         return
     } else {
-        std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed PORT]")
-        std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
-        std.sys.Stdio.eprintln("       harkback recall ROOT QUERY [--semantic PORT]")
-        std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed PORT]")
-        std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed PORT]")
-        std.sys.Stdio.eprintln("       harkback serve LIBRARY SOCKET SECONDS [--embed PORT]")
+        std.sys.Stdio.eprintln("usage: harkback (sync|rescan) ROOT ADAPTER.lua SOURCE [--embed ENCODER]")
+        std.sys.Stdio.eprintln("       harkback (search|explore) ROOT QUERY [--semantic ENCODER | --hybrid ENCODER [--weights L:V]]")
+        std.sys.Stdio.eprintln("       harkback recall ROOT QUERY [--semantic ENCODER]")
+        std.sys.Stdio.eprintln("       harkback (sync-all|rescan-all) LIBRARY [--embed ENCODER]")
+        std.sys.Stdio.eprintln("       harkback watch LIBRARY SECONDS [--embed ENCODER]")
+        std.sys.Stdio.eprintln("       harkback serve LIBRARY SOCKET SECONDS [--embed ENCODER]")
         std.sys.Stdio.eprintln("       harkback query SOCKET (find|explore-all|find-hybrid|explore-hybrid|updates) QUERY")
         std.sys.Stdio.eprintln("       harkback query SOCKET (read|suggest|suggest-hybrid) [ARGS...]")
-        std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic PORT | --hybrid PORT [--weights L:V]]")
-        std.sys.Stdio.eprintln("       harkback suggest LIBRARY [--hybrid PORT] < QUERY")
+        std.sys.Stdio.eprintln("       harkback (find|explore-all) LIBRARY QUERY [--semantic ENCODER | --hybrid ENCODER [--weights L:V]]")
+        std.sys.Stdio.eprintln("       harkback suggest LIBRARY [--hybrid ENCODER] < QUERY")
         std.sys.Stdio.eprintln("       harkback updates LIBRARY QUERY")
         std.sys.Stdio.eprintln("       harkback read LIBRARY NAME SOURCE_ID [--message ID | --turn USER_ID | --context ID | --after ID] [--cursor NEXT]")
+        std.sys.Stdio.eprintln("       ENCODER is a local port (EmbeddingGemma 2) or @profile.json")
         fail tallyho.Error.Invalid
     }
     std.sys.Stdio.write_out("$result\n") catch { _ => fail tallyho.Error.Io }

@@ -35,14 +35,14 @@ test "reject the wrong model, missing rows, reordered indices and bad responses"
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/v1/embeddings", 200,
             std.json.encode(Response { model: "another", data: [unit_row(0, 0)] }))
-        assert (try query_embedding(1234, "test")).ok().is_none()
+        assert (try query_embedding(gemma(1234), "test")).ok().is_none()
         reply([unit_row(0, 0)])
-        assert (try encode(1234, ["a", "b"])).ok().is_none()
+        assert (try encode(gemma(1234), ["a", "b"])).ok().is_none()
         reply([unit_row(1, 0), unit_row(0, 1)])
-        assert (try encode(1234, ["a", "b"])).ok().is_none()
+        assert (try encode(gemma(1234), ["a", "b"])).ok().is_none()
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_post("/v1/embeddings", 503, "unavailable")
-        assert (try query_embedding(1234, "test")).ok().is_none()
+        assert (try query_embedding(gemma(1234), "test")).ok().is_none()
     }
 }
 
@@ -56,33 +56,33 @@ test "only new passages are sent, with distinct document and query prompts" {
         std.sys.Fs.write("$root/file.lua", std.bytes.of_str(adapter))?
         std.sys.Fs.write("$root/vault/a.md", std.bytes.of_str("bicycle"))?
         reply([unit_row(0, 0)])
-        let first = sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?
+        let first = sync("$root/cache", "$root/file.lua", "$root/vault", false, gemma(1234))?
         assert first.index.encoded == 1
         let sent = http.ClientStubCtrl.requests()
         assert sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
         let doc = Request { model: PROVIDER, input: ["title: none | text: bicycle"] }
         assert sent[0].body == http.ClientBody.Json { data: std.json.encode(doc) }
-        assert sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?.extracted == 0
-        assert sync("$root/cache", "$root/file.lua", "$root/vault", true, 1234)?.index.reused == 1
+        assert sync("$root/cache", "$root/file.lua", "$root/vault", false, gemma(1234))?.extracted == 0
+        assert sync("$root/cache", "$root/file.lua", "$root/vault", true, gemma(1234))?.index.reused == 1
         assert http.ClientStubCtrl.request_count() == 1
-        assert search("$root/cache", "cycling", 0, false)?.hits.is_empty()
-        let hits = search("$root/cache", "cycling", 1234, true)?.hits
+        assert search("$root/cache", "cycling", Encoder {}, false)?.hits.is_empty()
+        let hits = search("$root/cache", "cycling", gemma(1234), true)?.hits
         assert hits.len() == 1 && hits[0].source == "a.md" && hits[0].vector.is_some()
         let query = Request { model: PROVIDER, input: ["task: search result | query: cycling"] }
         assert http.ClientStubCtrl.requests()[1].body == http.ClientBody.Json { data: std.json.encode(query) }
-        let hybrid = search("$root/cache", "bicycle", 1234, false)?
+        let hybrid = search("$root/cache", "bicycle", gemma(1234), false)?
         assert hybrid.hits[0].lexical.is_some() && hybrid.hits[0].vector.is_some()
 
         let previous = std.sys.Fs.read_text("$root/cache/state.json")?
         http.ClientStubCtrl.clear_routes()
         std.sys.Fs.write("$root/vault/a.md", std.bytes.of_str("kayak"))?
-        assert (try sync("$root/cache", "$root/file.lua", "$root/vault", false, 0)).ok().is_none()
-        assert (try sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)).ok().is_none()
+        assert (try sync("$root/cache", "$root/file.lua", "$root/vault", false, Encoder {})).ok().is_none()
+        assert (try sync("$root/cache", "$root/file.lua", "$root/vault", false, gemma(1234))).ok().is_none()
         assert std.sys.Fs.read_text("$root/cache/state.json")? == previous
-        assert search("$root/cache", "bicycle", 0, false)?.hits.len() == 1
+        assert search("$root/cache", "bicycle", Encoder {}, false)?.hits.len() == 1
         std.sys.Fs.remove("$root/vault/a.md")?
-        assert sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?.removed == 1
-        assert search("$root/cache", "bicycle", 0, false)?.hits.is_empty()
+        assert sync("$root/cache", "$root/file.lua", "$root/vault", false, gemma(1234))?.removed == 1
+        assert search("$root/cache", "bicycle", Encoder {}, false)?.hits.is_empty()
     }
 }
 
@@ -98,7 +98,7 @@ test "a rejected second batch keeps all previous rows and a retry reconciles pen
         std.sys.Fs.write(adapter, std.bytes.of_str(FILE_ADAPTER))?
         std.sys.Fs.write("$vault/base.md", std.bytes.of_str("original"))?
         reply([unit_row(0, 0)])
-        let _ = sync(cache, adapter, vault, false, 1234)?
+        let _ = sync(cache, adapter, vault, false, gemma(1234))?
         let previous = std.sys.Fs.read_text("$cache/state.json")?
         for i in 0..9 {
             std.sys.Fs.write("$vault/$i.md", std.bytes.of_str("added $i"))?
@@ -108,13 +108,13 @@ test "a rejected second batch keeps all previous rows and a retry reconciles pen
         // The stub supplies eight rows for both batches. Only the first fits.
         reply(move rows)
         http.ClientStubCtrl.clear_requests()
-        assert (try sync(cache, adapter, vault, false, 1234)).ok().is_none()
+        assert (try sync(cache, adapter, vault, false, gemma(1234))).ok().is_none()
         assert http.ClientStubCtrl.request_count() == 2
         assert std.sys.Fs.read_text("$cache/state.json")? == previous
-        assert search(cache, "original", 0, false)?.hits.len() == 1
-        assert search(cache, "added", 0, false)?.hits.is_empty()
+        assert search(cache, "original", Encoder {}, false)?.hits.len() == 1
+        assert search(cache, "added", Encoder {}, false)?.hits.is_empty()
         std.sys.Fs.remove("$vault/8.md")?
-        assert sync(cache, adapter, vault, false, 1234)?.index.encoded == 8
+        assert sync(cache, adapter, vault, false, gemma(1234))?.index.encoded == 8
 
         // Recreate a crash between index publication and the state update.
         let interrupted = std.json.decode<State>(previous)?
@@ -123,11 +123,11 @@ test "a rejected second batch keeps all previous rows and a retry reconciles pen
         save("$cache/state.json", interrupted)?
         std.sys.Fs.remove("$vault/0.md")?
         http.ClientStubCtrl.clear_routes()
-        assert (try sync(cache, adapter, vault, false, 0)).ok().is_none()
-        let retry = sync(cache, adapter, vault, false, 1234)?
+        assert (try sync(cache, adapter, vault, false, Encoder {})).ok().is_none()
+        let retry = sync(cache, adapter, vault, false, gemma(1234))?
         assert retry.removed == 1 && retry.index.encoded == 0 && retry.index.reused == 8
         reply([unit_row(0, 0)])
-        let page = search(cache, "query", 1234, true)?
+        let page = search(cache, "query", gemma(1234), true)?
         assert page.hits[0].source == "base.md"
     }
 }
@@ -173,15 +173,15 @@ test "semantic recall keeps a citation and separates a miss from an encoder erro
         std.sys.Fs.write("$root/file.lua", std.bytes.of_str(FILE_ADAPTER))?
         std.sys.Fs.write("$root/vault/a.md", std.bytes.of_str("brass key AX714"))?
         reply([unit_row(0, 0)])
-        let _ = sync("$root/cache", "$root/file.lua", "$root/vault", false, 1234)?
-        let hit = std.json.decode<Recall>(recall("$root/cache", "unlock door", 1234)?)?
+        let _ = sync("$root/cache", "$root/file.lua", "$root/vault", false, gemma(1234))?
+        let hit = std.json.decode<Recall>(recall("$root/cache", "unlock door", gemma(1234))?)?
         assert hit.source == "a.md" && hit.passages[0].parts[0].message_id == "body"
-        assert recall("$root/cache", "unlock AX741", 1234)? == ""
+        assert recall("$root/cache", "unlock AX741", gemma(1234))? == ""
         reply([unit_row(0, 1)])
-        assert recall("$root/cache", "unrelated query", 1234)? == ""
+        assert recall("$root/cache", "unrelated query", gemma(1234))? == ""
         http.ClientStubCtrl.clear_routes()
-        assert (try recall("$root/cache", "unlock door", 1234)).ok().is_none()
-        assert !recall("$root/cache", "AX714", 1234)?.is_empty()
+        assert (try recall("$root/cache", "unlock door", gemma(1234))).ok().is_none()
+        assert !recall("$root/cache", "AX714", gemma(1234))?.is_empty()
     }
 }
 
@@ -198,18 +198,18 @@ test "one query vector ranks sources across both caches even with identical IDs"
             std.sys.Fs.create_dir(path)?
             std.sys.Fs.write("$path/shared.md", std.bytes.of_str("topic $i"))?
             reply([unit_row(0, i)])
-            let _ = sync(cache, "$root/file.lua", path, false, 1234)?
+            let _ = sync(cache, "$root/file.lua", path, false, gemma(1234))?
             lib.sources.push(Collection { name: "c$i", source: move path, cache: move cache, adapter: "$root/file.lua" })
         }
         reply([unit_row(0, 1)])
         http.ClientStubCtrl.clear_requests()
-        let found = find_all(lib, "search", 1234, true, false)?
+        let found = find_all(lib, "search", gemma(1234), true, false)?
         assert http.ClientStubCtrl.request_count() == 1
         assert found.hits.len() == 2 && found.hits[0].library == "c1"
         assert found.hits[1].library == "c0" && found.hits[0].source == found.hits[1].source
-        assert find_all(lib, "topic", 1234, false, true)?.hits.len() == 2
+        assert find_all(lib, "topic", gemma(1234), false, true)?.hits.len() == 2
         assert http.ClientStubCtrl.request_count() == 2
-        let candidates = suggest(lib, "topic", 1234)?
+        let candidates = suggest(lib, "topic", gemma(1234))?
         assert candidates.hits.len() == 2 && http.ClientStubCtrl.request_count() == 3
     }
 }
@@ -226,10 +226,10 @@ test "hybrid keeps both cited winners, flips the primary with weights and embeds
         let first = "bicycle ${std.text.repeat("x ", 764)}"
         std.sys.Fs.write("$path/rides.md", std.bytes.of_str("${first}tramway"))?
         reply([unit_row(0, 0), unit_row(1, 1)])
-        assert sync(cache, "$root/file.lua", path, false, 1234)?.index.encoded == 2
+        assert sync(cache, "$root/file.lua", path, false, gemma(1234))?.index.encoded == 2
         reply([unit_row(0, 1)])
         http.ClientStubCtrl.clear_requests()
-        let hits = search(cache, "bicycle", 1234, false)?.hits
+        let hits = search(cache, "bicycle", gemma(1234), false)?.hits
         let hit = hits[0]
         assert hit.passage.ordinal == 1 && hit.passage.text == "tramway"
         let .Some(other) = hit.other_passage else { assert false; return }
@@ -239,7 +239,7 @@ test "hybrid keeps both cited winners, flips the primary with weights and embeds
         let lib = Library { sources: [Collection {
             name: "notes", source: path.clone(), cache: cache.clone(), adapter: "$root/file.lua"
         }] }
-        let found = find_all(lib, "bicycle", 1234, false, true, parse_weights("2:1")?)?
+        let found = find_all(lib, "bicycle", gemma(1234), false, true, parse_weights("2:1")?)?
         let weighted = found.hits[0]
         assert weighted.passage.ordinal == 0
         assert weighted.other_passage is .Some(alt) && alt.ordinal == 1 && alt.text == "tramway"
@@ -247,15 +247,15 @@ test "hybrid keeps both cited winners, flips the primary with weights and embeds
         assert http.ClientStubCtrl.request_count() == 2
         assert !std.json.encode(found).contains("\"vector\":")
         lib.weights = "2:1"
-        let candidates = suggest(lib, "-bicycle", 1234)?
+        let candidates = suggest(lib, "-bicycle", gemma(1234))?
         let candidate = candidates.hits[0]
         assert candidate.passage.ordinal == 0
         assert candidate.other_passage is .Some(p) && p.ordinal == 1
         assert candidate.vector is .Some(v) && v.ordinal == 1 && v.score > 0.99
         assert std.json.encode(candidates).contains("\"vector\":")
-        assert search(cache, "tramway", 1234, false)?.hits[0].other_passage.is_none()
-        assert search(cache, "missing", 1234, false)?.hits[0].other_passage.is_none()
-        assert search(cache, "bicycle", 0, false)?.hits[0].other_passage.is_none()
+        assert search(cache, "tramway", gemma(1234), false)?.hits[0].other_passage.is_none()
+        assert search(cache, "missing", gemma(1234), false)?.hits[0].other_passage.is_none()
+        assert search(cache, "bicycle", Encoder {}, false)?.hits[0].other_passage.is_none()
     }
 }
 
@@ -294,13 +294,13 @@ test "manual hybrid search recovers a vector winner buried under five local keyw
             rows.push(unit_row(i, 0))
         }
         reply(move rows)
-        assert sync(large.cache, adapter, large.source, false, 1234)?.index.encoded == 5
+        assert sync(large.cache, adapter, large.source, false, gemma(1234))?.index.encoded == 5
         std.sys.Fs.write("${large.source}/trip.md", std.bytes.of_str("Départ en couchette, hall Alsace."))?
         reply([unit_row(0, 1)])
-        assert sync(large.cache, adapter, large.source, false, 1234)?.index.encoded == 1
+        assert sync(large.cache, adapter, large.source, false, gemma(1234))?.index.encoded == 1
         std.sys.Fs.write("${small.source}/trip.md", std.bytes.of_str("sleeper train models"))?
         reply([unit_row(0, 0)])
-        assert sync(small.cache, adapter, small.source, false, 1234)?.index.encoded == 1
+        assert sync(small.cache, adapter, small.source, false, gemma(1234))?.index.encoded == 1
         reply([unit_row(0, 1)])
         let query = "sleeper train"
         let weights = parse_weights("1:8")?
@@ -308,31 +308,31 @@ test "manual hybrid search recovers a vector winner buried under five local keyw
         let readers = Vec.new_linear<Reader>()
         defer readers.drain_with(close_reader)
         for verb in ["find-hybrid", "explore-hybrid"] {
-            let page = find_all(lib, query, 1234, false, verb == "explore-hybrid", weights)?
+            let page = find_all(lib, query, gemma(1234), false, verb == "explore-hybrid", weights)?
             assert page.hits.len() == 5
             let best = page.hits[0]
             assert best.library == "large" && best.source == "trip.md" && best.passage.text.contains("Alsace")
             assert best.score > 0.99 && best.local_score < page.hits[1].local_score
             assert best.vector.is_none() && best.lexical.is_none()
-            let balanced = find_all(lib, query, 1234, false, false)?
+            let balanced = find_all(lib, query, gemma(1234), false, false)?
             assert balanced.hits[0].library == "large" && balanced.hits[0].source == "trip.md"
             http.ClientStubCtrl.clear_requests()
             let context = SearchContext {}
-            let raw = answer(lib, mut readers, [verb.clone(), query.clone()], 1234, mut context)?
+            let raw = answer(lib, mut readers, [verb.clone(), query.clone()], gemma(1234), mut context)?
             assert raw == std.json.encode(page) && http.ClientStubCtrl.request_count() == 1
             lib.sources.reverse()
         }
         for term in ["sleeper", "sleeper ?", "\"sleeper train\""] {
-            let page = find_all(lib, term, 1234, false, false, weights)?
+            let page = find_all(lib, term, gemma(1234), false, false, weights)?
             assert page.hits[0].library == "small" && page.hits[0].score == page.hits[0].local_score
         }
-        let priority = find_all(lib, query, 1234, false, false, parse_weights("2:1")?)?
+        let priority = find_all(lib, query, gemma(1234), false, false, parse_weights("2:1")?)?
         assert priority.hits[0].library == "small" && priority.hits[0].score == priority.hits[0].local_score
-        let automatic = suggest(lib, query, 1234)?
+        let automatic = suggest(lib, query, gemma(1234))?
         assert automatic.hits.len() == 6 && automatic.hits[0].library == "small"
         assert !(automatic.hits.any { h => h.library == "large" && h.source == "trip.md" })
         let only = Library { sources: [large.clone()] }
-        let local = find_all(only, query, 1234, false, false, weights)?
+        let local = find_all(only, query, gemma(1234), false, false, weights)?
         assert local.hits.len() == 5 && !(local.hits.any { h => h.source == "trip.md" })
     }
 }
@@ -360,7 +360,7 @@ test "mixed lookup balances ranks by distinct term coverage regardless of collec
         std.sys.Fs.write("${notes.source}/a.md", std.bytes.of_str("blue blue boat"))?
         reply([unit_row(0, 0)])
         let lib = Library { sources: [chat.clone(), notes.clone()], weights: "2:1" }
-        assert refresh(lib, false, 1234)?
+        assert refresh(lib, false, gemma(1234))?
         assert http.ClientStubCtrl.request_count() == 1
         assert saved(notes.cache)?.encoder.is_empty()
         assert saved(chat.cache)?.encoder == SPACE
@@ -368,24 +368,24 @@ test "mixed lookup balances ranks by distinct term coverage regardless of collec
         let orders: Vec<Vec<Collection>> = [lib.sources.clone(), [notes.clone(), chat.clone()]]
         for sources in orders {
             let both = Library { sources: sources.clone() }
-            let page = find_all(both, "blue boat blue", 1234, false, false)?
+            let page = find_all(both, "blue boat blue", gemma(1234), false, false)?
             assert page.hits.len() == 2 && page.hits[0].library == "notes"
             assert page.hits[0].matched_terms == .Some(2) && page.hits[1].matched_terms == .Some(1)
             assert page.hits[0].score == page.hits[1].score
-            let expanded = find_all(both, "blue tram", 1234, false, true)?
+            let expanded = find_all(both, "blue tram", gemma(1234), false, true)?
             assert expanded.hits[0].library == "threads"
-            let tied = find_all(both, "blue", 1234, false, false)?
+            let tied = find_all(both, "blue", gemma(1234), false, false)?
             assert tied.hits[0].matched_terms == tied.hits[1].matched_terms
             assert tied.hits[0].library == "threads" && tied.hits[0].matched_methods == .Some(2)
             assert tied.hits[1].library == "notes" && tied.hits[1].matched_methods == .Some(1)
-            assert (try find_all(both, "blue", 1234, true, false)).ok().is_none()
-            assert find_all(both, "blue", 0, false, false)?.hits[0].matched_terms.is_none()
+            assert (try find_all(both, "blue", gemma(1234), true, false)).ok().is_none()
+            assert find_all(both, "blue", Encoder {}, false, false)?.hits[0].matched_terms.is_none()
         }
         assert http.ClientStubCtrl.request_count() == 6
         let single = Library { sources: [notes.clone()] }
-        assert (try find_all(single, "blue", 1234, false, false)).ok().is_none()
+        assert (try find_all(single, "blue", gemma(1234), false, false)).ok().is_none()
         assert http.ClientStubCtrl.request_count() == 6
-        let candidates = suggest(lib, "blue boat", 1234)?
+        let candidates = suggest(lib, "blue boat", gemma(1234))?
         assert candidates.hits.len() == 2 && http.ClientStubCtrl.request_count() == 7
         assert candidates.hits[0].library == "notes" && candidates.hits[0].vector.is_none()
         assert candidates.hits[1].library == "threads" && candidates.hits[1].vector.is_some()
@@ -408,7 +408,7 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
         std.sys.Fs.write("${notes.source}/note.md", std.bytes.of_str("blue bicycle"))?
         let lib = Library { sources: [rides.clone(), notes.clone()], weights: "2:1" }
         reply([unit_row(0, 0), unit_row(1, 1)])
-        assert refresh(lib, false, 1234)?
+        assert refresh(lib, false, gemma(1234))?
         reply([unit_row(0, 1)])
         let readers = Vec.new_linear<Reader>()
         defer readers.drain_with(close_reader)
@@ -417,7 +417,7 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
         stale.generation += 1
         for verb in ["find-hybrid", "explore-hybrid"] {
             let explore = verb == "explore-hybrid"
-            let expected = find_all(lib, "bicycle", 1234, false, explore, parse_weights(lib.weights)?)?
+            let expected = find_all(lib, "bicycle", gemma(1234), false, explore, parse_weights(lib.weights)?)?
             assert expected.hits.len() == 2 && expected.hits[0].library == "rides"
             assert expected.hits[0].passage.ordinal == 0 && expected.hits[0].other_passage.is_some()
             assert expected.hits[0].after.is_empty() == !explore
@@ -425,10 +425,10 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
             let args: Vec<str> = [verb.clone(), "bicycle"]
             let context = SearchContext { deadline: std.perf.now_ns() + 3 * SECOND }
             save("$root/c2/state.json", stale)?
-            assert (try answer(lib, mut readers, args, 1234, mut context)).ok().is_none()
+            assert (try answer(lib, mut readers, args, gemma(1234), mut context)).ok().is_none()
             assert http.ClientStubCtrl.request_count() == 1
             save("$root/c2/state.json", state)?
-            let raw = answer(lib, mut readers, args, 1234, mut context)?
+            let raw = answer(lib, mut readers, args, gemma(1234), mut context)?
             assert raw == std.json.encode(expected)
             let sent = http.ClientStubCtrl.requests()
             assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
@@ -437,12 +437,12 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
             let question: Vec<str> = [verb.clone(), "bicycle ?"]
             let fresh = SearchContext {}
             http.ClientStubCtrl.clear_requests()
-            assert answer(lib, mut readers, question, 1234, mut fresh)? == raw
+            assert answer(lib, mut readers, question, gemma(1234), mut fresh)? == raw
             assert http.ClientStubCtrl.request_count() == 1
             let body = Request { model: PROVIDER, input: ["task: search result | query: bicycle ?"] }
             assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
-            assert (try find_all(lib, "?!", 1234, false, explore)).ok().is_none()
-            assert (try find_all(lib, "/bicycle", 1234, false, explore)).ok().is_none()
+            assert (try find_all(lib, "?!", gemma(1234), false, explore)).ok().is_none()
+            assert (try find_all(lib, "/bicycle", gemma(1234), false, explore)).ok().is_none()
             assert http.ClientStubCtrl.request_count() == 1
         }
     }
@@ -464,7 +464,7 @@ test "hybrid socket requests use one full prompt across mixed readers and a gene
             lib.sources.push(move item)
         }
         reply([unit_row(0, 0)])
-        assert refresh(lib, false, 1234)?
+        assert refresh(lib, false, gemma(1234))?
         assert http.ClientStubCtrl.request_count() == 2
         http.ClientStubCtrl.clear_requests()
         let readers = Vec.new_linear<Reader>()
@@ -472,18 +472,18 @@ test "hybrid socket requests use one full prompt across mixed readers and a gene
         let prompt = "blue\n-boat or \"tram\"?"
         let args: Vec<str> = ["suggest-hybrid", prompt.clone()]
         let disabled = SearchContext {}
-        assert (try answer(lib, mut readers, args, 0, mut disabled)).ok().is_none()
+        assert (try answer(lib, mut readers, args, Encoder {}, mut disabled)).ok().is_none()
         let only = Library { sources: [lib.sources[1].clone()] }
-        assert (try answer(only, mut readers, args, 1234, mut disabled)).ok().is_none()
-        assert (try answer(lib, mut readers, ["suggest-hybrid", "blue", "1234"], 1234, mut disabled)).ok().is_none()
+        assert (try answer(only, mut readers, args, gemma(1234), mut disabled)).ok().is_none()
+        assert (try answer(lib, mut readers, ["suggest-hybrid", "blue", "1234"], gemma(1234), mut disabled)).ok().is_none()
         let expired = SearchContext { deadline: std.perf.now_ns() }
-        assert (try answer(lib, mut readers, args, 1234, mut expired)).ok().is_none()
-        assert (try query_embedding(1234, prompt, std.perf.now_ns())).ok().is_none()
+        assert (try answer(lib, mut readers, args, gemma(1234), mut expired)).ok().is_none()
+        assert (try query_embedding(gemma(1234), prompt, std.perf.now_ns())).ok().is_none()
         for verb in ["suggest", "find", "explore-all"] {
             let context = SearchContext {}
             let lexical = Vec.new_linear<Reader>()
             defer lexical.drain_with(close_reader)
-            let raw = answer(lib, mut lexical, [verb.clone(), "blue"], 1234, mut context)?
+            let raw = answer(lib, mut lexical, [verb.clone(), "blue"], gemma(1234), mut context)?
             assert raw.contains("note.md") && !raw.contains("\"vector\":") && !raw.contains("\"lexical\":")
         }
         assert readers.is_empty() && http.ClientStubCtrl.request_count() == 0
@@ -494,7 +494,7 @@ test "hybrid socket requests use one full prompt across mixed readers and a gene
         stale.generation += 1
         save("$root/c2/state.json", stale)?
         let context = SearchContext { deadline: std.perf.now_ns() + 5_000_000_000 }
-        assert (try answer(lib, mut readers, args, 1234, mut context)).ok().is_none()
+        assert (try answer(lib, mut readers, args, gemma(1234), mut context)).ok().is_none()
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 1 && sent[0].url == "http://127.0.0.1:1234/v1/embeddings"
         let query = Request { model: PROVIDER, input: ["task: search result | query: $prompt"] }
@@ -502,7 +502,7 @@ test "hybrid socket requests use one full prompt across mixed readers and a gene
         assert sent[0].timeout.total_ms > 0 && sent[0].timeout.total_ms <= 5000
         assert sent[0].timeout.connect_ms <= 500
         save("$root/c2/state.json", state)?
-        let raw = answer(lib, mut readers, args, 1234, mut context)?
+        let raw = answer(lib, mut readers, args, gemma(1234), mut context)?
         assert readers.len() == 3 && http.ClientStubCtrl.request_count() == 1
         let hits = std.json.decode<Results>(raw)?.hits
         assert hits.len() == 3
@@ -520,10 +520,10 @@ test "hybrid socket requests use one full prompt across mixed readers and a gene
         let next = SearchContext {}
         // A lexical match from the first collection must not escape on encoder failure.
         let reversed = Library { sources: [lib.sources[1].clone(), lib.sources[0].clone()] }
-        assert (try answer(reversed, mut readers, args, 1234, mut next)).ok().is_none()
+        assert (try answer(reversed, mut readers, args, gemma(1234), mut next)).ok().is_none()
         assert http.ClientStubCtrl.request_count() == 2
         reply([unit_row(0, 0)])
-        let _ = query_embedding(1234, prompt, std.perf.now_ns() + 100_000_000)?
+        let _ = query_embedding(gemma(1234), prompt, std.perf.now_ns() + 100_000_000)?
         let last = http.ClientStubCtrl.requests()[2]
         assert last.timeout.total_ms > 0 && last.timeout.total_ms <= 100
         assert last.timeout.connect_ms == last.timeout.total_ms
@@ -575,7 +575,7 @@ test "incompatible vector caches and invalid reader SQL are service errors" {
         let cases: Vec<Vec<str>> = [["read", "test", "thread"], ["find-hybrid", "train"]]
         for args in cases {
             let context = SearchContext {}
-            let result = answer(lib, mut readers, args, 1234, mut context) catch {
+            let result = answer(lib, mut readers, args, gemma(1234), mut context) catch {
                 SnapshotBusy {} => "unexpected lock",
                 EncoderError {} => "unexpected encoder call",
                 e => failure_code(e, args),
@@ -583,4 +583,117 @@ test "incompatible vector caches and invalid reader SQL are service errors" {
             assert result == "unavailable"
         }
     }
+}
+
+test "custom profiles bind vector identity independently of transport and recall policy" {
+    let base = Profile { port: 7777, model: "test", dimensions: 3 }
+    let initial = configured(base.clone())?
+    assert initial.width == 3 && initial.storage is .I8 && initial.space != SPACE
+    let routed = base.clone()
+    routed.port = 8080
+    routed.path = "/api/v1/embeddings"
+    routed.batchSize = 1
+    routed.indexDimensions = .Some(3)
+    routed.recall = .Some(Thresholds { minCosine: 0.6, minLead: 0.1 })
+    assert configured(move routed)?.space == initial.space
+    for i in 0..7 {
+        let p = base.clone()
+        match i {
+            0 => { p.model = "other" },
+            1 => { p.dimensions = 4 },
+            2 => { p.indexDimensions = .Some(2) },
+            3 => { p.revision = "2" },
+            4 => { p.queryPrefix = "q:" },
+            5 => { p.documentPrefix = "d:" },
+            _ => { p.storage = "f64" },
+        }
+        assert configured(move p)?.space != initial.space
+    }
+    for storage in ["f32", "f64"] {
+        let p = Profile { port: 8080, model: "wide", storage: storage.clone(),
+                          dimensions: if storage == "f32" { 8192 } else { 4096 } }
+        assert (try configured(p.clone())).is_err()
+        p.indexDimensions = .Some(1024)
+        assert configured(move p)?.width == 1024
+    }
+    for i in 0..10 {
+        let p = base.clone()
+        match i {
+            0 => { p.port = 65536 },
+            1 => { p.dimensions = 16385 },
+            2 => { p.indexDimensions = .Some(0) },
+            3 => { p.indexDimensions = .Some(4) },
+            4 => { p.path = "//remote" },
+            5 => { p.path = "/bad\npath" },
+            6 => { p.batchSize = 0 },
+            7 => { p.storage = "unknown" },
+            8 => { p.recall = .Some(Thresholds { minCosine: 0.7, minLead: -0.1 }) },
+            _ => { p.model = "   " },
+        }
+        assert (try configured(move p)).is_err()
+    }
+}
+
+test "custom local encoder normalizes, indexes, reuses and queries with distinct prefixes" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let item = Collection { name: "notes", source: "$root/vault", cache: "$root/cache", adapter: "$root/file.lua" }
+        std.sys.Fs.create_dir(item.source)?
+        std.sys.Fs.write(item.adapter, std.bytes.of_str(FILE_ADAPTER))?
+        std.sys.Fs.write("${item.source}/a.md", std.bytes.of_str("bicycle"))?
+        let p = Profile { port: 7777, path: "/encode", model: "local", dimensions: 3, indexDimensions: .Some(2),
+                          storage: "f32", documentPrefix: "passage: ", queryPrefix: "query: ", batchSize: 1 }
+        let encoder = configured(p.clone())?
+        assert (try project([0.0, 0.0, 3.0], encoder)).is_err()
+        assert (try project([1.0, 0.0], encoder)).is_err()
+        let row = project([3.0, 4.0, 10.0], encoder)?
+        assert row.len() == 2 && row[0] == 0.6 && row[1] == 0.8
+        http.ClientStubCtrl.on_post("/encode", 200, std.json.encode(Response {
+            model: "local", data: [Row { index: 0, embedding: [3.0, 4.0, 10.0] }]
+        }))
+        assert sync(item.cache, item.adapter, item.source, false, encoder)?.index.encoded == 1
+        assert sync(item.cache, item.adapter, item.source, true, encoder)?.index.reused == 1
+        assert search(item.cache, "cycling", encoder, true)?.hits[0].source == "a.md"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0].url == "http://127.0.0.1:7777/encode"
+        let doc = Request { model: "local", input: ["passage: bicycle"] }
+        let query = Request { model: "local", input: ["query: cycling"] }
+        assert sent[0].body == http.ClientBody.Json { data: std.json.encode(doc) }
+        assert sent[1].body == http.ClientBody.Json { data: std.json.encode(query) }
+        let lib = Library { sources: [item.clone()] }
+        let uncalibrated = suggest(lib, "cycling", encoder)?
+        assert uncalibrated.hits[0].profileVector is .Some(v) && !v.eligible
+        assert !std.json.encode(uncalibrated).contains("\"vector\":")
+        assert std.json.encode(uncalibrated).contains("\"eligible\":false")
+        assert (try recall(item.cache, "bicycle rental", encoder)).ok().is_none()
+        p.recall = .Some(Thresholds { minCosine: 0.9, minLead: 0.0 })
+        let calibrated = configured(p.clone())?
+        assert suggest(lib, "cycling", calibrated)?.hits[0].profileVector is .Some(accepted) && accepted.eligible
+        assert !recall(item.cache, "bicycle rental", calibrated)?.is_empty()
+        p.revision = "new weights"
+        let other = configured(move p)?
+        http.ClientStubCtrl.clear_requests()
+        assert (try sync(item.cache, item.adapter, item.source, false, other)).ok().is_none()
+        assert (try search(item.cache, "cycling", other, true)).ok().is_none()
+        assert (try suggest(lib, "cycling", other)).ok().is_none()
+        assert http.ClientStubCtrl.request_count() == 0
+        assert search(item.cache, "bicycle", Encoder {}, false)?.hits.len() == 1
+    }
+}
+
+test "custom semantic suggestions require a visible runner-up for a positive lead" {
+    let encoder = configured(Profile { model: "test", dimensions: 3, port: 9000,
+        recall: .Some(Thresholds { minCosine: 0.6, minLead: 0.1 }) })?
+    let page = SearchPage { generation: 1, scope: "local", candidates: 2, exact_fallback: false,
+                            hits: [scored_hit("a", 0.7)] }
+    assert !semantic_recall(page, page.hits[0], encoder)
+    let other = scored_hit("b", 0.55)
+    other.vector = .Some(tallyho.PassageEvidence { ordinal: 0, rank: 2, score: 0.55, contribution: 0.01 })
+    page.hits.push(move other)
+    assert semantic_recall(page, page.hits[0], encoder)
+    assert !semantic_recall(page, page.hits[1], encoder)
+    page.hits.set(0, scored_hit("a", 0.63))?
+    assert !semantic_recall(page, page.hits[0], encoder)
 }

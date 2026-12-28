@@ -39,7 +39,8 @@ Harkback loads adapters at runtime, so adding one requires no rebuild.
 Harkback tracks revisions and updates each collection's
 [Tallyho](https://github.com/angristan/tallyho) index on demand or
 [as files change](docs/daemon.md#watch-for-changes). Keyword search runs
-offline without a model. A local encoder adds [semantic and hybrid search](docs/search.md).
+offline without a model. Bring your own local embedding model for
+[semantic and hybrid search](docs/search.md).
 
 Harkback leaves the originals untouched. Keep caches private: they contain
 plaintext and can retain deleted passages.

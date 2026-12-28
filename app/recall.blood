@@ -1,9 +1,5 @@
 namespace harkback
 
-// Experimental settings for SPACE. Compare raw cosine across distinct
-// sources, never reciprocal ranks. Keep the runner-up even below the floor.
-priv const MIN_COSINE: f64 = 0.80
-priv const MIN_LEAD: f64 = 0.05
 priv const RECALL_BYTES: u64 = 1200
 
 @derive(std.Json)
@@ -36,16 +32,17 @@ priv fn references_match(words: Vec<tallyho.Token>, passage: str) -> bool fails 
     true
 }
 
-priv fn select_recall(page: SearchPage, words: Vec<tallyho.Token>, semantic: bool)
+priv fn select_recall(page: SearchPage, words: Vec<tallyho.Token>, semantic: bool,
+                      thresholds: Thresholds = Thresholds { minCosine: MIN_COSINE, minLead: MIN_LEAD })
     -> str fails { tallyho.Error } {
     if page.hits.is_empty() { return "" }
     let top = page.hits[0]
     if semantic {
         let .Some(best) = top.vector else { fail .Corrupt }
-        if best.score < MIN_COSINE { return "" }
+        if best.score < thresholds.minCosine { return "" }
         if page.hits.len() > 1 {
             let .Some(other) = page.hits[1].vector else { fail .Corrupt }
-            if best.score - other.score < MIN_LEAD { return "" }
+            if best.score - other.score < thresholds.minLead { return "" }
         }
         if !references_match(words, top.passage.text)? { return "" }
     } else if page.hits.len() != 1 { return "" }
@@ -54,7 +51,7 @@ priv fn select_recall(page: SearchPage, words: Vec<tallyho.Token>, semantic: boo
     // A follow-up may correct the first exchange. Keep both in order, or
     // abstain if they cannot fit together. Never truncate a citation.
     if top.second_match is .Some(next) && next.passage.ordinal == top.passage.ordinal + 1 &&
-       (!semantic || next.score >= MIN_COSINE - MIN_LEAD) {
+       (!semantic || next.score >= thresholds.minCosine - thresholds.minLead) {
         if semantic && !references_match(words, next.passage.text)? { return "" }
         result.passages.push(next.passage.clone())
     }
@@ -63,7 +60,7 @@ priv fn select_recall(page: SearchPage, words: Vec<tallyho.Token>, semantic: boo
     move raw
 }
 
-priv fn recall(root: str, query: str, port: u64) -> str
+priv fn recall(root: str, query: str, encoder: Encoder) -> str
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let words = tallyho.tokenize(query, tallyho.Tokenizer {})?
@@ -73,12 +70,15 @@ priv fn recall(root: str, query: str, port: u64) -> str
         let content = tallyho.tokenize(query, tallyho.with_stopwords(en, "fr")?)?
         if content.len() < 2 { return "" }
     }
-    let semantic = port != 0 && !code
+    let semantic = !encoder.space.is_empty() && !code
     let q = tallyho.PassageQuery { scope: "local", k: 2, context: 0, second_match: true }
     if !semantic {
         let kind = if code { "term" } else { "phrase" }
         q.lexical.clauses.push(tallyho.Clause { field: "body", kind, text: query.clone() })
     }
-    let page = retrieve(root, query, if semantic { port } else { 0 }, move q)?
-    select_recall(page, words, semantic)?
+    if semantic {
+        let .Some(t) = encoder.profile.recall else { fail tallyho.Error.Unsupported }
+        return select_recall(retrieve(root, query, encoder, move q)?, words, true, t)?
+    }
+    select_recall(retrieve(root, query, Encoder {}, move q)?, words, false)?
 }

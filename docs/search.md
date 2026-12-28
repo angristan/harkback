@@ -1,55 +1,91 @@
 # Semantic and hybrid search
 
-[Build the CLI](build.md#build-the-cli).
-Put sample Markdown files in `./synthetic-vault`.
+[Build the CLI](build.md#build-the-cli) and put sample Markdown files in
+`./synthetic-vault`. Start a trusted local server with an OpenAI-compatible
+embeddings endpoint. Harkback handles indexing and search; the server
+loads the model and chooses the hardware.
 
-Use a **fresh cache** and a trusted local EmbeddingGemma 2 service.
-These examples use port 9932.
+## Embedding profiles
+
+Save a profile as `encoder.json`. Match the server's model name, output
+dimensions and prompt conventions. For example, for a 384-dimensional
+model that expects separate passage and query prefixes:
+
+```json
+{
+  "port": 8080,
+  "model": "local-e5-small",
+  "dimensions": 384,
+  "documentPrefix": "passage: ",
+  "queryPrefix": "query: "
+}
+```
+
+Use a fresh cache. Pass `@` followed by the same profile path anywhere
+`--embed`, `--semantic` or `--hybrid` takes a port, including `sync-all`,
+`watch` and `serve`. Restart a daemon to load a changed profile.
 
 ```sh
-"$h" sync ./vector-cache adapters/obsidian.lua ./synthetic-vault --embed 9932
-"$h" search ./vector-cache "bicycle rental" --semantic 9932
-"$h" explore ./vector-cache "bicycle rental" --hybrid 9932
+"$h" sync ./vector-cache adapters/obsidian.lua ./synthetic-vault --embed @encoder.json
+"$h" search ./vector-cache "bicycle rental" --semantic @encoder.json
+"$h" explore ./vector-cache "bicycle rental" --hybrid @encoder.json
 "$h" search ./vector-cache AX714
 ```
 
-Pass `--embed PORT` on every sync and rescan of that cache. The cache
-records the embedding model and preprocessing version. It refuses to mix
-lexical-only and vector updates. Keep older builds away from vector caches:
-they ignore the model field and can drop vectors on update.
+Only `port`, `model` and `dimensions` are required. Use a regular JSON
+file up to 16 KiB. Symlinks and unknown fields are rejected. Paths start
+with one slash and can contain ASCII letters, digits, `/`, `.`, `_` and `-`.
 
-Tallyho plans which passages need new vectors, so even a forced rescan can
-reuse unchanged text. Look for
-`index.encoded` and `index.reused` in the sync report.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `path` | `/v1/embeddings` | HTTP path on `127.0.0.1` at `port` (1–65535). |
+| `batchSize` | `8` | Maximum documents per request (1–8). |
+| `documentPrefix`, `queryPrefix` | empty | Literal text prepended to each input, including any spaces. |
+| `indexDimensions` | `dimensions` | Keep this many leading coordinates. Only shorten vectors if the model supports it. |
+| `storage` | `i8` | Store normalized vectors as `i8`, `f32` or `f64`. |
+| `revision` | empty | Change this when the weights or server preprocessing change under the same model name. |
+| `recall` | absent | [Calibrate semantic suggestions](#candidates-for-automatic-recall) for this model. |
+
+The server receives a single-hop HTTP POST with `model` and an `input`
+array of strings. It must echo `model` and return an ordered `data` array
+with zero-based `index` and a numeric `embedding` of `dimensions` values
+(1–16,384) per input. Harkback checks every coordinate, then normalizes
+the retained vector for cosine search. The indexed vector must fit a
+32 KiB frame including metadata. For wide models, use `i8` or a smaller
+supported `indexDimensions`. A zero vector or failed request
+aborts the update before publication. The previous index stays searchable.
+Use only a listener you control. Harkback cannot authenticate the service.
+
+**Cache compatibility.** Use a new cache when changing the model, revision,
+either prefix, dimensions or storage. Harkback checks these settings on
+sync and vector search. You can change routing, batching, recall thresholds
+and search weights without reindexing. Keep `--embed` on every sync and
+rescan. A vector cache still supports keyword search without the server.
+
+**EmbeddingGemma 2.** A bare port such as `--embed 9932` selects the original
+`embeddinggemma-2-litert-ptl-v1` preset and preserves existing caches.
+It expects normalized 768-dimensional vectors, retains 512 coordinates
+in `i8`, and uses `title: none | text: ` and `task: search result | query: `
+as prefixes. Custom profiles have separate cache identities, even if they
+name the same model. The [synthetic replay](../bench/README.md) targets
+this preset.
+
+Tallyho plans which passages need new vectors. Even a forced rescan can
+reuse unchanged text. Look for `index.encoded` and `index.reused` in the
+sync report.
 
 `--semantic` runs exact cosine search. `--hybrid` combines cosine and lexical
-rankings with reciprocal rank fusion (equal weights by default). Check the cited text:
-a proposed option can outrank the final decision. Both modes can return
-unrelated results when the corpus has no answer. Omit the flag for keyword
-search on either cache.
-
-Harkback sends passage text or queries to `127.0.0.1:PORT/v1/embeddings`
-only when explicitly requested. It makes a single-hop HTTP POST with
-`model: "embeddinggemma-2-litert-ptl-v1"` and an `input` array of up to
-eight strings. It prefixes documents with `title: none | text: ` and queries
-with `task: search result | query: `. Queries in these modes are limited
-to 4,096 UTF-8 bytes. The response must echo the model and supply an ordered
-`data` array of objects with zero-based `index` and normalized 768-element
-`embedding`. Harkback normalizes the first 512 coordinates and uses I8
-storage for indexed vectors. A failed encoding aborts the update before
-publication; the previous cache remains available for lexical search.
-
-The service runs separately. Harkback cannot authenticate the process on
-that port. Only use a listener you control. The regular tests use a stub.
-See [the synthetic replay](../bench/README.md) to measure a live provider.
+rankings with reciprocal rank fusion. Both accept up to 4,096 UTF-8 bytes
+per query. Check the cited text: a proposed option can outrank the final
+decision, and both modes can return unrelated results when no answer exists.
 
 ## Hybrid search
 
 `search`, `explore`, `find` and `explore-all` accept an optional weight
-ratio after `--hybrid PORT`:
+ratio after the encoder argument:
 
 ```sh
-"$h" search ./vector-cache "bicycle rental" --hybrid 9932 --weights 2:1
+"$h" search ./vector-cache "bicycle rental" --hybrid @encoder.json --weights 2:1
 ```
 
 The left number weights keyword search and the right number weights
@@ -95,8 +131,8 @@ Save a copy of the [library example](library.md) as `trial.json` alongside
 
 ```sh
 trial="$HOME/.config/harkback/trial.json"
-"$h" sync-all "$trial" --embed 9932
-"$h" find "$trial" "bicycle rental" --hybrid 9932
+"$h" sync-all "$trial" --embed @encoder.json
+"$h" find "$trial" "bicycle rental" --hybrid @encoder.json
 ```
 
 `sync-all`, `rescan-all` and `watch` skip embedding for entries marked
@@ -126,7 +162,7 @@ Use the vector library from the previous example:
 
 ```sh
 printf '%s' 'I need new ski boots' | "$h" suggest "$trial"
-printf '%s' 'I need new ski boots' | "$h" suggest "$trial" --hybrid 9932
+printf '%s' 'I need new ski boots' | "$h" suggest "$trial" --hybrid @encoder.json
 ```
 
 `suggest` accepts up to 4,096 UTF-8 bytes on stdin. The first 256 distinct
@@ -138,6 +174,18 @@ The CLI returns candidates, including weak ones. The
 [OpenCode plugin](../plugin/README.md#automatic-recall-opt-in) decides whether
 to include a quote, a reference or nothing in a model request.
 
+Custom profiles return raw scores for evaluation. The plugin requires
+lexical evidence until you set `recall` in the profile. For example,
+`"recall": {"minCosine": 0.8, "minLead": 0.05}` requires a cosine of at
+least 0.8 and a lead of 0.05 over the second source in the collection.
+Choose values from labeled queries for your model. `minCosine` must be
+positive and at most 1; `minLead` ranges from zero to `minCosine`.
+With a positive lead, a missing runner-up prevents semantic suggestions.
+Set `minLead` to zero to use the floor alone. For custom profiles,
+`suggest` returns the score, rank, passage ordinal and this decision in
+`profileVector` (`eligible` is a boolean). Older plugins ignore this field.
+The port preset keeps the original `vector` field.
+
 ## Selective recall
 
 `recall` is a manual way to ask for a small piece of evidence. On a match
@@ -147,10 +195,12 @@ ambiguous or too long, the command succeeds with **zero bytes on stdout**.
 A failed lookup or embedding request exits nonzero. Callers should leave
 the conversation untouched in either case.
 
+For the last example, add `recall` to `encoder.json` first.
+
 ```sh
 "$h" recall ./vector-cache 'walnut cabinet'
 "$h" recall ./vector-cache AX714
-"$h" recall ./vector-cache 'How should I store the mugs before firing?' --semantic 9932
+"$h" recall ./vector-cache 'How should I store the mugs before firing?' --semantic @encoder.json
 ```
 
 * By default the entire query must match as a token phrase in exactly one
@@ -158,16 +208,17 @@ the conversation untouched in either case.
   code like `AX714` uses exact token lookup, even with `--semantic`. This
   path needs no encoder. Other queries need at least two tokens after
   filtering English and French stopwords.
-* With `--semantic`, the highest cosine must reach 0.80 and beat the next
-  source, if any, by at least 0.05. The comparison uses the raw cosine
+* With `--semantic`, custom profiles require `recall`. The highest cosine
+  must reach `minCosine` and beat the next source, if any, by `minLead`
+  (0.80 and 0.05 for the port preset). The comparison uses the raw cosine
   from each source's best passage. Every query token containing an ASCII
   digit must also appear in each returned passage.
 * When the next best passage from that source immediately follows the
   first, recall includes it in order. In semantic mode it must also reach
-  0.75. This can surface a correction alongside an earlier suggestion.
+  `minCosine - minLead`. This can surface a correction alongside an earlier suggestion.
   The entire JSON line must fit in 1,200 UTF-8 bytes, including the newline.
   This bounds output size; the token count depends on the consuming model.
 
-These are experimental settings for the pinned encoder. A topic match can
-still miss the requested fact. Use `explore` to inspect competing passages
-and the conversation around them. No command injects context automatically.
+A topic match can still miss the requested fact. Use `explore` to inspect
+competing passages and the conversation around them. No command injects
+context automatically.

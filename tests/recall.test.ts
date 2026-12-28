@@ -564,6 +564,27 @@ function semanticHit(id: string, score: number, text = "Avec la menthe, le goût
   return { ...hit(id, text, "user"), title: "Mon dentifrice", vector: { ordinal: 0, rank: 1, score } }
 }
 
+test("custom recall calibration applies only to its matching passage", async () => {
+  const { vector, ...candidate } = semanticHit("low", 0.55)
+  const high = { ...candidate, profileVector: { ...vector, score: 0.99, eligible: false } }
+  const low = { ...candidate, profileVector: { ...vector, eligible: true } }
+  const other = { ...low, profileVector: { ...low.profileVector, ordinal: 7 } }
+  const ordinary = trial([high, runner])
+  ordinary.prompt()
+  expect(await ordinary.send()).toEqual([])
+  const accepted = trial([low, runner])
+  accepted.prompt()
+  expect((await accepted.send())[0].source).toBe("low")
+  const exact = { ...high, passage: hit("low", "My bicycle brakes are worn.").passage,
+    lexical: { rank: 1, ordinal: 0, score: 2 }, profileVector: { ...high.profileVector, score: -0.5 } }
+  const exactOnly = experimental([[exact]])
+  expect((await exactOnly.send("bicycle brakes")).map(h => h.source)).toEqual(["low"])
+  const t = experimental([[high], [low], [other]])
+  expect(await t.send("What toothpaste should I buy?")).toEqual([])
+  expect((await t.send("Which toothpaste works best?")).map(h => h.source)).toEqual(["low"])
+  expect(await t.send("Which toothbrush should I buy?")).toEqual([])
+})
+
 test("experimental recall looks up the full prompt once and sends titled pointers without excerpts", async () => {
   const t = experimental([[semanticHit("old", 0.83), semanticHit("current", 0.95), semanticHit("bad/../id", 1)]])
   const text = "Which toothpaste should I buy?"

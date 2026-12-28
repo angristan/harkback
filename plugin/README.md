@@ -29,8 +29,9 @@ paths on the OpenCode server.
 
 The plugin starts the CLI for each lookup. Manual queries and IDs appear
 in process arguments. To use [semantic or hybrid search](../docs/search.md),
-set `port` to the local encoder's port number. A mixed library supports
-keyword and hybrid search only.
+set `embeddingProfile` to the absolute path of the [profile](../docs/search.md#embedding-profiles)
+used for indexing. For the EmbeddingGemma 2 preset, set `port` instead.
+A mixed library supports keyword and hybrid search only.
 
 ### Connect to a local daemon
 
@@ -43,8 +44,8 @@ with the following object. The daemon selects the library.
 }
 ```
 
-Omit `port`. In socket mode the plugin ignores `binary` and `library`,
-even when the daemon is down. For hybrid search, add `hybridSocket`
+Omit `port` and `embeddingProfile`. In socket mode the plugin ignores
+`binary` and `library`, even when the daemon is down. For hybrid search, add `hybridSocket`
 pointing to a second daemon with the same source IDs and separate vector
 caches. The OpenCode user must own that socket and its private parent
 directory. The indexes update independently.

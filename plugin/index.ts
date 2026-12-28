@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
 import { activity } from "./activity"
-import { createLookup, LookupError, readArgs, type ManualCommand } from "./lookup"
+import { createLookup, encoderArgument, LookupError, readArgs, type ManualCommand } from "./lookup"
 import { metrics, type Metric } from "./metrics"
 import { recall, type Hit } from "./recall"
 
@@ -38,6 +38,9 @@ const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
     other_passage: Schema.optionalKey(passage),
     second_match: Schema.optionalKey(Schema.Struct({ passage })),
     vector: Schema.optionalKey(evidence),
+    profileVector: Schema.optionalKey(Schema.Struct({
+      ordinal: Schema.Int, score: Schema.Finite, rank: Schema.Int, eligible: Schema.Boolean,
+    })),
     lexical: Schema.optionalKey(evidence),
   })),
 }))
@@ -45,11 +48,12 @@ const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
 export default Plugin.define({
   id: "harkback",
   async setup(ctx) {
-    const { port, autoRecall, socket, hybridSocket, followupRecall, recallTimeoutMs } = ctx.options
+    const { autoRecall, socket, hybridSocket, followupRecall, recallTimeoutMs } = ctx.options
     const lookup = createLookup(ctx.options)
+    const encoder = encoderArgument(ctx.options)
     const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
       : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
-    const preference = hybridSocket !== undefined || port !== undefined ? " Prefer hybrid for these follow-ups." : ""
+    const preference = hybridSocket !== undefined || encoder !== undefined ? " Prefer hybrid for these follow-ups." : ""
     const hybrid = autoRecall === "hybrid-references" ? autoRecall : autoRecall === "experimental-hybrid"
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
       throw new Error('Harkback autoRecall must be a boolean, "references", "hybrid-references" or "experimental-hybrid".')
@@ -146,9 +150,9 @@ export default Plugin.define({
             if (mode === "hybrid" && hybridSocket !== undefined) {
               return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal, sessionID)
             }
-            if (port === undefined) throw new Error("No Harkback embedding port configured.")
+            if (encoder === undefined) throw new Error("No Harkback encoder configured.")
             const flag = mode === "semantic" ? "--semantic" : "--hybrid"
-            return run(command, [query, flag, String(port)], signal, sessionID)
+            return run(command, [query, flag, encoder], signal, sessionID)
           },
         })
       }

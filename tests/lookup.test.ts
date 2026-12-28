@@ -430,14 +430,24 @@ test("standalone mode keeps the library argument, hybrid flags and suggestion st
   try {
     await writeFile(binary, `#!/bin/sh
 case "$*" in
-  "suggest /index --hybrid 9932") read -r line || :; [ "$line" = "ski boots" ] || exit 1 ;;
+  "suggest /index --hybrid 9932"|"suggest /index --hybrid @/my profile.json") read -r line || :; [ "$line" = "ski boots" ] || exit 1 ;;
   "updates /index sleeper refund") [ "$#" = 3 ] || exit 1; echo '{"hits":[],"truncated":false}'; exit 0 ;;
   "read /index chat thread --after u1 --cursor two") echo '{"library":"chat","source":"thread","messages":[]}'; exit 0 ;;
+  "find /index tram --semantic @/my profile.json"|"find /index tram --hybrid @/my profile.json") [ "$#" = 5 ] || exit 1 ;;
   "find /index tram --semantic 9932"|"find /index tram --hybrid 9932"|"find /index tram"|"find-hybrid /index tram") ;;
   *) exit 1 ;;
 esac
 echo '{"hits":[]}'
 `, { mode: 0o700 })
+    const profile = { binary, library: "/index", embeddingProfile: "/my profile.json" }
+    expect(() => createLookup({ ...profile, socket: "/run/test.sock" })).toThrow()
+    expect(() => createLookup({ ...profile, embeddingProfile: "relative.json" })).toThrow()
+    expect(() => createLookup({ ...profile, port: 9932 })).toThrow()
+    expect(await createLookup(profile)("suggest", ["ski boots"])).toEqual({ hits: [] })
+    const tools = await manual(profile)
+    for (const mode of ["semantic", "hybrid"]) {
+      await tools.memory_search.execute({ query: "tram", mode }, { signal: new AbortController().signal })
+    }
     const options = { binary, library: "/index", port: 9932 }
     const lookup = createLookup(options)
     await expect(lookup("suggest", ["ski boots"], undefined, performance.now())).rejects.toThrow("Timed out")

@@ -27,7 +27,7 @@ priv struct Recorder {
 priv fn flush_examples(mut rec: Recorder) needs { std.sys.Fs, http.Client }
     fails { std.sys.IoError, EncoderError } {
     if rec.pending.is_empty() { return }
-    let rows = encode_raw(rec.port, std.mem.take(mut rec.pending))?
+    let rows = encode_raw(gemma(rec.port), std.mem.take(mut rec.pending))?
     for row in rows {
         let _ = project(row)?
         std.sys.Fs.write("${rec.root}/${rec.written}.json", std.bytes.of_str(std.json.encode(row)))?

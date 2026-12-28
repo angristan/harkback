@@ -311,3 +311,27 @@ test "a ready suggestion overtakes an incomplete line and the listener validates
         assert request(socket, "[\"v2\",\"find\",\"ferry\"]\n")?.contains("trip.md")
     }
 }
+
+test "serve pins the profile for the watcher and socket readers at startup" {
+    provide { std.sys.Host } {
+        let v = vault("daemon-profile")?
+        let config = "${v.root}/library.json"
+        let profile = "${v.root}/encoder.json"
+        let socket = std.sys.Fs.resolve("${v.root}/s")?
+        write(config, std.json.encode(Catalog { sources: [link(v, "notes")?] }))?
+        write(profile, "{\"model\":\"small\",\"dimensions\":3,\"port\":1234}")?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", config.clone(), socket.clone(), "300", "--embed", "@$profile"]
+        std.sys.timeout(mut cmd, 20_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        assert next_report(mut child, mut pending)?.library == "notes"
+        assert std.json.decode<State>(read(v.state)?)?.encoder.starts_with("local-v1/")
+        write(profile, "{}")?
+        // The empty collection exercises cache binding without contacting HTTP.
+        let raw = invoke(["query", socket.clone(), "find-hybrid", "train"], 0)?
+        assert std.json.decode<Results>(raw)?.hits.is_empty()
+        reject_query(socket, ["find-hybrid", "train", "@$profile"])?
+    }
+}

@@ -103,7 +103,7 @@ test "a read can bind a publication that completes during its retry" {
         std.sys.Fs.create_dir(item.source)?
         std.sys.Fs.write(item.adapter, std.bytes.of_str(FILE_ADAPTER))?
         std.sys.Fs.write("${item.source}/a.md", std.bytes.of_str("Dover"))?
-        let _ = sync(item.cache, item.adapter, item.source, false, 0)?
+        let _ = sync(item.cache, item.adapter, item.source, false, Encoder {})?
         let path = "${item.cache}/state.json"
         let state = saved(item.cache)?
         std.sys.Fs.rename(path, "$path.ready")?
@@ -151,9 +151,9 @@ test "a transient WAL lock retries the snapshot and publishes in the same sync" 
         std.sys.Fs.write("$root/read.lua", std.bytes.of_str(script))?
         std.sys.Fs.write("$root/busy", std.bytes.of_str("xxxxx"))?
         provide { BusyOpens("$root/busy") } {
-            let report = sync("$root/cache", "$root/read.lua", "$root/source.db", false, 0)?
+            let report = sync("$root/cache", "$root/read.lua", "$root/source.db", false, Encoder {})?
             assert report.sqlite_retries == .Some(5) && report.extracted == 1
         }
-        assert search("$root/cache", "Dover", 0, false)?.hits.len() == 1
+        assert search("$root/cache", "Dover", Encoder {}, false)?.hits.len() == 1
     }
 }

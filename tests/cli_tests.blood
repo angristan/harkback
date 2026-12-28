@@ -127,3 +127,30 @@ test "embedding flags require an explicit loopback port and a matching cache" {
         assert hits(f, "weather")?.len() == 1
     }
 }
+
+test "profile files are validated before sync and apply to both search modes" {
+    provide { std.sys.Host } {
+        let f = vault("profile")?
+        let file = "${f.root}/profile.json"
+        let args: Vec<str> = ["sync", f.cache.clone(), f.adapter.clone(), f.source.clone(), "--embed", "@$file"]
+        for raw in ["{}", "{\"port\":9000,\"model\":\"local\",\"dimensions\":3,\"typo\":1}",
+                    "{\"port\":9000,\"model\":\"local\",\"dimensions\":3,\"path\":\"https://remote\"}"] {
+            write(file, raw)?
+            reject(args)?
+            assert !std.sys.Fs.exists(f.state)?
+        }
+        write(file, "{\"port\":9000,\"model\":\"local\",\"dimensions\":3}")?
+        let _ = invoke(args, 0)?
+        let previous = read(f.state)?
+        assert previous.contains("local-v1/")
+        write(file, "{\"dimensions\":3,\"model\":\"local\",\"port\":9001}")?
+        for mode in ["--semantic", "--hybrid"] {
+            let raw = invoke(["search", f.cache.clone(), "cycling", mode.clone(), "@$file"], 0)?
+            assert std.json.decode<Page>(raw)?.hits.is_empty()
+        }
+        write(file, "{\"port\":9000,\"model\":\"another\",\"dimensions\":3}")?
+        reject(args)?
+        reject(["search", f.cache.clone(), "cycling", "--semantic", "@$file"])?
+        assert read(f.state)? == previous
+    }
+}

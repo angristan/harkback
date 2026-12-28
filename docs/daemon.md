@@ -34,7 +34,7 @@ one newline-terminated JSON array, such as `["find","ferry"]`. The reply is
 one JSON object followed by a newline and EOF. Use the same arguments as
 `query` after the socket path; for `suggest`, include the input as a string.
 Clients cannot select a library path, run a sync or change the embedding
-port. The daemon searches the collection indexes and ranks the hits together.
+[profile](search.md#embedding-profiles). The daemon ranks hits across collections.
 
 ### Concurrency and deadlines
 
@@ -81,15 +81,15 @@ doesn't identify the cause.
 ### Hybrid search
 
 For hybrid search and automatic suggestions, use a separate library
-with fresh cache paths and a [local encoder](search.md). Save the library
-as `trial.json` alongside `library.json`.
+with fresh cache paths and a [local encoder profile](search.md#embedding-profiles).
+Save the library as `trial.json` alongside `library.json`.
 
 ```sh
 trial="$HOME/.config/harkback/trial.json"
 dir=$(mktemp -d)
 echo "$dir/trial.sock"
-"$h" sync-all "$trial" --embed 9932
-"$h" serve "$trial" "$dir/trial.sock" 21600 --embed 9932
+"$h" sync-all "$trial" --embed @encoder.json
+"$h" serve "$trial" "$dir/trial.sock" 21600 --embed @encoder.json
 ```
 
 In another terminal, set `h` and `socket` as above, using the new path:
@@ -100,7 +100,7 @@ In another terminal, set `h` and `socket` as above, using the new path:
 printf '%s' 'Quel dentifrice ?' | "$h" query "$socket" suggest-hybrid
 ```
 
-Only the process starting the daemon chooses the loopback port. With
+The daemon reads the encoder profile once at startup. With
 `--embed`, the daemon indexes vectors and accepts `["find-hybrid",query]`
 and `["explore-hybrid",query]`. Both use the library's `weights` and the
 manual queue deadline of three seconds. Exploration adds adjacent passages.
@@ -150,4 +150,4 @@ collection and error category on stderr and retries within a minute.
 Healthy collections keep updating. A unified lookup
 fails if any cache is unavailable or bound to a different source or adapter.
 
-Pass `--embed PORT` to `watch`, `sync-all` and `rescan-all` for [vector caches](search.md).
+Pass `--embed @encoder.json` to `watch`, `sync-all` and `rescan-all` for [vector caches](search.md).
