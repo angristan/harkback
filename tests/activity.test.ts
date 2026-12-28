@@ -76,6 +76,32 @@ test("previews follow the winning passage, including a different second match, w
   }
 })
 
+test("a weaker full match cannot supply the winning passage's preview or second slot", async () => {
+  const passage = (ordinal: number, text: string) => ({
+    ordinal, text, parts: [{ role: "assistant", message_id: String(ordinal), start: 0, end: text.length }],
+  })
+  const winner = passage(2, "Those boots fit.")
+  const thread = {
+    library: "chat", source: "thread", passage: passage(1, "Change my ski boots?"),
+    lexical: { ordinal: 1, score: 4, rank: 1 },
+    other_passage: winner, vector: { ordinal: 2, score: 0.86, rank: 1 },
+  }
+  const stronger = { library: "notes", source: "gear", passage: passage(0, "Ski boots fit."),
+    vector: { ordinal: 0, score: 0.91, rank: 1 } }
+  for (const hits of [[thread], [stronger, thread]]) {
+    const log = activity()
+    const hooks = recall(async () => hits, async () => true, [], true, log.suggested, "hybrid-references")
+    hooks.prompt(prompt as any)
+    const event = context()
+    await hooks.context(event as any)
+    const { library, source } = hits[0]
+    const ref = { library, source, message: hits.length === 1 ? "2" : "0" }
+    expect(event.messages[0].content[0].text.trim().split("\n").slice(1)).toEqual([JSON.stringify(ref)])
+    expect(log.previews("s", "u")).toEqual([{ ref, title: "", role: "assistant",
+      text: hits.length === 1 ? winner.text : stronger.passage.text }])
+  }
+})
+
 test("a semantic match across speakers shows the exchange without attributing it to the first speaker", async () => {
   const text = "Where?\nAt the mountain shop."
   const parts = [{ role: "user", message_id: "a", start: 0, end: 6 },

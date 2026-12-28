@@ -419,11 +419,37 @@ function preview(ref: Reference, title: string | undefined, text: string, role: 
   return { ref, title: safeTitle(title), text: excerpt, role }
 }
 
-type Pointer = Reference & { title?: string; passage: Passage }
+// A generic qualifier can complete a keyword phrase without identifying a
+// subject for a semantic search. Keep the original query for the encoder.
+const vague = new Set(`both btw difference either enough everything exactly further general
+  help much possible today yet aussi comprends deux différence explique général maintenant
+  pourquoi quand tout tous`.split(/\s+/))
+
+function subjectWord(word: string) {
+  return distinctive(word) && !vague.has(word)
+}
+
+function hybridTopic(query: string, terms: string[]) {
+  const focus = terms.filter(subjectWord)
+  return focus.length >= 2 || (focus.length > 0 && terms.some(w => /\d/.test(w))) ||
+    focus.some(w => namedTopic(query, w))
+}
+
+type Pointer = Reference & { title?: string; passage: Passage; full: boolean; tie?: Evidence }
+
+// Two similar sources can describe different choices. Keep a close runner-up
+// only when both emitted passages have independent keyword and vector evidence.
+function nearTie(first: Pointer, next: Pointer) {
+  if (first.library !== next.library || !first.tie || !next.tie) return false
+  // An exact phrase can put the vector runner-up first.
+  const [a, b] = first.tie.rank === 1 ? [first.tie, next.tie] : [next.tie, first.tie]
+  return a.rank === 1 && b.rank === 2 && Math.abs(a.score - b.score) <= 0.01 + Number.EPSILON
+}
 
 // Compare cosine across collections, never raw BM25 scores. Keep the
 // lexical and vector evidence attached to their own passage ordinals.
-function hybridCandidates(hits: readonly Hit[], query: string, session: string, check: () => void, previous?: string, prompts: string[] = []) {
+function hybridCandidates(hits: readonly Hit[], query: string, session: string, check: () => void,
+  previous?: string, prompts: string[] = [], focus?: string[]) {
   const tokens = words(query)
   const echoes = new Set([tokens.join(" "), ...prompts.map(text => words(text).join(" "))])
   const codes = tokens.filter(w => /\d/.test(w))
@@ -436,12 +462,12 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
     check()
     if (hit.source === session || !validID(hit.library) || !hit.source.split("/").every(validID)) continue
     let score = 0
-    let passage: Passage | undefined
+    let pointer: Pointer | undefined
     for (const p of [hit.passage, hit.other_passage, hit.second_match?.passage]) {
       if (!p?.parts.length || p.parts.some(part => !validID(part.message_id))) continue
       const body = words(p.text)
-      if (!body.length || (p.parts.every(part => part.role === "user") &&
-          (body.length < 2 || echoes.has(body.join(" "))))) continue
+      const userOnly = p.parts.every(part => part.role === "user")
+      if (!body.length || (userOnly && (body.length < 2 || echoes.has(body.join(" "))))) continue
       const lines = p.text.split(/\r?\n/).map(words)
       if (codes.length && !lines.some(line => codes.every(code => line.includes(code)))) continue
       const vector = hit.profileVector ?? hit.vector
@@ -449,10 +475,10 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
       const lexical = hit.lexical?.ordinal === p.ordinal
       const exact = lexical && lines.some(line => ` ${line.join(" ")} `.includes(phrase))
       const code = lexical && identifier
-      const supported = tokens.some(w => (names.size ? names.has(w) : w.length >= 7) && body.includes(w))
+      const supported = (focus ?? tokens).some(w => (names.size ? names.has(w) : w.length >= 7) && body.includes(w))
       const winner = hit.vector?.rank === 1
-      const lead = winner && tokens.length >= 4 && hits.some(other => other.library === hit.library &&
-        other.vector?.rank === 2 && cosine - other.vector.score >= 0.04)
+      const runner = winner && hits.find(other => other.library === hit.library && other.vector?.rank === 2)?.vector
+      const lead = !!runner && tokens.length >= 4 && cosine - runner.score >= 0.04
       // Reconfirm a follow-up against the current passage. A topic switch
       // cannot pull in a previous winner from the cache alone.
       const repeat = winner && key(hit) === previous && cosine >= 0.70
@@ -461,13 +487,32 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
         : hit.profileVector.eligible && hit.profileVector.ordinal === p.ordinal
       const semantic = tokens.some(w => w.length >= 4) && calibrated
       if (!code && !semantic && !(exact && (supported || tokens.length >= 2 && phrase.length >= 12))) continue
+      // Similar questions often share wording across unrelated topics.
+      // Require evidence in this passage, never in another hit or its title.
+      let full = true
+      let tie: Evidence | undefined
+      if (focus && !code) {
+        const shared = focus.filter(w => body.includes(w)).length
+        full = shared >= 2 && shared === focus.length &&
+          evidence({ library: hit.library, source: hit.source, passage: p }, focus, [], false)?.strength === 3
+        if (userOnly) {
+          if (p.text.includes("?")) {
+            if (!full || !lexical) continue
+          } else if (!full && !(lexical && shared >= Math.min(2, focus.length))) continue
+        }
+        // A translation may share no words. Require a calibrated collection
+        // winner; if a preset runner-up is visible, check the lead as well.
+        const translation = semantic && (hit.profileVector !== undefined || (winner && (!runner || lead)))
+        if (!shared && !translation) continue
+        if (!userOnly && lexical && shared && semantic && !hit.profileVector) tie = hit.vector
+      }
       const value = code ? 2 : (hit.profileVector && !calibrated ? 0 : cosine) + (exact ? 0.05 : 0)
       if (value <= score) continue
       score = value
-      passage = p
+      pointer = { library: hit.library, source: hit.source, title: hit.title, passage: p, full, tie }
     }
-    if (!passage) continue
-    const pointer: Pointer = { library: hit.library, source: hit.source, title: hit.title, passage }
+    if (!pointer) continue
+    const { passage } = pointer
     if (passage.parts.length === 1 && ["user", "assistant"].includes(passage.parts[0].role)) {
       pointer.message = passage.parts[0].message_id
     }
@@ -484,13 +529,17 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
   const prior = previous && ranked.find(p => key(p) === previous)
   const ordered = prior ? [ranked[0], prior, ...ranked.slice(1)] : ranked
   const lines: string[] = []
-  for (const { library, source, message, title, passage } of ordered) {
+  let first: Pointer | undefined
+  for (const pointer of ordered) {
+    if (first && !pointer.full && !nearTie(first, pointer)) continue
+    const { library, source, message, title, passage } = pointer
     const ref: Reference = { library, source }
     const id = key(ref)
     if (recent.has(id) || sources.has(id)) continue
     if (message) ref.message = message
     const line = JSON.stringify(ref)
     if (Buffer.byteLength(block([...lines, line])) > budget) continue
+    first ??= pointer
     lines.push(line)
     suggestions.push(preview(ref, title, passage.text, passage.parts.length === 1 ? passage.parts[0].role : ""))
     sources.add(id)
@@ -633,6 +682,7 @@ export function recall(
       if (mentions.some(([, end], i) => i > 0 && end > mentions[i - 1][0])) return
       const query = searchText(text, mentions)
       const terms = experimental ? words(query) : topic(query, expand(query))
+      if (hybridReferences && terms && !hybridTopic(query, terms)) return
       // Reuse the standalone topic check in both modes. Short questions
       // like "How do we mark clay mugs?" can introduce a new subject.
       let followupOf: string | undefined
@@ -732,8 +782,9 @@ export function recall(
           hits = await lookup(keywords, signal, abortAt, false)
         }
         check()
+        const focus = hybridReferences ? terms.filter(subjectWord) : undefined
         const ranked = useHybrid
-          ? hybridCandidates(hits, query.trim(), sessionID, check, previous, context ? [context, current] : undefined)
+          ? hybridCandidates(hits, query.trim(), sessionID, check, previous, context ? [context, current] : undefined, focus)
           : undefined
         const result = ranked ? hybridBlock(ranked, previous, recent, hybridReferences)
           : select(hits, terms, extra, sessionID, recent, referencesOnly || hybridReferences || !!context, query, check)

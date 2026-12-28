@@ -541,8 +541,12 @@ test("keep specific short topics, qualified phrases and longer questions with go
 })
 
 function experimental(rows: Hit[][]) {
+  return hybridTrial(rows, true)
+}
+
+function hybridTrial(rows: Hit[][], mode: true | "hybrid-references" = "hybrid-references") {
   const calls: string[] = []
-  const hooks = recall(async q => { calls.push(q); return rows.shift()! }, async () => true, [], true, undefined, true)
+  const hooks = recall(async q => { calls.push(q); return rows.shift()! }, async () => true, [], true, undefined, mode)
   const messages: { id: string, role: string, content: { type: string, text: string }[] }[] = []
   async function send(text: string, sessionID = "current") {
     const messageID = `m${messages.length}`
@@ -563,6 +567,71 @@ function experimental(rows: Hit[][]) {
 function semanticHit(id: string, score: number, text = "Avec la menthe, le goût est affreux.") {
   return { ...hit(id, text, "user"), title: "Mon dentifrice", vector: { ordinal: 0, rank: 1, score } }
 }
+
+test("hybrid references require a subject before contacting either daemon", async () => {
+  const t = hybridTrial([[], [], [], []])
+  for (const q of ["What's the difference today?", "And the other group?", "Je comprends pas", "Explique", "Et les deux options ?"]) {
+    expect(await t.send(q)).toEqual([])
+  }
+  const topics = ["second mortgage", "My UniFi", "HTTP 503", "AX714"]
+  for (const q of topics) await t.send(q)
+  expect(t.calls).toEqual(topics)
+  const weak = { ...hit("loan", "Explain the loan."), vector: { ordinal: 0, rank: 1, score: 0.69 } }
+  expect(await hybridTrial([[weak]]).send("Explain my ski boots")).toEqual([])
+})
+
+test("similar user questions need nearby subject words and keyword evidence on the same passage", async () => {
+  const question = semanticHit("question", 0.96, "Which ski boots should I buy?")
+  const lexical = { ordinal: 0, score: 2, rank: 1 }
+  const t = hybridTrial([[
+    question,
+    { ...question, source: "other", lexical: { ...lexical, ordinal: 1 } },
+    { ...semanticHit("partial", 0.94, "Are the hiking boots comfortable?"), lexical },
+    { ...semanticHit("scattered", 0.93, "Will we ski soon or should I bring my walking boots?"), lexical },
+    semanticHit("fact", 0.86, "My ski boots pinch."),
+  ], [{ ...question, lexical }]])
+  expect((await t.send("My ski boots")).map(r => r.source)).toEqual(["fact"])
+  expect((await t.send("Change my ski boots")).map(r => r.source)).toEqual(["question"])
+})
+
+test("hybrid references keep translations with a clear winner and respect custom calibration", async () => {
+  const first = { ...hit("first", "Le four chauffe trop vite."), vector: { ordinal: 0, rank: 1, score: 0.86 } }
+  const second = { ...hit("second", "Un autre four"), vector: { ordinal: 0, rank: 2, score: 0.85 } }
+  const custom = { ...hit("custom", "Les moules sont prêts."), profileVector: { ...first.vector, score: 0.52, eligible: true } }
+  for (const [hits, expected] of [
+    [[first, second], []],
+    [[first], ["first"]],
+    [[first, { ...second, vector: { ...second.vector, score: 0.76 } }], ["first"]],
+    [[custom, { ...custom, source: "wrong", profileVector: { ...custom.profileVector, ordinal: 1 } }], ["custom"]],
+  ] as const) {
+    expect((await hybridTrial([[...hits]]).send("What temperature for baking bread?")).map(r => r.source)).toEqual(expected)
+  }
+})
+
+test("a second hybrid reference needs a full match or two corroborated, nearly tied preset hits", async () => {
+  function candidate(id: string, rank: number, score: number) {
+    return { ...hit(id, "Board the ferry at noon."), lexical: { ordinal: 0, rank, score: 3 }, vector: { ordinal: 0, rank, score } }
+  }
+  const first = candidate("first", 1, 0.86)
+  const close = candidate("close", 2, 0.855)
+  const full = { ...hit("full", "The ferry ticket is blue."), vector: { ordinal: 0, rank: 3, score: 0.81 } }
+  const sources = async (...hits: Hit[]) => (await hybridTrial([hits]).send("My ferry ticket")).map(r => r.source)
+  expect(await sources(first, close)).toEqual(["first", "close"])
+  const exact = { ...candidate("exact", 2, 0.85), passage: hit("exact", "My ferry ticket is blue.").passage }
+  expect(await sources(first, exact)).toEqual(["exact", "first"])
+  expect(await sources(first, candidate("far", 2, 0.83), full)).toEqual(["first", "full"])
+  expect(await sources(first, { ...close, library: "elsewhere" })).toEqual(["first"])
+  expect(await sources(first, { ...close, lexical: { ...close.lexical, ordinal: 1 } })).toEqual(["first"])
+  expect(await sources({ ...first, source: "x".repeat(301) }, candidate("shown", 3, 0.858), close)).toEqual(["shown"])
+  const profile = (h: typeof first) => ({ ...h, vector: undefined, profileVector: { ...h.vector, eligible: true } })
+  expect(await sources(profile(first), profile(close))).toEqual(["first"])
+  const reply = "The ferry needs a ticket."
+  const passage = { ordinal: 0, text: "Why?\n" + reply, parts: [
+    { role: "user", message_id: "a", start: 0, end: 4 },
+    { role: "assistant", message_id: "b", start: 0, end: reply.length },
+  ] }
+  expect(await sources(first, { ...candidate("chat", 3, 0.83), passage })).toEqual(["first"])
+})
 
 test("custom recall calibration applies only to its matching passage", async () => {
   const { vector, ...candidate } = semanticHit("low", 0.55)
@@ -1018,7 +1087,7 @@ test("hybrid references report the selected mode and never start a late fallback
       const hooks = recall(async (_, _signal, _deadline, hybrid) => {
         calls.push(hybrid)
         if (!hybrid) return [hit("Plan.md")]
-        if (!delay) return [semanticHit("old", 0.9)]
+        if (!delay) return [semanticHit("old", 0.9, sentence)]
         now += delay
         throw new LookupError("timeout")
       }, async () => true, [], false, undefined, "hybrid-references", false, e => events.push(e), 500)
@@ -1043,11 +1112,11 @@ test("hybrid references keep standalone questions independent during fallback", 
     return []
   }, async () => true, [], false, undefined, "hybrid-references", true)
   const messages: any[] = []
-  for (const text of ["My ski boots", "And the other group?"]) {
+  for (const text of ["My ski boots", "And the other group?", "And the ferry ticket?"]) {
     const id = String(messages.length)
     hooks.prompt({ sessionID: "s", messageID: id, prompt: { text } } as any)
     messages.push({ role: "user", id, content: [{ type: "text", text }] })
     await hooks.context({ sessionID: "s", tools: { memory_read: {} }, messages } as any)
   }
-  expect(calls).toEqual(["My ski boots", "ski boots", "And the other group?", "other group"])
+  expect(calls).toEqual(["My ski boots", "ski boots", "And the ferry ticket?", "ferry ticket"])
 })

@@ -146,11 +146,32 @@ With two [local daemons](daemon.md#hybrid-search), set:
 }
 ```
 
-The plugin applies the same prompt filter as keyword recall, then sends
-the prompt without file mentions or clipboard labels to the vector daemon.
-It ranks the results with the [hybrid rules](#experimental-hybrid-recall).
-The model provider receives up to two source references, including note
-paths and optional message IDs. Titles and excerpts stay local until read.
+After the [usual prompt checks](#eligible-prompts), the plugin looks for
+two distinct subject words, a distinctive name or a subject with a number
+or code. Generic terms like “other” and “difference” don't count. The local
+encoder receives the prompt without file mentions or clipboard labels.
+
+The plugin applies the [hybrid ranking rules](#experimental-hybrid-recall)
+with extra checks on the matching passage:
+
+- A user question alone (marked with `?`) needs keyword evidence and all
+  subject words close together on one line, with at least two such words.
+  Other user-only passages can also qualify with keyword evidence and two
+  shared subject words (one for a single-word subject). An exact keyword
+  match on an alphanumeric code suffices in either case.
+- With no shared subject words (for example, in a translation), the preset
+  requires the top vector hit. If the runner-up is present, the prompt needs
+  at least four words and the winner must lead by 0.04 cosine. Custom models use
+  their [profile thresholds](search.md#candidates-for-automatic-recall).
+
+By default the plugin sends one qualifying reference to the model provider:
+the library, source ID or note path and an optional message ID. A second
+needs all subject words close together (at least two) or an exact code.
+With the preset, the top two vector hits in a collection can also qualify
+within 0.01 cosine of each other if both passages have keyword support,
+share a subject word with the prompt and include more than user text.
+Titles and excerpts stay local until read.
+
 Omit `port`, `embeddingProfile` and `recallAliases`.
 
 The plugin reserves a quarter of the remaining lookup time for keyword
