@@ -108,6 +108,19 @@ test("Desktop excerpts bound long text and omit suspect values", async () => {
   expect(hidden.title).toBe("")
 })
 
+test("a hashed image path does not hide the accompanying text or disable credential filtering", async () => {
+  const image = `@image:/archive/${"a".repeat(64)}/photo.jpeg`
+  const log = activity()
+  const hooks = recall(async () => ["Ski boots fit", "Ski boots token: example"].map((caption, i) => {
+    const text = `${caption}\r\n${image}`
+    return { library: "chat", source: `thread-${i}`, vector: { ordinal: 1, score: 0.9, rank: 1 },
+      passage: { ordinal: 1, text, parts: [{ role: "user", message_id: "a", start: 0, end: text.length }] } }
+  }), async () => true, [], false, log.suggested, "hybrid-references")
+  hooks.prompt(prompt as any)
+  await hooks.context(context() as any)
+  expect(log.previews("s", "u").map(p => p.text)).toEqual(["Ski boots fit\n[Image attached]", ""])
+})
+
 test("activity retains a bounded number of references and calls", () => {
   const log = activity()
   for (let i = 0; i < 128; i++) log.suggested("s", String(i), [note], 0)
@@ -195,7 +208,7 @@ test("footer batches summaries, expands suggestions and opens exactly the reques
   expect(row.props.label).toContain("12 ms recall")
   row.props.onPress()
   const rows = gui.footer().children
-  expect(rows[2].props.label).toContain("Gear.md")
+  expect(rows[2].children[0].children[0].props.label).toContain("Gear.md")
   await rows[3].props.onPress()
   expect(gui.requests[1]).toBe("GET:/api/session/s/message/second")
   const text = JSON.stringify(gui.specs.dialog.render())
@@ -267,7 +280,7 @@ test("opening Memory fetches only this turn’s previews and keeps IDs behind a 
   expect(JSON.stringify(suggestion.children)).toContain("Gear.md")
   expect(JSON.stringify(suggestion.children)).toContain("My ski boots Fit notes")
   expect(JSON.stringify(suggestion.children)).not.toContain(source)
-  suggestion.props.onPress()
+  suggestion.children[1].props.onPress()
   const details = gui.footer().children[3].children
   expect(details[0]).toBe("My ski boots\nFit notes")
   expect(details[1].props.label).toBe("Show reference")
@@ -295,10 +308,10 @@ test("a late or mismatched preview never replaces the selected chat", async () =
   await gui.flush()
   pending.resolve([old])
   await first
-  const row = gui.footer().children[2]
+  const row = gui.footer().children[2].children[0].children[0]
   expect(row.props.label).toContain("ChatGPT 2026")
   expect(row.props.label).toContain("Winter plans")
-  expect(JSON.stringify(row.children)).not.toContain("Stale body")
+  expect(JSON.stringify(gui.footer())).not.toContain("Stale body")
   row.props.onPress()
   expect(gui.footer().children[3].children[0]).toBe(fresh.text)
 })
@@ -314,11 +327,15 @@ test("turn suggestions and saved reads label the user ID and show replies separa
   gui.footer()
   await gui.flush()
   gui.footer().children[0].props.onPress()
-  const suggestion = gui.footer().children[2]
-  expect(suggestion.props.label).toContain("Turn: m1")
+  const suggestion = gui.footer().children[2].children[0].children[0]
+  expect(suggestion.props.label).not.toContain("Turn: m1")
   suggestion.props.onPress()
   await gui.flush()
-  expect(gui.footer().children[3].children).toEqual(["Preview unavailable", "Library: chat\nSource: thread\nTurn: m1"])
+  const fallback = gui.footer().children[3].children
+  expect(fallback[0]).toBe("Preview unavailable")
+  expect(JSON.stringify(gui.footer())).not.toContain("thread")
+  fallback[1].props.onPress()
+  expect(gui.footer().children[3].children[2]).toBe("Library: chat\nSource: thread\nTurn: m1")
   await gui.footer().children[4].props.onPress()
   const details = gui.specs.dialog.render().children[2].children
   expect(details[0].children[0]).toBe("chat / thread / Turn: m1")
@@ -338,12 +355,49 @@ test("the footer distinguishes a completed read of a suggested source and marks 
   await gui.flush()
   gui.footer().children[0].props.onPress()
   const rows = gui.footer().children
-  expect(rows[2].props.label).toContain("source read")
-  expect(rows[3].props.label).not.toContain("source read")
-  await rows[4].props.onPress()
+  expect(rows).toHaveLength(4)
+  const open = rows[2].children[0].children[1]
+  expect(open.props.label).toBe("View result · chat")
+  expect(JSON.stringify(rows[3])).not.toContain("View result")
+  await open.props.onPress()
   const details = gui.specs.dialog.render().children[2].children
   expect(details[0].children[0]).toBe("chat / thread / Context: m1")
   expect(details.slice(1)).toEqual(["assistant", "Try A.", "Next exchange", "user", "I picked B.", "user", "Done."])
+})
+
+test("group repeated reads by source without hiding failed or unrelated calls", async () => {
+  const gui = desktop()
+  const opened = { library: "hermes-main", source: "local-" + "7".repeat(64) }
+  const read = { ...call, tool: "memory_read", opened }
+  for (const [messageID, id, text] of [["second", "call", "First result"], ["later", "two", "Next result"]]) {
+    const messages = [{ role: "user", text }]
+    gui.pages.push({ data: { id: messageID, content: [{ ...part, id, name: read.tool, state: {
+      ...part.state, input: opened, content: [{ type: "text", text: JSON.stringify({ messages }) }],
+    } }] } })
+  }
+  gui.set([{ prompt: "u", suggested: [opened], calls: [
+    read, { ...read, id: "two", messageID: "later" }, { ...call, id: "three", tool: "memory_read", failed: true },
+    { ...read, id: "four", opened: { ...opened, library: "other" } },
+  ] }])
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  await gui.flush()
+  const rows = gui.footer().children
+  expect(rows).toHaveLength(5)
+  expect(JSON.stringify(rows)).not.toContain("local-")
+  expect(rows[3].props.label).toContain("Failed")
+  expect(rows[4].props.label).toBe("Read 4 · other")
+  const open = rows[2].children[0].children[1]
+  expect(open.props.label).toBe("View 2 reads · Hermes")
+  await open.props.onPress()
+  const dialog = gui.specs.dialog.render().children
+  expect(dialog[1].props.label).toBe("Read 1 · Hermes")
+  expect(dialog[2].children).toContain("First result")
+  expect(dialog[3].props.label).toBe("Read 2 · Hermes")
+  await dialog[3].props.onPress()
+  expect(gui.specs.dialog.render().children[3].children).toContain("Next result")
+  expect(gui.requests.slice(-2)).toEqual(["GET:/api/session/s/message/second", "GET:/api/session/s/message/later"])
 })
 
 test("equal match counts show distinct queries without loading saved messages", async () => {

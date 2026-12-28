@@ -12,9 +12,9 @@ const line = Object.freeze({ size: 12, truncate: true, minW: 0, shrink: true })
 const button = Object.freeze({
   role: "button", cursor: "pointer", focusable: true, align: "center",
   hover: "surface-hover", press: "surface-press", radius: 5, gap: 8, px: 8,
-  minW: 0, w: "full",
+  minW: 0,
 })
-const action = Object.freeze({ ...button, h: 30 })
+const action = Object.freeze({ ...button, w: "full", h: 30 })
 
 function header(item, open, onPress) {
   const stats = []
@@ -25,10 +25,10 @@ function header(item, open, onPress) {
   if (searches) stats.push(searches === 1 ? "1 search" : `${searches} searches`)
   if (reads) stats.push(reads === 1 ? "1 read" : `${reads} reads`)
   if (item.omitted) stats.push(`${item.omitted} earlier calls`)
-  if (item.ms != null) stats.push(`${item.ms} ms recall`)
   const detail = stats.join(" · ")
   const error = failed ? `${failed} failed` : ""
-  const label = ["Memory", detail, error].filter(Boolean).join(" · ")
+  const timing = item.ms != null ? `${item.ms} ms recall` : ""
+  const label = ["Memory", detail, error, timing].filter(Boolean).join(" · ")
   const cells = [
     ui.icon("brain", { size: 15, color: "icon-weak" }),
     ui.text("Memory", { size: 12, weight: "medium", color: "text-chrome" }),
@@ -40,9 +40,8 @@ function header(item, open, onPress) {
 }
 
 function sourceName(ref) {
-  const leaf = ref.source.split("/").pop()
-  if (ref.source.endsWith(".md")) return leaf
-  return ref.source.length > 20 ? `${ref.source.slice(0, 10)}…${ref.source.slice(-6)}` : ref.source
+  if (ref.source.endsWith(".md")) return ref.source.split("/").pop()
+  return ref.source.length > 20 ? libraryName(ref.library) : ref.source
 }
 
 function libraryName(name) {
@@ -69,29 +68,39 @@ function dated(label, ms) {
   return label ? `${label} · ${date}` : date
 }
 
-function suggested(ref, preview, index, open, opened, onPress) {
-  const path = [`${ref.library} / ${ref.source}`, anchor(ref)].filter(Boolean).join(" · ")
+function suggested(ref, preview, index, open, reads, onPress, onRead) {
   const library = libraryName(ref.library)
-  const title = preview && preview.title || (ref.source.endsWith(".md") ? sourceName(ref) : "")
-  const name = title || library
-  const role = preview && (preview.role === "user" ? "User" : preview.role === "assistant" ? "Assistant" : "")
-  const meta = [title && library, role, opened && "source read"].filter(Boolean).join(" · ")
-  const label = ["Suggested", name, meta, path].filter(Boolean).join(" · ")
-  const stacked = open && title && meta
-  const style = stacked ? { size: 12, w: "full", wrap: true } : line
-  const heading = [ui.text(name, { ...style, grow: 1, weight: "medium", color: "text-strong" })]
-  if (meta) heading.push(ui.text(meta, { ...style, color: "text-muted" }))
-  const content = stacked ? heading : [ui.row({ w: "full", minW: 0, gap: 8, align: "center" }, heading)]
-  if (!open) {
-    const text = preview && preview.text ? preview.text.replace(/\s+/g, " ")
-      : preview === undefined ? "Loading preview…" : title ? "Preview unavailable" : sourceName(ref)
-    const snippet = text.length > 110 ? text.slice(0, 109).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…" : text
-    content.push(ui.text(snippet, { ...muted, w: "full", lineHeight: 17, wrap: true, maxLines: 2 }))
-  }
-  return ui.row({ ...button, py: 7, key: `source-${index}`, label, help: path, onPress }, [
-    ui.col({ grow: 1, minW: 0, shrink: true, gap: 3 }, content),
+  const title = preview?.title || (ref.source.endsWith(".md") ? sourceName(ref) : "")
+  const role = preview?.role === "user" ? "User" : preview?.role === "assistant" ? "Assistant" : ""
+  const meta = [library, role, title].filter(Boolean).join(" · ")
+  const label = `${open ? "Collapse" : "Expand"} suggestion · ${meta}`
+  const key = `source-${index}`
+  const toggle = ui.row({ ...button, key: "toggle", label, onPress,
+    grow: 1, shrink: true, gap: 5, py: 6 }, [
     ui.icon(open ? "chevron-down" : "chevron-right", { size: 12, color: "icon-weak" }),
+    ui.text(meta, { ...muted, grow: 1, minW: 0, shrink: true, wrap: open, truncate: !open }),
   ])
+  const heading = [toggle]
+  if (reads.length) {
+    const caption = reads.length === 1 ? "View result" : `View ${reads.length} reads`
+    heading.push(ui.row({ ...action, key: "read", w: reads.length === 1 ? 84 : 106,
+      label: `${caption} · ${library}`, onPress: onRead }, [
+      ui.text(caption, { size: 12, color: "text-interactive" }),
+    ]))
+  }
+  const rows = []
+  if (index) rows.push(ui.box({ w: "full", h: 1, fill: "border-weak" }))
+  rows.push(ui.row({ w: "full", minW: 0, align: "center" }, heading))
+  if (!open) {
+    const text = preview?.text ? preview.text.replace(/\s+/g, " ")
+      : preview === undefined ? "Loading preview…" : "Preview unavailable"
+    const snippet = text.length > 150 ? text.slice(0, 149).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…" : text
+    rows.push(ui.row({ key: "excerpt", w: "full", minW: 0, pl: 25, pr: 8, pb: 8, onPress, cursor: "pointer" }, [
+      ui.text(snippet, { size: 13, color: preview?.text ? "text-base" : "text-muted",
+        grow: 1, shrink: true, minW: 0, lineHeight: 19, wrap: true, maxLines: 3 }),
+    ]))
+  }
+  return ui.col({ key, w: "full", minW: 0 }, rows)
 }
 
 function passage(ref, preview, showIDs, toggle) {
@@ -100,33 +109,35 @@ function passage(ref, preview, showIDs, toggle) {
     rows.push(ui.text(preview.text, {
       w: "full", wrap: true, selectable: true, size: 13, lineHeight: 20, color: "text-base",
     }))
-    const label = showIDs ? "Hide reference" : "Show reference"
-    rows.push(ui.row({ ...action, key: "reference", label, onPress: toggle, px: 0, h: 24 }, [
-      ui.text(label, { size: 12, color: "text-interactive" }),
-    ]))
   } else {
     rows.push(ui.text(preview === undefined ? "Loading preview…" : "Preview unavailable", muted))
   }
-  if (showIDs || (preview !== undefined && !preview?.text)) {
+  const label = showIDs ? "Hide reference" : "Show reference"
+  rows.push(ui.row({ ...action, key: "reference", label, onPress: toggle, px: 0, h: 24 }, [
+    ui.text(label, { size: 12, color: "text-interactive" }),
+  ]))
+  if (showIDs) {
     const fields = [`Library: ${ref.library}`, `Source: ${ref.source}`, ref.message ? `Message: ${ref.message}` : anchor(ref)]
     rows.push(ui.text(fields.filter(Boolean).join("\n"), { ...muted, wrap: true, selectable: true, w: "full" }))
   }
-  return ui.col({ w: "full", minW: 0, gap: 4, px: 8, pb: 6 }, rows)
+  return ui.col({ w: "full", minW: 0, gap: 4, pl: 25, pr: 8, pb: 6 }, rows)
 }
 
-function callRow(key, call, onPress, selected = false) {
+function callRow(key, call, onPress, selected = false, number = 0) {
   const read = call.tool === "memory_read"
-  const title = read ? "Read" : call.tool === "memory_explore" ? "Explore" : call.updates ? "Updates" : "Search"
+  const title = read ? (number ? `Read ${number}` : "Read")
+    : call.tool === "memory_explore" ? "Explore" : call.updates ? "Updates" : "Search"
   const ref = call.opened
   const detail = call.current ? "This conversation" : ref ? sourceName(ref) : call.query || ""
+  const library = ref && libraryName(ref.library)
   const matches = call.count == null ? "" : call.count === 1 ? "1 match" : `${call.count} matches`
-  const status = call.failed ? call.failure || "Failed" : ref ? libraryName(ref.library)
+  const status = call.failed ? call.failure || "Failed" : ref ? (detail === library ? "" : library)
     : call.truncated ? "Incomplete" : call.literal ? "Literal · " + matches : matches
-  const label = [title, ref ? ref.source : detail, status].filter(Boolean).join(" · ")
+  const label = [title, detail, status].filter(Boolean).join(" · ")
   const cells = [
     ui.icon(read ? "file-document" : "magnifying-glass", { size: 14, color: "icon-weak" }),
   ]
-  if (title !== "Search" || !detail) cells.push(ui.text(title, { size: 12, weight: "medium", color: "text-chrome", w: 48 }))
+  if (title !== "Search" || !detail) cells.push(ui.text(title, { size: 12, weight: "medium", color: "text-chrome", w: 56 }))
   cells.push(ui.text(detail, { ...line, grow: 1, color: "text-base" }))
   if (status) cells.push(ui.text(status, { size: 12, color: call.failed ? "status-danger" : "text-muted" }))
   cells.push(ui.text(selected ? "Hide" : "View", { size: 12, color: "text-interactive" }))
@@ -147,7 +158,9 @@ function details(part, raw, toggle) {
   const title = value => ui.text(value, {
     size: 12, color: "text-muted", wrap: true, selectable: true, w: "full",
   })
-  const heading = input.query || [input.library, input.source, anchor(input)].filter(Boolean).join(" / ")
+  const longID = typeof input.source === "string" && typeof input.library === "string" && input.source.length > 20
+  const heading = input.query || (longID ? sourceName(input)
+    : [input.library, input.source, anchor(input)].filter(Boolean).join(" / "))
   rows.push(ui.row({ w: "full", minW: 0, align: "center", gap: 12 }, [
     ui.text(heading, { size: 13, weight: "medium", color: "text-strong", grow: 1, minW: 0,
       wrap: true, shrink: true, selectable: true }),
@@ -313,7 +326,7 @@ module.exports = plugin.defineWindow(ctx => {
           if (!selected) return inspect(view, call)
           view.selected = null
           changed.Fire()
-        }, selected))
+        }, selected, view.calls.length > 1 ? i + 1 : 0))
         if (selected) {
           rows.push(view.part ? details(view.part, view.raw, () => {
             view.raw = !view.raw
@@ -418,15 +431,20 @@ module.exports = plugin.defineWindow(ctx => {
       const rows = [header(item, open, () => expand(state, id, item))]
       if (open) {
         rows.push(ui.box({ w: "full", h: 1, fill: "border-weak" }))
+        const grouped = new Set()
         for (const [index, ref] of item.suggested.entries()) {
           const visible = view.source === index
           const preview = view.previews && (view.previews.find(p => p && p.ref && p.ref.library === ref.library &&
             p.ref.source === ref.source && anchor(p.ref) === anchor(ref)) || null)
-          const opened = item.calls.some(c => c.opened && c.opened.library === ref.library && c.opened.source === ref.source)
-          rows.push(suggested(ref, preview, index, visible, opened, () => {
+          const reads = item.calls.filter(c => c.opened && c.opened.library === ref.library && c.opened.source === ref.source)
+          for (const call of reads) grouped.add(call)
+          rows.push(suggested(ref, preview, index, visible, reads, () => {
             view.source = visible ? null : index
             view.showIDs = false
             changed.Fire()
+          }, () => {
+            const dialog = show(session, reads, "")
+            return inspect(dialog, reads[0])
           }))
           if (visible) rows.push(passage(ref, preview, view.showIDs, () => {
             view.showIDs = !view.showIDs
@@ -435,10 +453,11 @@ module.exports = plugin.defineWindow(ctx => {
         }
         for (let i = 0; i < item.calls.length; i++) {
           const call = item.calls[i]
+          if (grouped.has(call)) continue
           rows.push(callRow(`inspect-${i}`, call, () => {
             const view = show(session, [call], "")
             return inspect(view, call)
-          }))
+          }, false, item.calls.length > 1 ? i + 1 : 0))
         }
       }
       return ui.col({ w: "full", maxW: 460, minW: 0, pad: 3, radius: 8,

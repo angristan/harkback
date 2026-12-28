@@ -5,7 +5,10 @@
 The [plugin](../plugin/README.md) shows automatic suggestions, lookup
 times, manual queries and result counts. Expand **Memory** to see a short
 preview of each suggestion. Click a suggestion to read and copy the matching
-passage, then **Show reference** for its path and message ID.
+passage, then **Show reference** for its path and message ID. **View result**
+opens the agent's saved read of that source. If the agent read it several
+times, click the read count to inspect each call. Hover over **Memory**
+for the recall time.
 **Literal** marks a retry after the keyword parser rejected
 a query. **Updates** marks a search of user messages. **Raw data** shows
 the saved tool input and result.

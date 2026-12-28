@@ -409,8 +409,12 @@ function safeTitle(value?: string) {
 
 // Keep the winning text out of the model's reference, even in retries.
 function preview(ref: Reference, title: string | undefined, text: string, role: string): Suggestion {
-  const body = credential.test(text) ? "" : text.replace(/\r\n?/g, "\n")
-    .replace(/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/gu, c => c === "\n" || c === "\t" ? c : "").trim()
+  // Hermes appends a local image path whose hash can trip the long-token
+  // check. Hide the path and still screen the rest of the passage.
+  const cleaned = text.replace(/\r\n?/g, "\n")
+    .replace(/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/gu, c => c === "\n" || c === "\t" ? c : "")
+    .replace(/^@image:\/[^\n]+$/gm, "[Image attached]").trim()
+  const body = credential.test(cleaned) ? "" : cleaned
   const excerpt = body.length > 2048 ? body.slice(0, 2048).replace(/[\uD800-\uDBFF]$/, "") + "…" : body
   return { ref, title: safeTitle(title), text: excerpt, role }
 }
