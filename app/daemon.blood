@@ -23,27 +23,35 @@ priv fn wait_socket(fd: std.os.Fd, events: i16, deadline: u64)
     }
 }
 
+// One bounded read per readiness event. Keep the bytes until the whole line
+// arrives: a multibyte character can straddle two reads.
+priv fn read_chunk(fd: std.os.Fd, mut bytes: std.bytes.Bytes, limit: u64) -> Option<str>
+    needs { std.sys.Net } fails { tallyho.Error } {
+    let start = bytes.len()
+    let n = std.sys.Net.recv_upto(fd, mut bytes, std.num.min(limit - start, 8192u64)) catch {
+        e => {
+            if e.kind is .WouldBlock { return .None }
+            fail tallyho.Error.Io
+        }
+    }
+    if n == 0 { fail .Io }
+    let end = std.bytes.find_byte(bytes.view_of(), start, bytes.len(), '\n')
+    if end == bytes.len() {
+        if end == limit { fail .Limit }
+        return .None
+    }
+    if end + 1 != bytes.len() { fail .Invalid }
+    .Some(std.text.from_utf8_slice(bytes.view_of()[0..end]) catch { _ => fail tallyho.Error.Invalid })
+}
+
 priv fn receive_line(fd: std.os.Fd, limit: u64, budget: u64) -> str
     needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
     let deadline = std.sys.Clock.now() + budget
     let bytes = std.bytes.Bytes.new()
-    while bytes.len() < limit {
+    loop {
         wait_socket(fd, std.os.POLLIN, deadline)?
-        let start = bytes.len()
-        let n = std.sys.Net.recv_upto(fd, mut bytes, std.num.min(limit - start, 8192u64)) catch {
-            e => {
-                if e.kind is .WouldBlock { continue }
-                fail tallyho.Error.Io
-            }
-        }
-        if n == 0 { fail .Io }
-        let end = std.bytes.find_byte(bytes.view_of(), start, bytes.len(), '\n')
-        if end < bytes.len() {
-            if end + 1 != bytes.len() { fail .Invalid }
-            return std.text.from_utf8_slice(bytes.view_of()[0..end]) catch { _ => fail tallyho.Error.Invalid }
-        }
+        if read_chunk(fd, mut bytes, limit)? is .Some(line) { return move line }
     }
-    fail .Limit
 }
 
 priv fn send_line(fd: std.os.Fd, text: str, limit: u64, budget: u64 = 250_000_000)
@@ -110,7 +118,7 @@ priv fn discard_job(move job: RequestJob) needs { std.sys.Net } {
     std.sys.Net.close(move client) ?? ()
 }
 
-// Older query clients compare the complete error line. Only v2 requests
+// Older query clients compare the complete error line. Only v2 and v3 requests
 // opt into codes. Never echo the input or adapter diagnostics.
 priv fn lookup_error(code: str, detailed: bool) -> str {
     if !detailed { return "{\"error\":\"lookup failed\"}" }
@@ -133,7 +141,7 @@ priv fn failure_code(error: tallyho.Error, args: Vec<str>) -> str {
 // One best-effort nonblocking write. A full queue or elapsed deadline
 // must never make the accept loop wait on a client.
 priv fn reject_job(job: RequestJob, code: str) needs { std.sys.Net } {
-    if job.args.len() == 2 && suggestion(job.args[0]) { return }
+    if !job.detailed && job.args.len() == 2 && suggestion(job.args[0]) { return }
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(lookup_error(code, job.detailed))
     bytes.push_byte('\n')
@@ -197,30 +205,47 @@ priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob, po
 priv linear struct QueryJob {
     lib: Library
     port: u64
-    queue: std.sync.Receiver<RequestJob>
+    queues: Vec<std.sync.Receiver<RequestJob>>
 }
 
 priv fn query_thread(move work: QueryJob)
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
-            std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    let QueryJob { lib, queue, port } = move work
+            std.sys.Stdio, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let QueryJob { lib, queues, port } = move work
     let readers = Vec.new_linear<Reader>()
     defer readers.drain_with(close_reader)
+    let slot = std.sync.IoSlot.new()
+    let channels = Vec.new_linear<std.sync.ChanSource<RequestJob>>()
+    let sources: Vec<std.sync.WaitSource> = []
+    for rx in move queues {
+        let channel = slot.chan(rx)
+        std.sync.Receiver.release(move rx)
+        sources.push(channel.source())
+        channels.push_linear(move channel)
+    }
     let config = http.ClientFetchConfig { allow_http: port != 0, allow_private_ips: port != 0 }
     provide { http.DnsLookup, http.ClientFetch(config) } {
         loop {
-            let item = queue.recv() catch { std.sync.ChannelClosed => break }
-            respond(lib, mut readers, move item, port)
+            let ready = std.sync.wait_any(mut slot, sources, .None) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("harkback: worker wait failed")
+                    std.os.exit(1)
+                    break
+                }
+            }
+            let .Some(index) = ready else { continue }
+            // Another worker can claim a queued item between readiness and receive.
+            match slot.chan_recv(channels[index.to_u64()]) {
+                .Ok(item) => respond(lib, mut readers, move item, port),
+                .Err(.Empty) => continue,
+                .Err(.Closed) => break,
+            }
         }
     }
-    std.sync.Receiver.release(move queue)
-}
-
-priv fn incoming(fd: std.os.Fd) -> Vec<str>
-    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
-    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail tallyho.Error.Io }
-    let line = receive_line(fd, REQUEST_LIMIT, 75_000_000)?
-    std.json.decode<Vec<str>>(line) catch { _ => fail tallyho.Error.Invalid }
+    for channel in move channels {
+        if move slot.remove_chan(move channel) is .Some(item) { discard_job(move item) }
+    }
+    std.sync.IoSlot.close(move slot) ?? ()
 }
 
 priv struct WatchJob { lib: Library, seconds: u64, port: u64 }
@@ -238,32 +263,64 @@ priv fn index_thread(move job: WatchJob)
     }
 }
 
+priv const MANUAL: u64 = 0
+priv const RECALL: u64 = 1
+priv const HYBRID: u64 = 2
+
 priv linear struct QueryPool {
-    queue: std.sync.Channel<RequestJob>
+    queues: Vec<std.sync.Channel<RequestJob>>
     threads: Vec<std.sys.Thread<()>>
 }
 
+priv fn empty_pool(embed: bool) -> QueryPool {
+    let queues = Vec.new_linear<std.sync.Channel<RequestJob>>()
+    let count: u64 = if embed { 3 } else { 2 }
+    for _ in 0..count { queues.push_linear(std.sync.Channel.new<RequestJob>(8)) }
+    QueryPool { queues: move queues, threads: Vec.new_linear<std.sys.Thread<()>>() }
+}
+
 priv fn stop_pool(move pool: QueryPool) needs { std.sys.Net } {
-    let QueryPool { queue, threads } = move pool
-    queue.close()
+    let QueryPool { queues, threads } = move pool
+    for queue in queues { queue.close() }
     for thread in move threads { std.sys.Thread.join(move thread) }
-    std.sync.Channel.close_drain(move queue, discard_job)
+    for queue in move queues { std.sync.Channel.close_drain(move queue, discard_job) }
+}
+
+// Each thread keeps its own readers. Cap the automatic choice even on large hosts.
+priv fn query_limit(limit: u64, cpus: u64, embed: bool) -> u64 fails { tallyho.Error } {
+    let extra: u64 = if embed { 1 } else { 0 }
+    if limit == 0 { return std.num.clamp(cpus, 2u64, 3u64) + extra }
+    if limit < 2 + extra || limit > 16 { fail .Invalid }
+    limit
+}
+
+// wait_any prefers the first ready channel. Reserve one worker for prompts;
+// let the next favor manual work so a stream of suggestions can't starve reads.
+priv fn worker_queues(worker: u64, total: u64, embed: bool) -> Vec<u64> {
+    if embed && worker + 1 == total { return [HYBRID] }
+    if worker == 0 { return [RECALL] }
+    if worker == 1 { return [MANUAL, RECALL] }
+    [RECALL, MANUAL]
 }
 
 priv fn start_pool(lib: Library, port: u64, size: u64) -> QueryPool
-    needs { std.sys.Threads, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
+    needs { std.sys.Threads, std.sys.Stdio, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net,
             std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } fails { tallyho.Error } {
-    let pool = QueryPool { queue: std.sync.Channel.new<RequestJob>(8), threads: Vec.new_linear<std.sys.Thread<()>>() }
+    let pool = empty_pool(port != 0)
     errdefer stop_pool(move pool)
-    for _ in 0..size {
-        let receiver = pool.queue.with_receiver { r => r.share() }
-        let job = QueryJob { lib: lib.clone(), port, queue: move receiver }
+    for i in 0..size {
+        let order = worker_queues(i, size, port != 0)
+        let queues = Vec.new_linear<std.sync.Receiver<RequestJob>>()
+        for lane in order {
+            queues.push_linear(pool.queues[lane].with_receiver { r => r.share() })
+        }
+        let job = QueryJob { lib: lib.clone(), port: if order[0] == HYBRID { port } else { 0 }, queues: move queues }
         match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, query_thread) {
             .Ok(thread) => pool.threads.push_linear(move thread),
             .Err(err) => {
                 let std.sys.Thread.SpawnError { arg, error: _ } = move err
-                let QueryJob { queue, .. } = move arg
-                std.sync.Receiver.release(move queue)
+                let QueryJob { queues, .. } = move arg
+                for rx in move queues { std.sync.Receiver.release(move rx) }
                 fail tallyho.Error.Io
             },
         }
@@ -273,62 +330,31 @@ priv fn start_pool(lib: Library, port: u64, size: u64) -> QueryPool
 
 priv fn serve(lib: Library, path: str, seconds: u64, port: u64)
     needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Fs, std.sys.Process,
-            http.Client, std.sys.Stdio, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+            std.sys.Stdio, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { tallyho.Error } {
     if seconds < 5 || seconds > 86400 { fail .Invalid }
-    let listener = std.sys.Unix.listen_with_mode(path, 32, 0o600u32) catch { _ => fail tallyho.Error.Io }
+    let size = query_limit(lib.maxConcurrentQueries, std.os.cpu_count(), port != 0)?
+    let listener = std.sys.Unix.listen_with_mode(path, MAX_PENDING.to_i32(), 0o600u32) catch { _ => fail tallyho.Error.Io }
     defer { std.sys.Net.close(move listener) ?? () }
     defer { std.sys.Fs.remove(path) ?? () }
-    // Keep source reads and manual searches off the prompt path. Bound
-    // the queue and release disconnected clients before opening any data.
-    // Only the optional hybrid worker can wait on an encoder. Its own
-    // queue and snapshots keep both lexical paths independent of HTTP.
-    let pools = Vec.new_linear<QueryPool>()
-    defer pools.drain_with(stop_pool)
-    pools.push_linear(start_pool(lib, 0, 2)?)
-    if port != 0 { pools.push_linear(start_pool(lib, port, 1)?) }
+    let poller = std.sys.Poll.open() catch { _ => fail tallyho.Error.Io }
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Net.set_nonblocking(listener, true) catch { _ => fail tallyho.Error.Io }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 0 },
+                             std.sys.Interest.of(.Readable)) catch { _ => fail tallyho.Error.Io }
+    let pool = start_pool(lib, port, size)?
+    defer stop_pool(move pool)
     let job = WatchJob { lib: lib.clone(), seconds, port }
     let worker = match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, index_thread) {
         .Ok(thread) => thread,
         .Err(_) => fail tallyho.Error.Io,
     }
     defer { std.sys.Thread.join(move worker) }
-    let readers = Vec.new_linear<Reader>()
-    defer readers.drain_with(close_reader)
-    while true {
-        let client = std.sys.Unix.accept(listener) catch {
-            _ => {
-                std.sys.Stdio.eprintln("harkback: accept failed")
-                std.os.exit(1)
-                break
-            }
-        }
-        let args = incoming(client) catch {
-            e => {
-                let _ = e
-                std.sys.Net.close(move client) ?? ()
-                continue
-            }
-        }
-        let detailed = !args.is_empty() && args[0] == "v2"
-        if detailed { args = args.slice(1, args.len()) }
-        let hybrid = port != 0 && hybrid_request(args)
-        let automatic = args.len() == 2 && suggestion(args[0])
-        let deadline = std.perf.now_ns() + (if automatic { 200_000_000u64 } else { 3 * SECOND })
-        let request = RequestJob { client: move client, args: move args, detailed, deadline }
-        if automatic && !hybrid {
-            respond(lib, mut readers, move request, 0)
-        } else {
-            let slot: u64 = if hybrid { 1 } else { 0 }
-            match pools[slot].queue.try_send(move request) {
-                .Ok(_) => (),
-                .Err(err) => match move err {
-                    .Full { item } | .Closed { item } => {
-                        reject_job(item, "busy")
-                        discard_job(move item)
-                    },
-                }
-            }
+    // The indexer runs until process exit. Never join it after an intake failure.
+    intake(listener, pool, mut poller) catch {
+        _ => {
+            std.sys.Stdio.eprintln("harkback: socket loop failed")
+            std.os.exit(1)
         }
     }
 }

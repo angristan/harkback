@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
+import { LookupError } from "../plugin/lookup"
 import { recall, type Hit } from "../plugin/recall"
 
 const question = "I think I need to change my ski boots."
@@ -909,7 +910,7 @@ test("selection can use a result after 150 ms", async () => {
   }
 })
 
-test("selection discards late results even when the timer hasn't fired", async () => {
+test.each([[undefined, 195], [80, 75], [1000, 995]] as const)("selection reserves the final 5 ms (budget: %s)", async (budget, cutoff) => {
   const events: any[] = []
   const suggestions: unknown[] = []
   let now = 0
@@ -917,14 +918,14 @@ test("selection discards late results even when the timer hasn't fired", async (
   try {
     const candidate = hit("Private.md")
     const hooks = recall(async () => [{
-      ...candidate, get passage() { now = 195; return candidate.passage },
-    }], async () => true, [], true, (...args) => suggestions.push(args), false, false, e => events.push(e))
+      ...candidate, get passage() { now = cutoff; return candidate.passage },
+    }], async () => true, [], true, (...args) => suggestions.push(args), false, false, e => events.push(e), budget)
     hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
     const messages = [{ role: "user", id: "m", content: [{ type: "text", text: question }] }]
     await hooks.context({ sessionID: "s", messages, tools: { memory_read: {} } } as any)
     expect(messages[0].content).toHaveLength(1)
     expect(suggestions).toEqual([])
-    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: 195 }])
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: cutoff }])
   } finally {
     clock.mockRestore()
   }
@@ -959,19 +960,22 @@ test("an expired session check or lookup cannot suggest anything on a later retr
 })
 
 test("one metric per automatic lookup, including abstentions and failures", async () => {
-  for (const outcome of ["ok", "empty", "failed"]) {
+  for (const expected of [
+    { outcome: "ok", count: 1 }, { outcome: "empty", count: 0 },
+    { outcome: "failed" }, { outcome: "failed", reason: "busy" },
+  ]) {
     const events: any[] = []
     const hooks = recall(async () => {
-      if (outcome === "failed") throw Error("private diagnostic")
-      return outcome === "ok" ? [hit("Private.md")] : []
+      if (expected.reason === "busy") throw new LookupError("busy")
+      if (expected.outcome === "failed") throw Error("private diagnostic")
+      return expected.outcome === "ok" ? [hit("Private.md")] : []
     }, async () => true, [], true, undefined, false, false, e => events.push(e))
     hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
     const context = () => hooks.context({ sessionID: "s", tools: { memory_read: {} },
       messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
     await Promise.all([context(), context()])
     expect(events).toHaveLength(1)
-    expect(events[0]).toEqual({ kind: "auto", outcome, ms: expect.any(Number),
-      ...(outcome === "failed" ? {} : { count: outcome === "ok" ? 1 : 0 }) })
+    expect(events[0]).toEqual({ kind: "auto", ...expected, ms: expect.any(Number) })
   }
 })
 

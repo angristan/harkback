@@ -45,7 +45,7 @@ const decodeSuggestions = Schema.decodeUnknownSync(Schema.Struct({
 export default Plugin.define({
   id: "harkback",
   async setup(ctx) {
-    const { port, autoRecall, socket, hybridSocket, followupRecall } = ctx.options
+    const { port, autoRecall, socket, hybridSocket, followupRecall, recallTimeoutMs } = ctx.options
     const lookup = createLookup(ctx.options)
     const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
       : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
@@ -59,6 +59,10 @@ export default Plugin.define({
     }
     if (followupRecall !== undefined && typeof followupRecall !== "boolean") {
       throw new Error("Harkback followupRecall must be a boolean.")
+    }
+    if (recallTimeoutMs !== undefined && (typeof recallTimeoutMs !== "number" ||
+        !Number.isInteger(recallTimeoutMs) || recallTimeoutMs < 25 || recallTimeoutMs > 1000)) {
+      throw new Error("Harkback recallTimeoutMs must be an integer from 25 to 1000.")
     }
     const history = activity()
     const record = metrics(ctx.options.metricsDir)
@@ -74,7 +78,8 @@ export default Plugin.define({
     await ctx.tool.hook("execute.after", history.after)
     if (autoRecall) {
       const hooks = recall(
-        async (query, signal) => decodeSuggestions(await lookup(hybrid ? "suggest-hybrid" : "suggest", [query], signal)).hits,
+        async (query, signal, abortAt) =>
+          decodeSuggestions(await lookup(hybrid ? "suggest-hybrid" : "suggest", [query], signal, abortAt)).hits,
         async sessionID => !(await ctx.session.get({ sessionID })).parentID,
         ctx.options.recallAliases,
         autoRecall === "references",
@@ -82,6 +87,7 @@ export default Plugin.define({
         hybrid,
         followupRecall,
         record,
+        recallTimeoutMs,
       )
       await ctx.session.hook("prompt", hooks.prompt)
       await ctx.session.hook("context", hooks.context)

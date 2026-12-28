@@ -5,11 +5,12 @@ import { createConnection } from "node:net"
 import { dirname, isAbsolute } from "node:path"
 import { promisify } from "node:util"
 import type { Reference } from "./activity"
-import { recallBudgetMs, validID } from "./recall"
 
 const exec = promisify(execFile)
 const maxRequest = 32768
 const maxBuffer = 1024 * 1024
+const manualTimeoutMs = 30_000
+export const recallBudgetMs = 200
 export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "updates" | "read"
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
@@ -47,6 +48,10 @@ export function failureLabel(message?: string) {
   }
 }
 
+export function validID(id: string) {
+  return id !== "" && id !== "." && id !== ".." && !/[/\\\0]/.test(id)
+}
+
 export function readArgs({ library, source, message, turn, context, after, cursor }: Reference & { cursor?: string }) {
   if ([message, turn, context, after].filter(value => value !== undefined).length > 1) {
     throw new Error("Use only one of message, turn, context or after.")
@@ -69,8 +74,7 @@ function absolute(path: unknown): path is string {
   return typeof path === "string" && isAbsolute(path) && !path.includes("\0")
 }
 
-async function exchange(path: string, args: string[], timeout: number, signal?: AbortSignal) {
-  const deadline = performance.now() + timeout
+async function exchange(path: string, args: string[], deadline: number, signal?: AbortSignal) {
   if (args.some(arg => arg.length > maxRequest)) throw new LookupError("limit")
   const request = JSON.stringify(args) + "\n"
   if (Buffer.byteLength(request) > maxRequest) throw new LookupError("limit")
@@ -106,11 +110,20 @@ function isManualHybrid(command: string) {
   return command === "find-hybrid" || command === "explore-hybrid"
 }
 
-// A legacy daemon rejects the unknown v2 verb before executing anything.
+function isSuggestion(command: string) {
+  return command === "suggest" || command === "suggest-hybrid"
+}
+
+function remainingMs(deadline: number) {
+  const ms = Math.floor(deadline - performance.now())
+  if (ms < 1) throw new LookupError("timeout")
+  return ms
+}
+
+// A legacy daemon rejects an unknown version before executing anything.
 // Retry only that exact reply, on the same socket, within the original timeout.
-async function manualExchange(path: string, args: string[], timeout: number, signal?: AbortSignal) {
-  const deadline = performance.now() + timeout
-  for (const detailed of [true, false]) {
+async function socketExchange(path: string, args: string[], deadline: number, signal?: AbortSignal) {
+  for (const versioned of [true, false]) {
     if (isManualHybrid(args[0])) {
       const [dir, socket] = await Promise.all([lstat(dirname(path)), lstat(path)])
       const uid = process.getuid?.()
@@ -118,10 +131,11 @@ async function manualExchange(path: string, args: string[], timeout: number, sig
       if (!socket.isSocket() || socket.uid !== uid) throw new Error()
     }
     signal?.throwIfAborted()
-    const remaining = deadline - performance.now()
-    if (remaining <= 0) throw new LookupError("timeout")
-    const reply = await exchange(path, detailed ? ["v2", ...args] : args, remaining, signal)
-    if (!detailed || reply !== '{"error":"lookup failed"}\n') return reply
+    const remaining = remainingMs(deadline)
+    const request = !versioned ? args
+      : isSuggestion(args[0]) ? ["v3", ...args, String(remaining)] : ["v2", ...args]
+    const reply = await exchange(path, request, deadline, signal)
+    if (!versioned || reply !== '{"error":"lookup failed"}\n') return reply
   }
   throw new Error()
 }
@@ -155,20 +169,20 @@ function configure({ socket, hybridSocket, binary, library, port }: Record<strin
 
 export function createLookup(options: Record<string, unknown>) {
   const config = configure(options)
-  return async (command: Command, args: string[], signal?: AbortSignal) => {
-    const suggest = command === "suggest" || command === "suggest-hybrid"
+  return async (command: Command, args: string[], signal?: AbortSignal, abortAt?: number) => {
+    const suggest = isSuggestion(command)
     let rejectedRead = false
     try {
       signal?.throwIfAborted()
-      const timeout = suggest ? recallBudgetMs : 30_000
+      const deadline = suggest ? abortAt ?? performance.now() + recallBudgetMs : performance.now() + manualTimeoutMs
       let stdout: string
       if (isManualHybrid(command)) {
         const path = config.hybridSocket
         if (path === undefined || args.length !== 1) throw new Error()
-        stdout = await manualExchange(path, [command, ...args], timeout, signal)
+        stdout = await socketExchange(path, [command, ...args], deadline, signal)
       } else if (config.socket !== undefined) {
         if (command !== "read" && args.length !== 1) throw new Error()
-        stdout = await (suggest ? exchange : manualExchange)(config.socket, [command, ...args], timeout, signal)
+        stdout = await socketExchange(config.socket, [command, ...args], deadline, signal)
       } else {
         if (command === "suggest-hybrid") throw new Error()
         const { binary, library, port } = config
@@ -178,13 +192,14 @@ export function createLookup(options: Record<string, unknown>) {
           env: { LANG: "C.UTF-8" },
           encoding: "utf8",
           signal,
-          timeout,
+          timeout: suggest ? remainingMs(deadline) : manualTimeoutMs,
           killSignal: "SIGKILL",
           maxBuffer,
         })
         // A missing executable or early exit can close this pipe before write.
         if (suggest) pending.child.stdin?.on("error", () => {}).end(args[0])
         stdout = (await pending).stdout
+        if (suggest && performance.now() >= deadline) throw new LookupError("timeout")
       }
       const result = JSON.parse(stdout)
       if (result?.error === "lookup failed" && isFailureCode(result.code)) {
@@ -197,7 +212,7 @@ export function createLookup(options: Record<string, unknown>) {
     } catch (error) {
       // Neither transport's diagnostics, arguments nor response belong in the session.
       if (signal?.aborted) throw new LookupError("cancelled")
-      if (!suggest && error instanceof LookupError) throw error
+      if (error instanceof LookupError) throw error
       const code = (error as NodeJS.ErrnoException)?.code
       if (code && ["ENOENT", "ECONNREFUSED", "EACCES", "ENOTDIR"].includes(code)) throw new LookupError("unavailable")
       if (code === "ECONNRESET" || code === "EPIPE") throw new LookupError("disconnected")

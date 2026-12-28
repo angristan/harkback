@@ -35,26 +35,47 @@ one JSON object followed by a newline and EOF. Use the same arguments as
 `query` after the socket path; for `suggest`, include the input as a string.
 Clients cannot select a library path, run a sync or change the embedding
 port. The daemon searches the collection indexes and ranks the hits together.
-Indexing and manual queries run on separate threads so a slow source read
-can overlap an automatic suggestion. Two workers share the eight-slot
-manual queue so a second read can start while the first is running.
-Missing and stale references return immediately after verification.
 
-Prefix a request with `"v2"`, for example `["v2","read","notes","Trip.md"]`,
-to receive error codes such as `{"error":"lookup failed","code":"stale"}`.
-Unprefixed requests keep the original `{"error":"lookup failed"}` response.
-A manual request has three seconds including queue time.
-`busy` means the queue was full, `queue_timeout` means the request expired
-before it started, and `timeout` means the deadline passed during processing.
-An operation in progress can finish late. The daemon discards late results
-and tries to send the error without blocking. A dropped connection alone
+### Concurrency and deadlines
+
+The listener watches up to 32 incomplete requests at once. Each client
+has 75 ms to send a line. A complete request can run while other clients
+are still writing. The daemon closes excess connections and malformed
+lines. Indexing runs on its own thread.
+
+Manual queries and automatic recall each have eight waiting slots. One
+worker handles only recall. The other lexical workers take either kind
+of request. When both queues have work, one favors manual queries and
+the rest favor recall. Each worker opens an index per collection on first
+use and checks for changes before each search. If the index and saved
+state disagree, the worker retries once and returns no stale hits.
+
+By default, `serve` starts one lexical worker per available CPU, with a
+minimum of two and a maximum of three. `--embed` adds one dedicated
+hybrid worker. To set the total explicitly, add `"maxConcurrentQueries": 4`
+at the top level of `library.json` and restart the daemon. The range is
+2–16 (3–16 with `--embed`); zero or omission selects the default.
+Extra workers can improve burst latency but retain more open indexes.
+
+Manual requests have three seconds including queue time. Prefix a request
+with `"v2"`, for example `["v2","read","notes","Trip.md"]`, to receive
+errors such as `{"error":"lookup failed","code":"stale"}`. Unprefixed
+requests keep the original `{"error":"lookup failed"}` format.
+
+For `suggest` and `suggest-hybrid`, `v3` adds the caller's remaining
+budget in whole milliseconds as a string, for example
+`["v3","suggest","ferry schedule","170"]`. The daemon accepts 1–1000 ms
+and counts from socket acceptance through intake, queueing and execution.
+Older suggestion formats use 200 ms. Clients should still enforce their
+own [end-to-end deadline](recall.md#time-budget).
+
+`v2` and `v3` report `busy` for a full queue, `queue_timeout` for a
+request that expired before work began and `timeout` for a late result.
+A running operation can finish late. The daemon discards its result and
+tries to send the error without blocking. A dropped connection alone
 doesn't identify the cause.
 
-Automatic suggestions and manual searches each keep their own index readers.
-Each thread opens a collection on first use and checks for changes before
-every subsequent search. If the index and saved state disagree, the daemon
-retries once and returns no hits from the stale snapshot. Keeping readers
-open trades some additional memory for faster repeat searches.
+### Hybrid search
 
 For manual hybrid search and experimental suggestions, use a separate library
 with fresh cache paths and a [local encoder](search.md). Save the library
@@ -81,10 +102,10 @@ Only the process starting the daemon chooses the loopback port. With
 and `["explore-hybrid",query]`. Both use the library's `weights` and the
 manual queue deadline of three seconds. Exploration adds adjacent passages.
 
-Like `suggest`, `["suggest-hybrid",query]` has a 200 ms deadline.
+The legacy `["suggest-hybrid",query]` request has a 200 ms deadline.
 Its reply can include `lexical` and `vector` evidence for different passage ordinals.
 The [experimental plugin mode](recall.md#experimental-hybrid-recall)
-uses this request. All three commands share a separate hybrid worker,
+sends `v3` with the remaining budget. All three commands share a hybrid worker,
 queue and readers. A busy encoder can delay or expire a suggestion.
 Ordinary socket searches and `suggest` stay lexical.
 Keep the encoder and its loopback interface isolated from other users.

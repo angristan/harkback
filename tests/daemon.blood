@@ -1,0 +1,67 @@
+namespace harkback
+
+test "automatic query limits preserve lexical capacity and count the encoder worker" {
+    assert query_limit(0, 1, false)? == 2
+    assert query_limit(0, 64, false)? == 3
+    assert query_limit(0, 64, true)? == 4
+    assert query_limit(2, 64, false)? == 2
+    assert query_limit(6, 2, true)? == 6
+    assert (try query_limit(1, 8, false)).is_err()
+    assert (try query_limit(2, 8, true)).is_err()
+    assert (try query_limit(17, 8, false)).is_err()
+}
+
+test "workers reserve recall capacity, share spare slots and isolate HTTP" {
+    let reserved = worker_queues(0, 4, true)
+    let manual = worker_queues(1, 4, true)
+    let shared = worker_queues(2, 4, true)
+    let encoder = worker_queues(3, 4, true)
+    assert reserved.len() == 1 && reserved[0] == RECALL
+    assert manual.len() == 2 && manual[0] == MANUAL && manual[1] == RECALL
+    assert shared.len() == 2 && shared[0] == RECALL && shared[1] == MANUAL
+    assert encoder.len() == 1 && encoder[0] == HYBRID
+    assert worker_queues(3, 4, false)[0] == RECALL
+}
+
+test "recall budgets start at accept and cannot overflow or exceed one second" {
+    assert recall_deadline(700, "1")? == 1_000_700
+    assert recall_deadline(700, "1000")? == SECOND + 700
+    for invalid in ["", "0", "-1", "1.5", "1001", "18446744073709551616"] {
+        assert (try recall_deadline(700, invalid)).is_err()
+    }
+}
+
+// With no consumers the manual queue stays full until the test drains it.
+// Check admission and expiry on connected sockets without timing a thread.
+priv fn enqueue_for_test(pool: QueryPool, move args: Vec<str>, accepted: u64) -> std.os.Fd
+    needs { std.sys.Unix, std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+    let (client, peer) = std.sys.Unix.pair_nonblocking()?
+    let item = PartialRequest { client: move client, data: std.bytes.Bytes.new(), token: 1, accepted }
+    dispatch(pool, move item, move args)
+    move peer
+}
+
+test "a full manual queue admits recall and rejects expired work before enqueue" {
+    provide { std.os.Libc, std.sys.Host } {
+        let pool = empty_pool(false)
+        defer stop_pool(move pool)
+        for _ in 0..8 {
+            let client = enqueue_for_test(pool, ["v2", "find", "ferry"], std.perf.now_ns())?
+            std.sys.Net.close(move client)?
+        }
+        let busy = enqueue_for_test(pool, ["v2", "find", "ferry"], std.perf.now_ns())?
+        defer { std.sys.Net.close(move busy) ?? () }
+        let reply = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(busy, mut reply, 512)? > 0
+        assert reply.to_str()?.contains("\"busy\"")
+        let expired = enqueue_for_test(pool, ["v3", "suggest", "ferry", "1"], 0)?
+        defer { std.sys.Net.close(move expired) ?? () }
+        reply.clear()
+        assert std.sys.Net.recv_upto(expired, mut reply, 512)? > 0
+        assert reply.to_str()?.contains("\"queue_timeout\"")
+        assert pool.queues[RECALL].len() == 0
+        let live = enqueue_for_test(pool, ["v3", "suggest", "ferry", "185"], std.perf.now_ns())?
+        defer { std.sys.Net.close(move live) ?? () }
+        assert pool.queues[RECALL].len() == 1 && pool.queues[MANUAL].len() == 8
+    }
+}

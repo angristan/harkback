@@ -18,9 +18,10 @@ Saved results can be truncated and omit automatic suggestions.
 
 Update the CLI or primary daemon before the plugin. Older readers may
 reject `updates`, `--after` and `--context`. Each socket lookup uses a new
-connection. Manual requests use the `v2` prefix for detailed errors and
-retry once without it if an older daemon rejects the verb. Automatic recall
-makes one request.
+connection. Manual requests use `v2` for detailed errors. Automatic recall
+uses `v3` to send its [remaining budget](recall.md#time-budget). If an
+older daemon rejects the version, the plugin retries once without it
+within the original deadline.
 
 - Manual calls time out after 30 seconds. The daemon has a separate
   [three-second deadline](daemon.md#serve-a-library-over-a-unix-socket).

@@ -244,6 +244,70 @@ test "serve validates a fixed embedding port and starts the watcher with vector 
         reject_query(socket, ["explore-all-hybrid", "dover"])?
         let raw = invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"absent", 0)?
         assert std.json.decode<Results>(raw)?.hits.is_empty()
+        let timed = request(socket, "[\"v3\",\"suggest-hybrid\",\"dover\",\"185\"]\n")?
+        assert std.json.decode<Results>(timed)?.hits.len() == 1
         reject_query(socket, ["suggest-hybrid", "1234"])?
+    }
+}
+
+priv fn socket_reply(fd: std.os.Fd) -> str
+    needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut buf, 4096)? != 0 {}
+    buf.to_str()?
+}
+
+priv fn request(socket: str, line: str) -> str
+    needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Unix.connect(socket)?
+    defer { std.sys.Net.close(move fd) ?? () }
+    std.sys.Net.send(fd, line)?
+    socket_reply(fd)?
+}
+
+@derive(std.Json)
+priv struct DaemonCatalog { sources: Vec<Link>, maxConcurrentQueries: u64 }
+
+test "a ready suggestion overtakes an incomplete line and the listener validates budgets" {
+    provide { std.sys.Host } {
+        let v = vault("daemon-intake")?
+        write("${v.source}/trip.md", "Ferry to Dover")?
+        let config = "${v.root}/library.json"
+        let socket = std.sys.Fs.resolve("${v.root}/s")?
+        let catalog = DaemonCatalog { sources: [link(v, "notes")?], maxConcurrentQueries: 2 }
+        for limit in [1u64, 17u64] {
+            catalog.maxConcurrentQueries = limit
+            write(config, std.json.encode(catalog))?
+            reject(["serve", config.clone(), socket.clone(), "300"])?
+            assert !std.sys.Fs.exists(socket)?
+        }
+        catalog.maxConcurrentQueries = 2
+        write(config, std.json.encode(catalog))?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", config.clone(), socket.clone(), "300"]
+        std.sys.timeout(mut cmd, 20_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        assert next_report(mut child, mut pending)?.report.extracted == 1
+
+        // Complete the first line only after the second client has its reply.
+        // A blocking listener would have closed the first connection by then.
+        let first = std.sys.Unix.connect(socket)?
+        defer { std.sys.Net.close(move first) ?? () }
+        std.sys.Net.send(first, b"[\"find\",\"do")?
+        let hit = request(socket, "[\"v3\",\"suggest\",\"ferry\",\"185\"]\n")?
+        assert std.json.decode<Results>(hit)?.hits.len() == 1
+        std.sys.Net.send(first, b"ver\"]\n")?
+        assert std.json.decode<Results>(socket_reply(first)?)?.hits.len() == 1
+
+        assert request(socket, "[\"v3\",\"suggest\",\"ferry\",\"0\"]\n")?.contains("invalid_request")
+        assert request(socket, "[\"v3\",\"find\",\"ferry\",\"10\"]\n")?.contains("invalid_request")
+        assert request(socket, "[\"v3\",\"suggest\",\"ferry\",\"1001\"]\n")?.contains("invalid_request")
+        // The first byte of é ends an 8192-byte read. Pad with JSON whitespace.
+        let pad = std.text.repeat(" ", 8191 - "[\"find\",\"".len())
+        assert request(socket, "${pad}[\"find\",\"été\"]\n")?.contains("\"hits\"")
+        assert request(socket, "broken\n")?.is_empty()
+        assert request(socket, "[\"v2\",\"find\",\"ferry\"]\n")?.contains("trip.md")
     }
 }

@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test"
+import { expect, mock, spyOn, test } from "bun:test"
 import { once } from "node:events"
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
@@ -10,7 +10,7 @@ import { createLookup, readArgs } from "../plugin/lookup"
 const failure = "Harkback lookup failed."
 
 // Capture the real tool registrations without installing the OpenCode host.
-async function manual(options: object, hooks?: Record<string, Function[]>) {
+async function manual(options: object, hooks?: Record<string, Function[]>, get = async () => ({})) {
   const identity = (value: any) => value
   mock.module("@opencode/plugin", () => ({ Plugin: { define: identity } }))
   mock.module("effect", () => ({ Schema: {
@@ -19,7 +19,7 @@ async function manual(options: object, hooks?: Record<string, Function[]>) {
   const plugin = (await import("../plugin/index")).default
   const tools: Record<string, any> = {}
   await plugin.setup({
-    options, rpc: { register() {} }, session: { get: async () => ({}), hook(name: string, fn: Function) { hooks?.[name].push(fn) } },
+    options, rpc: { register() {} }, session: { get, hook(name: string, fn: Function) { hooks?.[name].push(fn) } },
     tool: { hook() {}, transform: (edit: Function) => edit({ add: (tool: any) => tools[tool.name] = tool }) },
   } as any)
   return tools
@@ -60,6 +60,16 @@ test("socket paths are absolute and fit sockaddr_un; port is CLI-only", () => {
   expect(() => createLookup({ socket: "/run/test.sock", port: 9932 })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "relative" })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "/index", port: 0 })).toThrow()
+})
+
+test("setup validates recallTimeoutMs even with automatic recall disabled", async () => {
+  const socket = "/run/test.sock"
+  for (const recallTimeoutMs of [null, true, "200", 24, 25.5, 1001, NaN, Infinity]) {
+    await expect(manual({ socket, recallTimeoutMs })).rejects.toThrow("recallTimeoutMs")
+  }
+  for (const recallTimeoutMs of [25, 1000]) {
+    expect(await manual({ socket, recallTimeoutMs })).toHaveProperty("memory_read")
+  }
 })
 
 test("read filters are exclusive and follow message ID rules", () => {
@@ -152,10 +162,43 @@ test("one Unix connection per query, including multiline suggestions and paged r
     expect(requests).toEqual([
       '["v2","find","été \\"bleu\\""]\n',
       '["v2","explore-all","ski boots"]\n',
-      '["suggest","ski boots\\nchaussures de ski"]\n',
-      '["suggest-hybrid","Quel dentifrice ?"]\n',
+      expect.stringMatching(/^\["v3","suggest","ski boots\\nchaussures de ski","[1-9]\d*"\]\n$/),
+      expect.stringMatching(/^\["v3","suggest-hybrid","Quel dentifrice \?","[1-9]\d*"\]\n$/),
       JSON.stringify(["v2", "read", ...args]) + "\n",
     ])
+  })
+})
+
+test("v3 suggestions subtract the session check and reserve 15 ms before rounding down", async () => {
+  const requests: string[][] = []
+  await daemon((peer, request) => {
+    requests.push(JSON.parse(request))
+    peer.end('{"hits":[]}\n')
+  }, async socket => {
+    let now = 100
+    const clock = spyOn(performance, "now").mockImplementation(() => now)
+    try {
+      for (const [autoRecall, recallTimeoutMs, elapsed] of [
+        ["references", undefined, 26.75], ["experimental-hybrid", 1000, 234.5], [true, 25, 9.5],
+      ] as const) {
+        const hooks: Record<string, Function[]> = { prompt: [], context: [] }
+        const tools = await manual({ socket, autoRecall, recallTimeoutMs }, hooks, async () => {
+          now += elapsed
+          return {}
+        })
+        const sessionID = "active"
+        const text = "My ski boots"
+        for (const prompt of hooks.prompt) await prompt({ sessionID, messageID: "m", prompt: { text } })
+        for (const context of hooks.context) await context({ sessionID, tools,
+          messages: [{ role: "user", id: "m", content: [{ type: "text", text }] }] })
+      }
+      expect(requests).toEqual([
+        ["v3", "suggest", "ski boots", "158"],
+        ["v3", "suggest-hybrid", "My ski boots", "750"],
+      ])
+    } finally {
+      clock.mockRestore()
+    }
   })
 })
 
@@ -164,7 +207,7 @@ test("only explicit manual hybrid searches use the second socket", async () => {
   const hybrid: string[][] = []
   await daemon((peer, request) => {
     const wire = JSON.parse(request)
-    const args = wire[0] === "v2" ? wire.slice(1) : wire
+    const args = wire[0] === "v3" ? wire.slice(1, -1) : wire.slice(1)
     primary.push(args)
     peer.end(args[0] === "read" ? '{"messages":[]}\n' : '{"hits":[]}\n')
   }, async socket => {
@@ -292,7 +335,7 @@ test("suggestions time out after 200 ms even with a complete line or a busy peer
     }, async socket => {
       const start = performance.now()
       const command = complete ? "suggest-hybrid" : "suggest"
-      await expect(createLookup({ socket })(command, ["ski boots"])).rejects.toThrow(failure)
+      await expect(createLookup({ socket })(command, ["ski boots"])).rejects.toThrow("Timed out")
       const elapsed = performance.now() - start
       expect(elapsed).toBeGreaterThanOrEqual(180)
       expect(elapsed).toBeLessThan(1000)
@@ -316,7 +359,14 @@ echo '{"hits":[]}'
 `, { mode: 0o700 })
     const options = { binary, library: "/index", port: 9932 }
     const lookup = createLookup(options)
+    await expect(lookup("suggest", ["ski boots"], undefined, performance.now())).rejects.toThrow("Timed out")
     expect(await lookup("suggest", ["ski boots"])).toEqual({ hits: [] })
+    const clock = spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValue(300)
+    try {
+      await expect(lookup("suggest", ["ski boots"], undefined, 300)).rejects.toThrow("Timed out")
+    } finally {
+      clock.mockRestore()
+    }
     expect(await lookup("find", ["tram", "--semantic", "9932"])).toEqual({ hits: [] })
     expect(await lookup("find", ["tram", "--hybrid", "9932"])).toEqual({ hits: [] })
     const { memory_search: search, memory_explore: explore, memory_read: read } = await manual(options)
@@ -408,13 +458,70 @@ test("only legacy rejections resend the identical manual command on the same soc
   })
 })
 
+test("a legacy daemon receives at most one unprefixed retry per suggestion", async () => {
+  const calls: string[][] = []
+  await daemon((peer, request) => {
+    const args = JSON.parse(request)
+    calls.push(args)
+    peer.end(args[0] === "suggest" ? '{"hits":[]}\n' : '{"error":"lookup failed"}\n')
+  }, async socket => {
+    const lookup = createLookup({ socket })
+    const query = "ski boots\nchaussures de ski"
+    expect(await lookup("suggest", [query])).toEqual({ hits: [] })
+    await expect(lookup("suggest-hybrid", [query])).rejects.toThrow(failure)
+    expect(calls).toEqual([
+      ["v3", "suggest", query, expect.any(String)], ["suggest", query],
+      ["v3", "suggest-hybrid", query, expect.any(String)], ["suggest-hybrid", query],
+    ])
+  })
+})
+
+test("the legacy retry cannot start with less than a millisecond left", async () => {
+  let now = 100
+  let calls = 0
+  await daemon(peer => {
+    calls++
+    now = 299.25
+    peer.end('{"error":"lookup failed"}\n')
+  }, async socket => {
+    const clock = spyOn(performance, "now").mockImplementation(() => now)
+    try {
+      await expect(createLookup({ socket })("suggest", ["ski boots"], undefined, 300)).rejects.toThrow("Timed out")
+      expect(calls).toBe(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
+
+test("v3 failures report only known categories and never trigger a retry", async () => {
+  const replies = [
+    ['{"error":"lookup failed","code":"queue_timeout","detail":"private"}\n', "Queue timeout"],
+    ['{"error":"lookup failed","code":"timeout"}\n', "Timed out"],
+    ['{"error":"lookup failed","code":"private"}\n', failure],
+    ['{"error": "lookup failed"}\n', failure],
+    ['{"error":"lookup failed"}\r\n', failure],
+    ["", "Disconnected"],
+  ]
+  let calls = 0
+  await daemon(peer => peer.end(replies[calls++]?.[0]), async socket => {
+    const lookup = createLookup({ socket })
+    for (const [, expected] of replies) {
+      const task = lookup("suggest", ["private"])
+      await expect(task).rejects.toThrow(expected)
+      await expect(task).rejects.not.toThrow("private")
+    }
+    expect(calls).toBe(replies.length)
+  })
+})
+
 test("plugin metrics count filtered results and the first nonempty read of a suggestion", async () => {
   const ref = { library: "chat", source: "older" }
   const text = "ski boots"
   const hit = { ...ref, passage: { ordinal: 1, text,
     parts: [{ role: "user", message_id: "u", start: 0, end: text.length }] } }
   await daemon((peer, request) => {
-    const [verb, ...args] = JSON.parse(request).filter((v: string) => v !== "v2")
+    const [, verb, ...args] = JSON.parse(request)
     const response = verb === "read" ? args[1] === "active" ? { error: "lookup failed", code: "stale" }
       : { messages: args.includes("--after") ? [] : [{ id: "u", text }] }
       : { hits: verb === "suggest" ? [hit] : [{ ...hit, source: "active" }] }

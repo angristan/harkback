@@ -1,0 +1,133 @@
+namespace harkback
+
+priv const INTAKE_NS: u64 = 75_000_000
+priv const MAX_PENDING: u64 = 32
+
+priv linear struct PartialRequest {
+    client: std.os.Fd
+    data: std.bytes.Bytes
+    token: u64
+    accepted: u64
+}
+
+priv fn drop_partial(move item: PartialRequest) needs { std.sys.Net } {
+    let PartialRequest { client, .. } = move item
+    std.sys.Net.close(move client) ?? ()
+}
+
+// v3 carries the client's remaining recall budget as decimal milliseconds.
+// Start charging it at accept, including any time spent assembling the line.
+priv fn recall_deadline(accepted: u64, ms: str) -> u64 fails { tallyho.Error } {
+    let n = std.text.parse_u64(ms) catch { _ => fail tallyho.Error.Invalid }
+    if n == 0 || n > 1000 { fail .Invalid }
+    accepted + n * 1_000_000
+}
+
+priv fn dispatch(pool: QueryPool, move partial: PartialRequest, move args: Vec<str>)
+    needs { std.sys.Net, std.os.Libc } {
+    let PartialRequest { client, accepted, .. } = move partial
+    let timed = !args.is_empty() && args[0] == "v3"
+    let detailed = timed || (!args.is_empty() && args[0] == "v2")
+    let deadline = std.perf.now_ns() + 3 * SECOND
+    if timed {
+        if args.len() == 4 && suggestion(args[1]) {
+            deadline = recall_deadline(accepted, args[3]) ?? 0
+            args = args.slice(1, 3)
+        } else { deadline = 0 }
+    } else {
+        if detailed { args = args.slice(1, args.len()) }
+        if args.len() == 2 && suggestion(args[0]) { deadline = accepted + 200_000_000 }
+    }
+    let hybrid = pool.queues.len() > HYBRID && hybrid_request(args)
+    let automatic = args.len() == 2 && suggestion(args[0])
+    let lane = if hybrid { HYBRID } else if automatic { RECALL } else { MANUAL }
+    let job = RequestJob { client: move client, args: move args, detailed, deadline }
+    if deadline == 0 {
+        reject_job(job, "invalid_request")
+        discard_job(move job)
+        return
+    }
+    if !pending(job, true) { discard_job(move job); return }
+    match pool.queues[lane].try_send(move job) {
+        .Ok(_) => (),
+        .Err(err) => match move err {
+            .Full { item } | .Closed { item } => {
+                reject_job(item, "busy")
+                discard_job(move item)
+            },
+        },
+    }
+}
+
+priv fn accept_client(listener: std.os.Fd, mut poller: std.sys.Poller,
+                      mut waiting: Vec<PartialRequest>, token: u64)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let client = std.sys.Unix.accept(listener) catch {
+        e => {
+            if e.kind is .WouldBlock { return }
+            fail e
+        }
+    }
+    if waiting.len() >= MAX_PENDING {
+        std.sys.Net.close(move client) ?? ()
+        return
+    }
+    errdefer { std.sys.Net.close(move client) ?? () }
+    let accepted = std.perf.now_ns()
+    std.sys.Net.set_nonblocking(client, true)?
+    std.sys.Poll.register_fd(mut poller, client.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))?
+    waiting.push_linear(PartialRequest { client: move client, data: std.bytes.Bytes.new(), token, accepted })
+}
+
+priv fn read_request(mut item: PartialRequest) -> Option<Vec<str>>
+    needs { std.sys.Net } fails { tallyho.Error } {
+    if std.perf.now_ns() >= item.accepted + INTAKE_NS { fail .Io }
+    let part = read_chunk(item.client, mut item.data, REQUEST_LIMIT)?
+    let .Some(line) = move part else { return .None }
+    .Some(std.json.decode<Vec<str>>(line) catch { _ => fail tallyho.Error.Invalid })
+}
+
+priv fn intake(listener: std.os.Fd, pool: QueryPool, mut poller: std.sys.Poller)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, NotFound } {
+    let waiting = Vec.new_linear<PartialRequest>()
+    defer waiting.drain_with(drop_partial)
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(MAX_PENDING + 1)
+    // Token zero is the listener. Never use an fd as a token: the OS can
+    // reuse it while an earlier readiness event is still in this batch.
+    let seq: u64 = 0
+    loop {
+        let next = std.u64.MAX
+        let now = std.perf.now_ns()
+        let k: u64 = 0
+        while k < waiting.len() {
+            let expires = waiting[k].accepted + INTAKE_NS
+            if expires <= now {
+                std.sys.Poll.deregister_fd(mut poller, waiting[k].client.borrow())?
+                drop_partial(waiting.swap_remove(k)?)
+            } else {
+                next = std.num.min(next, expires)
+                k += 1
+            }
+        }
+        let timeout: Option<u64> = if waiting.is_empty() { .None } else { .Some(next - now) }
+        let _ = std.sys.Poll.wait(mut poller, mut events, timeout)?
+        for event in events {
+            if event.token.raw == 0 {
+                seq += 1
+                accept_client(listener, mut poller, mut waiting, seq)?
+                continue
+            }
+            let at: u64 = 0
+            while at < waiting.len() && waiting[at].token != event.token.raw { at += 1 }
+            if at == waiting.len() { continue }
+            let result = try read_request(mut waiting[at])
+            if result is .Ok(.None) { continue }
+            std.sys.Poll.deregister_fd(mut poller, waiting[at].client.borrow())?
+            let item = waiting.swap_remove(at)?
+            match move result {
+                .Ok(.Some(args)) => dispatch(pool, move item, move args),
+                _ => drop_partial(move item),
+            }
+        }
+    }
+}

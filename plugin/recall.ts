@@ -3,6 +3,9 @@ import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { Metric } from "./metrics"
 import type { Reference } from "./activity"
+import { LookupError, recallBudgetMs, validID } from "./lookup"
+
+export { recallBudgetMs, validID }
 
 type Part = { message_id: string; role: string; start: number; end: number }
 type Passage = { text: string; ordinal: number; parts: readonly Part[] }
@@ -17,10 +20,6 @@ export type Hit = {
   second_match?: { passage: Passage }
   vector?: Evidence
   lexical?: Evidence
-}
-
-export function validID(id: string) {
-  return id !== "" && id !== "." && id !== ".." && !/[/\\\0]/.test(id)
 }
 
 // Keep generic conversational filler out of the evidence threshold.
@@ -528,33 +527,33 @@ function subject(message: Message, prior: Turn, current: string) {
   return text
 }
 
-export const recallBudgetMs = 200
-
 // Leave room for decoding, ranking and returning control to OpenCode.
 // Timers can run late on a busy event loop, so check elapsed time too.
 async function timedRecall(
-  run: (signal: AbortSignal, check: () => void, elapsed: () => number) => Promise<string>,
+  budgetMs: number,
+  run: (signal: AbortSignal, check: () => void, elapsed: () => number, abortAt: number) => Promise<string>,
   record?: (event: Metric) => void,
 ) {
   const start = performance.now()
+  const abortAfterMs = budgetMs - 15
   const elapsed = () => performance.now() - start
   const controller = new AbortController()
-  const timeout = new Error("Recall deadline")
+  const timeout = new LookupError("timeout")
   const check = () => {
-    if (controller.signal.aborted || elapsed() >= recallBudgetMs - 5) throw timeout
+    if (controller.signal.aborted || elapsed() >= budgetMs - 5) throw timeout
   }
   let timer: ReturnType<typeof setTimeout>
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(timeout)
       controller.abort()
-    }, recallBudgetMs - 15)
+    }, abortAfterMs)
   })
   try {
-    return await Promise.race([run(controller.signal, check, elapsed), expired])
+    return await Promise.race([run(controller.signal, check, elapsed, start + abortAfterMs), expired])
   } catch (error) {
     record?.({ kind: "auto", outcome: "failed", ms: Math.round(elapsed()),
-      reason: error === timeout ? "timeout" : undefined })
+      reason: error instanceof LookupError ? error.code : undefined })
     return ""
   } finally {
     clearTimeout(timer!)
@@ -562,7 +561,7 @@ async function timedRecall(
 }
 
 export function recall(
-  lookup: (query: string, signal: AbortSignal) => Promise<readonly Hit[]>,
+  lookup: (query: string, signal: AbortSignal, abortAt: number) => Promise<readonly Hit[]>,
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
   pairs: unknown = [],
   referencesOnly = false,
@@ -570,6 +569,7 @@ export function recall(
   hybrid = false,
   followupRecall = false,
   record?: (event: Metric) => void,
+  budgetMs = recallBudgetMs,
 ) {
   const expand = aliases(pairs)
   // Admission gives us the original text. Model messages alone can't tell a
@@ -662,7 +662,7 @@ export function recall(
       }
       // Tool continuations and retries rebuild the request. Reuse exactly the
       // same result for this turn without running the lookup twice.
-      turn.result ??= timedRecall(async (signal, check, elapsed) => {
+      turn.result ??= timedRecall(budgetMs, async (signal, check, elapsed, abortAt) => {
         if (!(await isRoot(sessionID))) return ""
         check()
         const query = context ? context + "\n" + current.trim() : current
@@ -690,7 +690,8 @@ export function recall(
         if (followupRecall && !context) previous = undefined
         const input = hybrid ? query.trim() : [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
         check()
-        const hits = await lookup(input, signal)
+        if (abortAt - performance.now() < 1) throw new LookupError("timeout")
+        const hits = await lookup(input, signal, abortAt)
         check()
         const ranked = hybrid ? hybridCandidates(hits, input, sessionID, check, previous, context ? [context, current] : undefined) : undefined
         const result = ranked ? hybridBlock(ranked, previous, recent)

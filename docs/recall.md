@@ -6,6 +6,25 @@ plugin searches once. Weak matches, timeouts and failed lookups leave the
 model request unchanged. The provider can receive selected history as
 untrusted user-level text, even when the agent never calls a tool.
 
+## Time budget
+
+`recallTimeoutMs` sets the total time for OpenCode's session check, the
+lookup and result selection. The default is **200 ms**. Set it in `options`
+to an integer from 25 to 1000. A longer budget can delay the model request.
+Manual tools keep their own [timeouts](plugin.md#connection-limits).
+
+The plugin stops waiting 15 ms before the deadline and discards results
+with 5 ms or less left to return the prompt. With the default budget,
+those cutoffs are 185 ms and 195 ms. A blocked event loop can delay the
+callback.
+
+The plugin gives the daemon or CLI only the whole milliseconds left
+before it stops waiting. It skips the lookup if less than 1 ms remains.
+If an older daemon rejects the `v3` request with exactly
+`{"error":"lookup failed"}` followed by a newline, the plugin retries
+once without the version and timeout. Both attempts share the original
+budget. Detailed errors and dropped connections end the lookup.
+
 ## Bilingual aliases
 
 Add `recallAliases` to `options` for terms you use in both languages:
@@ -66,10 +85,7 @@ unique full match or exact alias, and the line must contain the original
 terms in order as a phrase.
 
 The entire block fits in 300 UTF-8 bytes including labels and JSON escaping.
-The plugin drops details or whole references to fit. Its 200 ms budget
-includes OpenCode's session check, the lookup and result selection.
-It stops waiting at 185 ms and discards results at 195 ms to leave time
-to return the prompt. A blocked event loop can delay the callback.
+The plugin drops details or whole references to fit.
 
 ### Keyword matches
 
@@ -128,7 +144,7 @@ Use this `options` object:
 Omit `port` and `recallAliases`. Each eligible turn sends the latest
 prompt, minus file mentions, to the daemon's local encoder. This mode
 skips the conversational word lists. The same credential checks, session
-checks, 1,024-byte prompt limit and 200 ms budget still apply.
+checks, 1,024-byte prompt limit and [time budget](#time-budget) still apply.
 The plugin leaves the prompt alone if the lookup fails.
 
 **The model provider can receive up to two source references, including
@@ -171,7 +187,7 @@ generated user messages for the query. A missing or edited prompt breaks
 the pair, as does a turn where `memory_read` was unavailable.
 A contextual question cannot pass its subject to a third turn.
 The cache keeps no prompt text. A pair still gets one lookup with the
-same 200 ms budget.
+same [time budget](#time-budget).
 
 The heuristic looks for a question ending in `?` with two to nine short
 words. It skips numbers, most capitalized names and words longer than
