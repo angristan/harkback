@@ -64,7 +64,7 @@ as `memory_search`, `memory_explore` and `memory_read`. The agent can read
 the entire library, and results can reach your model provider.
 
 With [automatic recall](docs/recall.md) enabled, the plugin can suggest a
-source before the agent calls a tool. Each lookup has a 100 ms timeout.
+source before the agent calls a tool. Automatic recall has a 200 ms budget.
 Suggestions add at most 300 bytes to the model request. Weak matches and
 timeouts add nothing.
 

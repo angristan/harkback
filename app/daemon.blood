@@ -314,7 +314,7 @@ priv fn serve(lib: Library, path: str, seconds: u64, port: u64)
         if detailed { args = args.slice(1, args.len()) }
         let hybrid = port != 0 && hybrid_request(args)
         let automatic = args.len() == 2 && suggestion(args[0])
-        let deadline = std.perf.now_ns() + (if automatic { 100_000_000u64 } else { 3 * SECOND })
+        let deadline = std.perf.now_ns() + (if automatic { 200_000_000u64 } else { 3 * SECOND })
         let request = RequestJob { client: move client, args: move args, detailed, deadline }
         if automatic && !hybrid {
             respond(lib, mut readers, move request, 0)

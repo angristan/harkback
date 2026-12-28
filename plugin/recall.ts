@@ -528,6 +528,8 @@ function subject(message: Message, prior: Turn, current: string) {
   return text
 }
 
+export const recallBudgetMs = 200
+
 // Leave room for decoding, ranking and returning control to OpenCode.
 // Timers can run late on a busy event loop, so check elapsed time too.
 async function timedRecall(
@@ -539,14 +541,14 @@ async function timedRecall(
   const controller = new AbortController()
   const timeout = new Error("Recall deadline")
   const check = () => {
-    if (controller.signal.aborted || elapsed() >= 95) throw timeout
+    if (controller.signal.aborted || elapsed() >= recallBudgetMs - 5) throw timeout
   }
   let timer: ReturnType<typeof setTimeout>
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(timeout)
       controller.abort()
-    }, 85)
+    }, recallBudgetMs - 15)
   })
   try {
     return await Promise.race([run(controller.signal, check, elapsed), expired])

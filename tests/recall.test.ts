@@ -896,6 +896,19 @@ test("partial matches must cover the rarer terms in a broad result set", async (
   }
 })
 
+test("selection can use a result after 150 ms", async () => {
+  let now = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    const candidate = hit("Boots.md")
+    const t = trial([{ ...candidate, get passage() { now = 150; return candidate.passage } }])
+    t.prompt()
+    expect((await t.send()).map(r => r.source)).toEqual(["Boots.md"])
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 test("selection discards late results even when the timer hasn't fired", async () => {
   const events: any[] = []
   const suggestions: unknown[] = []
@@ -904,14 +917,14 @@ test("selection discards late results even when the timer hasn't fired", async (
   try {
     const candidate = hit("Private.md")
     const hooks = recall(async () => [{
-      ...candidate, get passage() { now = 105; return candidate.passage },
+      ...candidate, get passage() { now = 195; return candidate.passage },
     }], async () => true, [], true, (...args) => suggestions.push(args), false, false, e => events.push(e))
     hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
     const messages = [{ role: "user", id: "m", content: [{ type: "text", text: question }] }]
     await hooks.context({ sessionID: "s", messages, tools: { memory_read: {} } } as any)
     expect(messages[0].content).toHaveLength(1)
     expect(suggestions).toEqual([])
-    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: 105 }])
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: 195 }])
   } finally {
     clock.mockRestore()
   }

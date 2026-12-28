@@ -81,7 +81,7 @@ Only the process starting the daemon chooses the loopback port. With
 and `["explore-hybrid",query]`. Both use the library's `weights` and the
 manual queue deadline of three seconds. Exploration adds adjacent passages.
 
-The automatic request `["suggest-hybrid",query]` has a 100 ms deadline.
+Like `suggest`, `["suggest-hybrid",query]` has a 200 ms deadline.
 Its reply can include `lexical` and `vector` evidence for different passage ordinals.
 The [experimental plugin mode](recall.md#experimental-hybrid-recall)
 uses this request. All three commands share a separate hybrid worker,

@@ -5,7 +5,7 @@ import { createConnection } from "node:net"
 import { dirname, isAbsolute } from "node:path"
 import { promisify } from "node:util"
 import type { Reference } from "./activity"
-import { validID } from "./recall"
+import { recallBudgetMs, validID } from "./recall"
 
 const exec = promisify(execFile)
 const maxRequest = 32768
@@ -160,7 +160,7 @@ export function createLookup(options: Record<string, unknown>) {
     let rejectedRead = false
     try {
       signal?.throwIfAborted()
-      const timeout = suggest ? 100 : 30_000
+      const timeout = suggest ? recallBudgetMs : 30_000
       let stdout: string
       if (isManualHybrid(command)) {
         const path = config.hybridSocket

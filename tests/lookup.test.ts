@@ -280,7 +280,7 @@ test("abort stops a pending lookup and pre-aborted calls never connect", async (
   })
 })
 
-test("suggestions time out after 100 ms even with a complete line or a busy peer", async () => {
+test("suggestions time out after 200 ms even with a complete line or a busy peer", async () => {
   for (const complete of [true, false]) {
     await daemon(peer => {
       if (complete) {
@@ -294,7 +294,7 @@ test("suggestions time out after 100 ms even with a complete line or a busy peer
       const command = complete ? "suggest-hybrid" : "suggest"
       await expect(createLookup({ socket })(command, ["ski boots"])).rejects.toThrow(failure)
       const elapsed = performance.now() - start
-      expect(elapsed).toBeGreaterThanOrEqual(80)
+      expect(elapsed).toBeGreaterThanOrEqual(180)
       expect(elapsed).toBeLessThan(1000)
     })
   }

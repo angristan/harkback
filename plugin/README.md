@@ -74,7 +74,7 @@ to send matching history to the model provider automatically:
 - `"references"` sends IDs only. A note ID includes its relative path.
 - `true` also allows short quotes, titles and dates.
 
-Automatic lookups time out after 100 ms. The plugin adds at most 300 UTF-8
+Automatic lookups time out after 200 ms. The plugin adds at most 300 UTF-8
 bytes to the model request and leaves the saved prompt unchanged.
 See [selection rules, bilingual aliases and experimental modes](../docs/recall.md).
 
