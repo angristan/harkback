@@ -108,7 +108,7 @@ priv fn include_source(mut batch: tallyho.PassageBatch, move source: tallyho.Pas
 
 priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut next: State, mut report: Report)
     -> tallyho.PassageBatch needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { SnapshotBusy, tallyho.Error } {
-    let SqliteSnapshot { db, retries } = sqlite_snapshot(path)?
+    let SqliteSnapshot { db, retries } = sqlite_snapshot(path, true)?
     defer bsqlite.Database.close(move db)
     if retries > 0 { report.sqlite_retries = .Some(retries) }
     discover(mut db, mut vm, config, mut next)?

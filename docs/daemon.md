@@ -119,10 +119,11 @@ uses six hours. Harkback also forces a full rescan after 24 hours of uptime.
 
 Lost events trigger reconciliation. If watching is unavailable, Harkback
 uses timed syncs and retries attachment. If SQLite is busy on open or
-`BEGIN`, Harkback waits 2, 5, 12 and 25 ms between attempts. Successful
-sync reports include `sqlite_retries` when a retry was needed. A failed
-sync reports the collection and error category on stderr and retries
-within a minute. Healthy collections keep updating. A unified lookup
+`BEGIN`, Harkback waits 2, 5, 12 and 25 ms between attempts. Indexing
+allows two more waits of 50 and 100 ms. Successful sync reports include
+`sqlite_retries` when a retry was needed. A failed sync reports the
+collection and error category on stderr and retries within a minute.
+Healthy collections keep updating. A unified lookup
 fails if any cache is unavailable or bound to a different source or adapter.
 
 Pass `--embed PORT` to `watch`, `sync-all` and `rescan-all` for [vector caches](search.md).

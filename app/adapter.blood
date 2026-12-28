@@ -16,9 +16,12 @@ priv fn begin_snapshot(path: str) -> bsqlite.Database needs { std.sys.Fs } fails
 
 // Even read-only openers briefly contend for the WAL recovery lock.
 // Retry only admission, before running any adapter code on the snapshot.
-priv fn sqlite_snapshot(path: str) -> SqliteSnapshot
+priv fn sqlite_snapshot(path: str, indexing: bool = false) -> SqliteSnapshot
     needs { std.sys.Fs, std.sys.Clock } fails { tallyho.Error, SnapshotBusy } {
     let delays: Vec<i64> = [2, 5, 12, 25]
+    // An idle WAL can stay exclusively locked throughout another scan.
+    // Give sync two more attempts without holding up interactive reads.
+    if indexing { delays.push(50); delays.push(100) }
     loop (retries: u64 = 0) {
         let db = begin_snapshot(path) catch {
             bsqlite.Error.Busy => {

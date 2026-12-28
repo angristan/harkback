@@ -83,7 +83,7 @@ test "a busy WAL gets bounded retries without publishing a partial inventory" {
         let out = std.sys.Process.run_status(cmd)?
         assert out.status == .Code(1)
         assert out.stderr.contains("failed to sync chat: sqlite busy")
-        assert std.sys.Clock.now() - start >= 40_000_000
+        assert std.sys.Clock.now() - start >= 190_000_000
         assert read(f.state)? == previous
         std.sys.Fs.lock(fd, .RangeUnlock { start: 122, len: 1 })?
         assert sync(f)?.removed == 1

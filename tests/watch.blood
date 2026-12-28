@@ -117,12 +117,16 @@ test "a read can bind a publication that completes during its retry" {
 }
 
 // Simulate an overlapping read-only opener without relying on process timing.
-priv layer BusyOnce(marker: str): std.sys.Fs needs { std.sys.Fs } {
+priv layer BusyOpens(marker: str): std.sys.Fs needs { std.sys.Fs } {
     fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
         if how is .RangeExclusive { start, len } {
-            if start == 122 && len == 1 && std.sys.Fs.exists(marker)? {
-                std.sys.Fs.remove(marker)?
-                fail std.sys.io(.WouldBlock, "")
+            if start == 122 && len == 1 {
+                let attempts = std.sys.Fs.read(marker)?
+                if !attempts.is_empty() {
+                    let _ = attempts.pop() ?? 0
+                    std.sys.Fs.write(marker, attempts)?
+                    fail std.sys.io(.WouldBlock, "")
+                }
             }
         }
         std.sys.Fs.lock(fd, how)?
@@ -145,10 +149,10 @@ test "a transient WAL lock retries the snapshot and publishes in the same sync" 
                     messages_sql="SELECT id, 'user' AS role, 'Dover' AS text FROM notes WHERE id=?1"}
         """
         std.sys.Fs.write("$root/read.lua", std.bytes.of_str(script))?
-        std.sys.Fs.write("$root/busy", std.bytes.of_str("busy"))?
-        provide { BusyOnce("$root/busy") } {
+        std.sys.Fs.write("$root/busy", std.bytes.of_str("xxxxx"))?
+        provide { BusyOpens("$root/busy") } {
             let report = sync("$root/cache", "$root/read.lua", "$root/source.db", false, 0)?
-            assert report.sqlite_retries == .Some(1) && report.extracted == 1
+            assert report.sqlite_retries == .Some(5) && report.extracted == 1
         }
         assert search("$root/cache", "Dover", 0, false)?.hits.len() == 1
     }
