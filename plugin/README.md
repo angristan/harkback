@@ -44,10 +44,10 @@ with the following object. The daemon selects the library.
 ```
 
 Omit `port`. In socket mode the plugin ignores `binary` and `library`,
-even when the daemon is down. For manual hybrid search, add `hybridSocket`
+even when the daemon is down. For hybrid search, add `hybridSocket`
 pointing to a second daemon with the same source IDs and separate vector
 caches. The OpenCode user must own that socket and its private parent
-directory. Other calls use `socket`. The indexes update independently.
+directory. The indexes update independently.
 
 ## Tools
 
@@ -72,6 +72,9 @@ By default the agent decides when to search. Set `autoRecall` in `options`
 to send matching history to the model provider automatically:
 
 - `"references"` sends IDs only. A note ID includes its relative path.
+- `"hybrid-references"` sends IDs only. It uses the local encoder on
+  `hybridSocket` and can [fall back to keywords](../docs/recall.md#hybrid-references)
+  on `socket` if the vector service fails.
 - `true` also allows short quotes, titles and dates.
 
 Automatic recall has a **200 ms budget** by default, including the session

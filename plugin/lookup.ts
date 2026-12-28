@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer"
 import { execFile } from "node:child_process"
 import { lstat } from "node:fs/promises"
 import { createConnection } from "node:net"
-import { dirname, isAbsolute } from "node:path"
+import { dirname, isAbsolute, resolve } from "node:path"
 import { promisify } from "node:util"
 import type { Reference } from "./activity"
 
@@ -122,9 +122,9 @@ function remainingMs(deadline: number) {
 
 // A legacy daemon rejects an unknown version before executing anything.
 // Retry only that exact reply, on the same socket, within the original timeout.
-async function socketExchange(path: string, args: string[], deadline: number, signal?: AbortSignal) {
+async function socketExchange(path: string, args: string[], deadline: number, signal?: AbortSignal, privateSocket = false) {
   for (const versioned of [true, false]) {
-    if (isManualHybrid(args[0])) {
+    if (privateSocket) {
       const [dir, socket] = await Promise.all([lstat(dirname(path)), lstat(path)])
       const uid = process.getuid?.()
       if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o077) !== 0) throw new Error()
@@ -169,6 +169,10 @@ function configure({ socket, hybridSocket, binary, library, port }: Record<strin
 
 export function createLookup(options: Record<string, unknown>) {
   const config = configure(options)
+  const hybridRecall = options.autoRecall === "hybrid-references"
+  if (hybridRecall && (!config.socket || !config.hybridSocket || resolve(config.socket) === resolve(config.hybridSocket))) {
+    throw new Error("Harkback hybrid-references requires a separate hybridSocket.")
+  }
   return async (command: Command, args: string[], signal?: AbortSignal, abortAt?: number) => {
     const suggest = isSuggestion(command)
     let rejectedRead = false
@@ -176,10 +180,10 @@ export function createLookup(options: Record<string, unknown>) {
       signal?.throwIfAborted()
       const deadline = suggest ? abortAt ?? performance.now() + recallBudgetMs : performance.now() + manualTimeoutMs
       let stdout: string
-      if (isManualHybrid(command)) {
+      if (isManualHybrid(command) || (hybridRecall && command === "suggest-hybrid")) {
         const path = config.hybridSocket
         if (path === undefined || args.length !== 1) throw new Error()
-        stdout = await socketExchange(path, [command, ...args], deadline, signal)
+        stdout = await socketExchange(path, [command, ...args], deadline, signal, true)
       } else if (config.socket !== undefined) {
         if (command !== "read" && args.length !== 1) throw new Error()
         stdout = await socketExchange(config.socket, [command, ...args], deadline, signal)

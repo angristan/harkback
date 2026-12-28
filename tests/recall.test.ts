@@ -986,3 +986,47 @@ test("frequent translations cannot make a partial match look rare", async () => 
   t.prompt("q", text)
   expect(await t.send("q", text)).toEqual([])
 })
+
+test("hybrid references report the selected mode and never start a late fallback", async () => {
+  let now = 100
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    for (const delay of [0, 400, 485]) {
+      const events: any[] = []
+      const calls: boolean[] = []
+      const hooks = recall(async (_, _signal, _deadline, hybrid) => {
+        calls.push(hybrid)
+        if (!hybrid) return [hit("Plan.md")]
+        if (!delay) return [semanticHit("old", 0.9)]
+        now += delay
+        throw new LookupError("timeout")
+      }, async () => true, [], false, undefined, "hybrid-references", false, e => events.push(e), 500)
+      hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
+      await hooks.context({ sessionID: "s", tools: { memory_read: {} },
+        messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
+      expect(calls).toEqual(delay === 400 ? [true, false] : [true])
+      expect(events).toEqual([delay === 485
+        ? { kind: "auto", outcome: "failed", reason: "timeout", ms: delay }
+        : { kind: "auto", outcome: "ok", count: 1, mode: delay ? "lexical" : "hybrid", ms: delay }])
+    }
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test("hybrid references keep standalone questions independent during fallback", async () => {
+  const calls: string[] = []
+  const hooks = recall(async (q, _signal, _deadline, hybrid) => {
+    calls.push(q)
+    if (hybrid) throw new LookupError("encoder")
+    return []
+  }, async () => true, [], false, undefined, "hybrid-references", true)
+  const messages: any[] = []
+  for (const text of ["My ski boots", "And the other group?"]) {
+    const id = String(messages.length)
+    hooks.prompt({ sessionID: "s", messageID: id, prompt: { text } } as any)
+    messages.push({ role: "user", id, content: [{ type: "text", text }] })
+    await hooks.context({ sessionID: "s", tools: { memory_read: {} }, messages } as any)
+  }
+  expect(calls).toEqual(["My ski boots", "ski boots", "And the other group?", "other group"])
+})

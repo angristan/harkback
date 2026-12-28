@@ -202,7 +202,88 @@ test("v3 suggestions subtract the session check and reserve 15 ms before roundin
   })
 })
 
-test("only explicit manual hybrid searches use the second socket", async () => {
+test("hybrid references require a separate vector socket and reject aliases", async () => {
+  const options = { socket: "/run/test.sock", autoRecall: "hybrid-references" }
+  await expect(manual(options)).rejects.toThrow("hybridSocket")
+  for (const hybridSocket of [options.socket, "/run/./test.sock"]) {
+    await expect(manual({ ...options, hybridSocket })).rejects.toThrow("hybridSocket")
+  }
+  await expect(manual({ ...options, hybridSocket: "/run/v.sock", recallAliases: [] })).rejects.toThrow("recallAliases")
+})
+
+test("hybrid references keep titles local and fall back only on transient failures within one deadline", async () => {
+  const primary: string[][] = []
+  const hybrid: string[][] = []
+  const answer = (source: string) => {
+    const text = "My ski boots have new liners."
+    return JSON.stringify({ hits: [{
+      library: "chat", source, title: "Winter plans",
+      passage: { ordinal: 1, text, parts: [{ role: "user", message_id: "u", start: 0, end: text.length }] },
+      ...(source !== "keyword" && { vector: { ordinal: 1, rank: 1, score: source === "weak" ? 0.55 : 0.9 } }),
+    }] }) + "\n"
+  }
+  let now = 100
+  let response = answer("vector")
+  await daemon((peer, request) => {
+    primary.push(JSON.parse(request))
+    peer.end(answer("keyword"))
+  }, async socket => {
+    await daemon((peer, request) => {
+      hybrid.push(JSON.parse(request))
+      now += 350
+      peer.end(response)
+    }, async hybridSocket => {
+      const hooks: Record<string, Function[]> = { prompt: [], context: [] }
+      const tools = await manual({ socket, hybridSocket, autoRecall: "hybrid-references", recallTimeoutMs: 500 }, hooks,
+        async () => { now += 12; return {} })
+      let id = 0
+      async function send(text = "My ski boots") {
+        const sessionID = "s" + id++
+        const messageID = "m" + id
+        const messages = [{ role: "user", id: messageID, content: [{ type: "text", text }] }]
+        for (const prompt of hooks.prompt) await prompt({ sessionID, messageID, prompt: { text } })
+        for (let i = 0; i < 2; i++) {
+          for (const context of hooks.context) await context({ sessionID, tools, messages })
+        }
+        const parts = messages[0].content
+        if (parts.length === 1) return []
+        return parts[0].text.trim().split("\n").slice(1).map(s => JSON.parse(s))
+      }
+      const clock = spyOn(performance, "now").mockImplementation(() => now)
+      try {
+        expect(await send()).toEqual([{ library: "chat", source: "vector", message: "u" }])
+        expect(hybrid).toEqual([["v3", "suggest-hybrid", "My ski boots", "373"]])
+        response = '{"hits":[]}\n'
+        expect(await send()).toEqual([])
+        response = answer("weak")
+        expect(await send("Solar panels")).toEqual([])
+        response = '{"error":"lookup failed","code":"invalid_query"}\n'
+        expect(await send()).toEqual([])
+        response = '{"error":"lookup failed","code":"encoder"}\n'
+        for (const text of ["OK", "Indeed!", "What about the second option?", "Et ensuite ?", "Can you explain?"]) {
+          expect(await send(text)).toEqual([])
+        }
+        expect(hybrid).toHaveLength(4)
+        expect(primary).toEqual([])
+        for (const code of ["encoder", "busy", "queue_timeout", "timeout"]) {
+          response = JSON.stringify({ error: "lookup failed", code }) + "\n"
+          expect(await send()).toEqual([{ library: "chat", source: "keyword", context: "u" }])
+          expect(primary.at(-1)).toEqual(["v3", "suggest", "ski boots", "123"])
+        }
+        expect(primary.length).toBe(4)
+        expect(hybrid.length).toBe(8)
+        await chmod(dirname(hybridSocket), 0o710)
+        expect(await send()).toEqual([])
+        expect(hybrid.length).toBe(8)
+        expect(primary.length).toBe(4)
+      } finally {
+        clock.mockRestore()
+      }
+    })
+  })
+})
+
+test("by default only explicit manual hybrid searches use the second socket", async () => {
   const primary: string[][] = []
   const hybrid: string[][] = []
   await daemon((peer, request) => {

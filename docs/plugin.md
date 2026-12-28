@@ -47,7 +47,9 @@ that a suggestion influenced the answer.
 
 Automatic lookups record `ok` for suggestions, `empty` for abstentions and
 `failed` for errors or timeouts. Their duration includes the session check
-and result selection. Skipped prompts and cached retries add no rows.
+and result selection. With `hybrid-references`, a completed lookup records
+`mode: "hybrid"` or `mode: "lexical"` for a keyword fallback. Both attempts
+share one row. Skipped prompts and cached retries add no rows.
 Failures can include a fixed `reason` code such as `stale`, `missing` or
 `timeout`.
 The files omit prompts, queries, source names, identifiers and error text.

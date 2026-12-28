@@ -1,10 +1,10 @@
 # Automatic recall
 
 [Enable recall in OpenCode](../plugin/README.md#automatic-recall-opt-in)
-after syncing with the current adapters. For each eligible prompt the
-plugin searches once. Weak matches, timeouts and failed lookups leave the
-model request unchanged. The provider can receive selected history as
-untrusted user-level text, even when the agent never calls a tool.
+after syncing with the current adapters. Weak matches and exhausted
+lookup budgets leave the model request unchanged. The provider can receive
+selected history as untrusted user-level text, even when the agent never
+calls a tool.
 
 ## Time budget
 
@@ -45,7 +45,7 @@ entry and adds up to three alternate phrases per lookup.
 
 By default, matching uses keywords. If you configure a CLI `port`, the
 local encoder receives the extracted terms and matching aliases for
-hybrid search. A separate `hybridSocket` only handles manual searches.
+hybrid search. Socket users can opt into [hybrid references](#hybrid-references).
 
 ## Eligible prompts
 
@@ -129,6 +129,33 @@ or `es` (for example, `UniFi alert` and `alerte UniFi`). The name must
 match exactly apart from case. Only one returned source may qualify.
 These matches always send IDs alone.
 
+## Hybrid references
+
+With two [local daemons](daemon.md#hybrid-search), set:
+
+```json
+{
+  "socket": "/run/harkback/query.sock",
+  "hybridSocket": "/run/harkback-vectors/query.sock",
+  "autoRecall": "hybrid-references",
+  "recallTimeoutMs": 500
+}
+```
+
+The plugin applies the same prompt filter as keyword recall, then sends
+the prompt without file mentions or clipboard labels to the vector daemon.
+It ranks the results with the [hybrid rules](#experimental-hybrid-recall).
+The model provider receives up to two source references, including note
+paths and optional message IDs. Titles and excerpts stay local until read.
+Omit `port` and `recallAliases`.
+
+The plugin reserves a quarter of the remaining lookup time for keyword
+fallback, up to 100 ms. If the encoder or vector reader is unavailable,
+busy, disconnected or times out, the plugin tries keywords on `socket`
+within the original deadline. A successful search with weak or empty
+results ends the lookup. Manual tools keep their existing routing and
+timeouts.
+
 ## Experimental hybrid recall
 
 Start a [separate daemon with vector indexing](daemon.md#serve-a-library-over-a-unix-socket).
@@ -174,8 +201,8 @@ can search for `chaussures ski taille`. Keyword searches only use context
 when the question lacks a standalone topic. They keep the preceding
 topic's aliases and return IDs alone for contextual matches.
 
-**In `experimental-hybrid` mode, the local encoder can receive both
-prompts**, separated by a newline. Hybrid searches also allow context
+**In either hybrid mode, the local encoder can receive both
+prompts**, separated by a newline. Only `experimental-hybrid` also allows context
 for a multi-term topic with fewer than two distinctive terms, such as
 “And the other group?” When follow-up recall is on, only a contextual
 question can promote the previous winner.
@@ -186,8 +213,7 @@ It never uses assistant replies, tool output or
 generated user messages for the query. A missing or edited prompt breaks
 the pair, as does a turn where `memory_read` was unavailable.
 A contextual question cannot pass its subject to a third turn.
-The cache keeps no prompt text. A pair still gets one lookup with the
-same [time budget](#time-budget).
+The cache keeps no prompt text. A pair shares one [time budget](#time-budget).
 
 The heuristic looks for a question ending in `?` with two to nine short
 words. It skips numbers, most capitalized names and words longer than

@@ -453,7 +453,7 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
   return ranked.sort((a, b) => b.score - a.score).map(x => x.pointer)
 }
 
-function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Set<string>) {
+function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Set<string>, idsOnly: boolean) {
   const sources = new Set<string>()
   const refs: Reference[] = []
   const titles: (string | undefined)[] = []
@@ -471,7 +471,7 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
     if (Buffer.byteLength(block([...lines, line])) > budget) continue
     lines.push(line)
     refs.push(ref)
-    titles.push(title)
+    if (!idsOnly) titles.push(title)
     sources.add(id)
     if (refs.length === 2) break
   }
@@ -561,17 +561,19 @@ async function timedRecall(
 }
 
 export function recall(
-  lookup: (query: string, signal: AbortSignal, abortAt: number) => Promise<readonly Hit[]>,
+  lookup: (query: string, signal: AbortSignal, abortAt: number, useHybrid: boolean) => Promise<readonly Hit[]>,
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
   pairs: unknown = [],
   referencesOnly = false,
   suggested?: (session: string, prompt: string, refs: Reference[], ms: number) => void,
-  hybrid = false,
+  hybrid: boolean | "hybrid-references" = false,
   followupRecall = false,
   record?: (event: Metric) => void,
   budgetMs = recallBudgetMs,
 ) {
   const expand = aliases(pairs)
+  const hybridReferences = hybrid === "hybrid-references"
+  const experimental = hybrid === true
   // Admission gives us the original text. Model messages alone can't tell a
   // real prompt from a skill, attachment, or synthetic background notice.
   const turns = new Map<string, Turn>()
@@ -608,13 +610,13 @@ export function recall(
       mentions.sort((a, b) => b[0] - a[0])
       if (mentions.some(([, end], i) => i > 0 && end > mentions[i - 1][0])) return
       const query = searchText(text, mentions)
-      const terms = hybrid ? words(query) : topic(query, expand(query))
+      const terms = experimental ? words(query) : topic(query, expand(query))
       // Reuse the standalone topic check in both modes. Short questions
       // like "How do we mark clay mugs?" can introduce a new subject.
       let followupOf: string | undefined
       if (previous && shortQuestion(query)) {
-        const standalone = hybrid ? topic(query, []) : terms
-        if (!standalone || (hybrid && standalone.length > 1 && standalone.filter(distinctive).length < 2)) {
+        const standalone = experimental ? topic(query, []) : terms
+        if (!standalone || (experimental && standalone.length > 1 && standalone.filter(distinctive).length < 2)) {
           followupOf = previous
         }
       }
@@ -668,15 +670,15 @@ export function recall(
         const query = context ? context + "\n" + current.trim() : current
         if (followupRecall && credential.test(query)) return ""
         const extra = hybrid ? [] : expand(context ?? current)
-        const terms = hybrid ? [] : topic(context ?? current, extra)
+        const terms = experimental ? [] : topic(context ?? current, extra)
         if (!terms) return ""
         if (context) {
-          if (!hybrid) {
+          if (!experimental) {
             const detail = anchors(current).filter(w => distinctive(w) && !framing.has(w) && !terms.includes(w))
             terms.push(...detail)
             if (terms.length > 16) return ""
           }
-          turn.topic = digest((hybrid ? words(query) : terms).join(" "))
+          turn.topic = digest((experimental ? words(query) : terms).join(" "))
         }
         const recent = new Set<string>()
         let previous: string | undefined
@@ -688,21 +690,40 @@ export function recall(
           }
         }
         if (followupRecall && !context) previous = undefined
-        const input = hybrid ? query.trim() : [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
+        const keywords = [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
         check()
-        if (abortAt - performance.now() < 1) throw new LookupError("timeout")
-        const hits = await lookup(input, signal, abortAt)
+        const remaining = abortAt - performance.now()
+        if (remaining < 1) throw new LookupError("timeout")
+        // Give the independent keyword reader time to recover a failed
+        // vector lookup. Both attempts share the original abort signal.
+        const reserve = hybridReferences ? Math.min(100, remaining / 4) : 0
+        let useHybrid = !!hybrid
+        let hits: readonly Hit[]
+        try {
+          hits = await lookup(hybrid ? query.trim() : keywords, signal, abortAt - reserve, useHybrid)
+        } catch (error) {
+          if (!hybridReferences || !(error instanceof LookupError) ||
+              !["encoder", "unavailable", "busy", "queue_timeout", "timeout", "disconnected"].includes(error.code)) throw error
+          check()
+          if (abortAt - performance.now() < 1) throw new LookupError("timeout")
+          useHybrid = false
+          hits = await lookup(keywords, signal, abortAt, false)
+        }
         check()
-        const ranked = hybrid ? hybridCandidates(hits, input, sessionID, check, previous, context ? [context, current] : undefined) : undefined
-        const result = ranked ? hybridBlock(ranked, previous, recent)
-          : select(hits, terms, extra, sessionID, recent, referencesOnly || !!context, query, check)
+        const ranked = useHybrid
+          ? hybridCandidates(hits, query.trim(), sessionID, check, previous, context ? [context, current] : undefined)
+          : undefined
+        const result = ranked ? hybridBlock(ranked, previous, recent, hybridReferences)
+          : select(hits, terms, extra, sessionID, recent, referencesOnly || hybridReferences || !!context, query, check)
         check()
         if (ranked && result.refs.length) turn.best = key(result.refs[0])
         turn.sources = result.sources
         const ms = Math.round(elapsed())
         const count = result.refs.length
         if (count) suggested?.(sessionID, prompt, result.refs, ms)
-        record?.({ kind: "auto", outcome: count ? "ok" : "empty", count, ms })
+        const event: Metric = { kind: "auto", outcome: count ? "ok" : "empty", count, ms }
+        if (hybridReferences) event.mode = useHybrid ? "hybrid" : "lexical"
+        record?.(event)
         return result.text
       }, record).catch(() => "")
       const text = await turn.result

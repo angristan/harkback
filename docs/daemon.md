@@ -80,7 +80,7 @@ doesn't identify the cause.
 
 ### Hybrid search
 
-For manual hybrid search and experimental suggestions, use a separate library
+For hybrid search and automatic suggestions, use a separate library
 with fresh cache paths and a [local encoder](search.md). Save the library
 as `trial.json` alongside `library.json`.
 
@@ -107,9 +107,9 @@ manual queue deadline of three seconds. Exploration adds adjacent passages.
 
 The legacy `["suggest-hybrid",query]` request has a 200 ms deadline.
 Its reply can include `lexical` and `vector` evidence for different passage ordinals.
-The [experimental plugin mode](recall.md#experimental-hybrid-recall)
-sends `v3` with the remaining budget. All three commands share a hybrid worker,
-queue and readers. A busy encoder can delay or expire a suggestion.
+Both [hybrid recall modes](recall.md#hybrid-references) send `v3` with the
+remaining budget. All three commands share a hybrid worker, queue and readers.
+A busy encoder can delay or expire a suggestion.
 Ordinary socket searches and `suggest` stay lexical.
 Keep the encoder and its loopback interface isolated from other users.
 The daemon sends it text from vector-enabled collections and incoming

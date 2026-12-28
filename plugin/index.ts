@@ -50,12 +50,12 @@ export default Plugin.define({
     const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
       : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
     const preference = hybridSocket !== undefined || port !== undefined ? " Prefer hybrid for these follow-ups." : ""
-    const hybrid = autoRecall === "experimental-hybrid"
+    const hybrid = autoRecall === "hybrid-references" ? autoRecall : autoRecall === "experimental-hybrid"
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
-      throw new Error('Harkback autoRecall must be a boolean, "references" or "experimental-hybrid".')
+      throw new Error('Harkback autoRecall must be a boolean, "references", "hybrid-references" or "experimental-hybrid".')
     }
     if (hybrid && (socket === undefined || ctx.options.recallAliases !== undefined)) {
-      throw new Error("Experimental hybrid recall requires a socket and does not use recallAliases.")
+      throw new Error("Hybrid recall requires a socket and does not use recallAliases.")
     }
     if (followupRecall !== undefined && typeof followupRecall !== "boolean") {
       throw new Error("Harkback followupRecall must be a boolean.")
@@ -78,8 +78,8 @@ export default Plugin.define({
     await ctx.tool.hook("execute.after", history.after)
     if (autoRecall) {
       const hooks = recall(
-        async (query, signal, abortAt) =>
-          decodeSuggestions(await lookup(hybrid ? "suggest-hybrid" : "suggest", [query], signal, abortAt)).hits,
+        async (query, signal, abortAt, useHybrid) =>
+          decodeSuggestions(await lookup(useHybrid ? "suggest-hybrid" : "suggest", [query], signal, abortAt)).hits,
         async sessionID => !(await ctx.session.get({ sessionID })).parentID,
         ctx.options.recallAliases,
         autoRecall === "references",
