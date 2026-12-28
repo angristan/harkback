@@ -40,8 +40,13 @@ priv fn dispatch(pool: QueryPool, move partial: PartialRequest, move args: Vec<s
     }
     let hybrid = pool.queues.len() > HYBRID && hybrid_request(args)
     let automatic = args.len() == 2 && suggestion(args[0])
-    let lane = if hybrid { HYBRID } else if automatic { RECALL } else { MANUAL }
-    let job = RequestJob { client: move client, args: move args, detailed, deadline }
+    // Keep an isolated recall on the same warm reader. Only this loop adds
+    // references; each pending or executing lexical recall holds one until
+    // discard_job. Overlapping requests can use any lexical worker.
+    let lane = if hybrid { HYBRID } else if !automatic { MANUAL }
+               else if pool.recalls.strong_count() == 1 { PRIMARY } else { RECALL }
+    let recall: Option<Shared<()>> = if automatic && !hybrid { .Some(pool.recalls.share()) } else { .None }
+    let job = RequestJob { client: move client, args: move args, detailed, deadline, recall: move recall }
     if deadline == 0 {
         reject_job(job, "invalid_request")
         discard_job(move job)

@@ -111,10 +111,12 @@ priv linear struct RequestJob {
     args: Vec<str>
     detailed: bool
     deadline: u64
+    recall: Option<Shared<()>>
 }
 
 priv fn discard_job(move job: RequestJob) needs { std.sys.Net } {
-    let RequestJob { client, .. } = move job
+    let RequestJob { client, recall, .. } = move job
+    if move recall is .Some(token) { Shared.release(move token) }
     std.sys.Net.close(move client) ?? ()
 }
 
@@ -265,22 +267,27 @@ priv fn index_thread(move job: WatchJob)
 
 priv const MANUAL: u64 = 0
 priv const RECALL: u64 = 1
-priv const HYBRID: u64 = 2
+priv const PRIMARY: u64 = 2
+priv const HYBRID: u64 = 3
 
 priv linear struct QueryPool {
+    recalls: Shared<()>
     queues: Vec<std.sync.Channel<RequestJob>>
     threads: Vec<std.sys.Thread<()>>
 }
 
 priv fn empty_pool(embed: bool) -> QueryPool {
     let queues = Vec.new_linear<std.sync.Channel<RequestJob>>()
-    let count: u64 = if embed { 3 } else { 2 }
-    for _ in 0..count { queues.push_linear(std.sync.Channel.new<RequestJob>(8)) }
-    QueryPool { queues: move queues, threads: Vec.new_linear<std.sys.Thread<()>>() }
+    queues.push_linear(std.sync.Channel.new<RequestJob>(8)) // manual
+    queues.push_linear(std.sync.Channel.new<RequestJob>(8)) // overlapping recalls
+    queues.push_linear(std.sync.Channel.new<RequestJob>(1)) // first recall
+    if embed { queues.push_linear(std.sync.Channel.new<RequestJob>(8)) }
+    QueryPool { recalls: Shared.new<()>(()), queues: move queues, threads: Vec.new_linear<std.sys.Thread<()>>() }
 }
 
 priv fn stop_pool(move pool: QueryPool) needs { std.sys.Net } {
-    let QueryPool { queues, threads } = move pool
+    let QueryPool { recalls, queues, threads } = move pool
+    defer Shared.release(move recalls)
     for queue in queues { queue.close() }
     for thread in move threads { std.sys.Thread.join(move thread) }
     for queue in move queues { std.sync.Channel.close_drain(move queue, discard_job) }
@@ -298,7 +305,7 @@ priv fn query_limit(limit: u64, cpus: u64, embed: bool) -> u64 fails { tallyho.E
 // let the next favor manual work so a stream of suggestions can't starve reads.
 priv fn worker_queues(worker: u64, total: u64, embed: bool) -> Vec<u64> {
     if embed && worker + 1 == total { return [HYBRID] }
-    if worker == 0 { return [RECALL] }
+    if worker == 0 { return [PRIMARY, RECALL] }
     if worker == 1 { return [MANUAL, RECALL] }
     [RECALL, MANUAL]
 }

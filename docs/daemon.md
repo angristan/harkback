@@ -43,12 +43,15 @@ has 75 ms to send a line. A complete request can run while other clients
 are still writing. The daemon closes excess connections and malformed
 lines. Indexing runs on its own thread.
 
-Manual queries and automatic recall each have eight waiting slots. One
-worker handles only recall. The other lexical workers take either kind
-of request. When both queues have work, one favors manual queries and
-the rest favor recall. Each worker opens an index per collection on first
-use and checks for changes before each search. If the index and saved
-state disagree, the worker retries once and returns no stale hits.
+An isolated recall goes to a dedicated worker so it can reuse the same
+open indexes. Overlapping recalls can run on any lexical worker. They
+have eight waiting slots, separate from the eight for manual queries.
+When both queues have work, one worker favors manual queries and the
+rest favor recall.
+
+Each worker opens an index per collection on first use and checks for
+changes before each search. If the index and saved state disagree, the
+worker retries once and returns no stale hits.
 
 By default, `serve` starts one lexical worker per available CPU, with a
 minimum of two and a maximum of three. `--embed` adds one dedicated

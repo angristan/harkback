@@ -16,7 +16,7 @@ test "workers reserve recall capacity, share spare slots and isolate HTTP" {
     let manual = worker_queues(1, 4, true)
     let shared = worker_queues(2, 4, true)
     let encoder = worker_queues(3, 4, true)
-    assert reserved.len() == 1 && reserved[0] == RECALL
+    assert reserved.len() == 2 && reserved[0] == PRIMARY && reserved[1] == RECALL
     assert manual.len() == 2 && manual[0] == MANUAL && manual[1] == RECALL
     assert shared.len() == 2 && shared[0] == RECALL && shared[1] == MANUAL
     assert encoder.len() == 1 && encoder[0] == HYBRID
@@ -59,9 +59,22 @@ test "a full manual queue admits recall and rejects expired work before enqueue"
         reply.clear()
         assert std.sys.Net.recv_upto(expired, mut reply, 512)? > 0
         assert reply.to_str()?.contains("\"queue_timeout\"")
-        assert pool.queues[RECALL].len() == 0
+        assert pool.queues[PRIMARY].len() == 0 && pool.recalls.strong_count() == 1
         let live = enqueue_for_test(pool, ["v3", "suggest", "ferry", "185"], std.perf.now_ns())?
         defer { std.sys.Net.close(move live) ?? () }
-        assert pool.queues[RECALL].len() == 1 && pool.queues[MANUAL].len() == 8
+        assert pool.queues[PRIMARY].len() == 1 && pool.queues[MANUAL].len() == 8
+        let overlap = enqueue_for_test(pool, ["v3", "suggest", "dover", "185"], std.perf.now_ns())?
+        defer { std.sys.Net.close(move overlap) ?? () }
+        assert pool.queues[RECALL].len() == 1 && pool.recalls.strong_count() == 3
+        for lane in [PRIMARY, RECALL] {
+            match pool.queues[lane].try_recv() {
+                .Ok(job) => discard_job(move job),
+                .Err(_) => assert false,
+            }
+        }
+        assert pool.recalls.strong_count() == 1
+        let next = enqueue_for_test(pool, ["v3", "suggest", "rail", "185"], std.perf.now_ns())?
+        defer { std.sys.Net.close(move next) ?? () }
+        assert pool.queues[PRIMARY].len() == 1 && pool.queues[RECALL].len() == 0
     }
 }

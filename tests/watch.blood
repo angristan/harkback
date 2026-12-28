@@ -76,7 +76,7 @@ test "expired manual jobs report the phase over a nonblocking socket" {
         for queued in [true, false] {
             let (peer, client) = std.sys.Unix.pair()?
             defer std.sys.Net.close_quiet(move peer)
-            let job = RequestJob { client: move client, args: ["read", "chat", "private"], detailed: true, deadline: 0 }
+            let job = RequestJob { client: move client, args: ["read", "chat", "private"], detailed: true, deadline: 0, recall: .None }
             defer discard_job(move job)
             std.sys.Net.set_nonblocking(job.client, true)?
             assert !pending(job, queued)
