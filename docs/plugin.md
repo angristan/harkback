@@ -45,7 +45,10 @@ different message or result from a separate search. An open cannot prove
 that a suggestion influenced the answer.
 
 Automatic lookups record `ok` for suggestions, `empty` for abstentions and
-`failed` for lookup errors. Skipped prompts and cached retries add no rows.
+`failed` for errors or timeouts. Their duration includes the session check
+and result selection. Skipped prompts and cached retries add no rows.
+Failures can include a fixed `reason` code such as `stale`, `missing` or
+`timeout`.
 The files omit prompts, queries, source names, identifiers and error text.
 Recording is best effort: the plugin drops writes on I/O errors, unsafe
 permissions or a full queue. Reloading can lose in-flight activity.

@@ -1,9 +1,11 @@
 import { constants, lstat, mkdir, open } from "node:fs/promises"
 import { isAbsolute, join, parse, resolve, sep } from "node:path"
+import { isFailureCode, type LookupError } from "./lookup"
 
 export type Metric = {
   kind: "auto" | "search" | "explore" | "updates" | "read"
   outcome: "ok" | "failed" | "empty"
+  reason?: LookupError["code"]
   ms: number
   count?: number
   opened?: boolean
@@ -12,14 +14,15 @@ export type Metric = {
 }
 
 // Snapshot only validated primitives. Never serialize the caller's object.
-function encode({ kind, outcome, ms, count, opened, self, mode }: Metric) {
+function encode({ kind, outcome, ms, count, opened, self, mode, reason }: Metric) {
   if (!["auto", "search", "explore", "updates", "read"].includes(kind)) return
   if (!["ok", "failed", "empty"].includes(outcome) || !Number.isFinite(ms) || ms < 0) return
   if (count !== undefined && (!Number.isSafeInteger(count) || count < 0)) return
   if (opened !== undefined && typeof opened !== "boolean") return
   if (self !== undefined && typeof self !== "boolean") return
   if (mode !== undefined && !["lexical", "hybrid", "semantic"].includes(mode)) return
-  return JSON.stringify({ kind, outcome, ms, count, opened, self, mode }) + "\n"
+  if (reason !== undefined && (outcome !== "failed" || !isFailureCode(reason))) return
+  return JSON.stringify({ kind, outcome, ms, count, opened, self, mode, reason }) + "\n"
 }
 
 async function append(dir: string, day: string, line: string) {

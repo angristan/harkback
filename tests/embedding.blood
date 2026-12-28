@@ -540,6 +540,10 @@ test "rejected keywords retry as bounded literal terms" {
 }
 
 test "socket failure codes distinguish reads, queries and sync" {
+    assert !retryable(.Uncertain, ["read", "chat", "thread"])
+    assert !retryable(.Missing, ["read", "chat", "thread"])
+    assert retryable(.Io, ["read", "chat", "thread"])
+    assert retryable(.Uncertain, ["find", "term"])
     assert failure_code(.Uncertain, ["read"]) == "stale"
     assert failure_code(.Missing, ["read"]) == "missing"
     assert failure_code(.Uncertain, ["find", "term"]) == "sync"
@@ -572,6 +576,7 @@ test "incompatible vector caches and invalid reader SQL are service errors" {
         for args in cases {
             let context = SearchContext {}
             let result = answer(lib, mut readers, args, 1234, mut context) catch {
+                SnapshotBusy {} => "unexpected lock",
                 EncoderError {} => "unexpected encoder call",
                 e => failure_code(e, args),
             }

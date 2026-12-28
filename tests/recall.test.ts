@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { recall, type Hit } from "../plugin/recall"
 
 const question = "I think I need to change my ski boots."
@@ -893,6 +893,55 @@ test("partial matches must cover the rarer terms in a broad result set", async (
     both.prompt("q", question)
     expect((await both.send("q", question)).map(r => r.source)).toEqual(["specific"])
     expect(both.calls).toHaveLength(1)
+  }
+})
+
+test("selection discards late results even when the timer hasn't fired", async () => {
+  const events: any[] = []
+  const suggestions: unknown[] = []
+  let now = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    const candidate = hit("Private.md")
+    const hooks = recall(async () => [{
+      ...candidate, get passage() { now = 105; return candidate.passage },
+    }], async () => true, [], true, (...args) => suggestions.push(args), false, false, e => events.push(e))
+    hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
+    const messages = [{ role: "user", id: "m", content: [{ type: "text", text: question }] }]
+    await hooks.context({ sessionID: "s", messages, tools: { memory_read: {} } } as any)
+    expect(messages[0].content).toHaveLength(1)
+    expect(suggestions).toEqual([])
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: 105 }])
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test("an expired session check or lookup cannot suggest anything on a later retry", async () => {
+  for (const slow of ["session", "lookup"]) {
+    const events: any[] = []
+    const suggestions: unknown[] = []
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    let request: AbortSignal | undefined
+    const hooks = recall(async (_, signal) => {
+      request = signal
+      if (slow === "lookup") await blocked
+      return [hit("Private.md")]
+    }, async () => {
+      if (slow === "session") await blocked
+      return true
+    }, [], true, (...args) => suggestions.push(args), false, false, e => events.push(e))
+    hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
+    const messages = [{ role: "user", id: "m", content: [{ type: "text", text: question }] }]
+    const send = () => hooks.context({ sessionID: "s", messages, tools: { memory_read: {} } } as any)
+    await send()
+    release()
+    await send()
+    expect(request?.aborted).toBe(slow === "lookup" ? true : undefined)
+    expect(messages[0].content).toHaveLength(1)
+    expect(suggestions).toEqual([])
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: expect.any(Number) }])
   }
 })
 

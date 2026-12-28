@@ -15,7 +15,7 @@ priv fn member(marks: Vec<Mark>, id: str) -> Mark fails { tallyho.Error } {
 // fresh host discovery and bind SQL parameters within the same transaction.
 priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadMode, message: str,
                         mut prefix: bool, mut times: Map<str, u64>) -> tallyho.PassageSource
-    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { tallyho.Error, SnapshotBusy } {
     let id = prior.id
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
     if digest(script) != state.adapter { fail .Uncertain }
@@ -44,22 +44,24 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
         if before != after { fail .Uncertain }
         return move source
     }
-    let db = bsqlite.Database.open(state.database) catch { _ => fail tallyho.Error.Io }
+    let SqliteSnapshot { db, .. } = sqlite_snapshot(state.database)?
     defer bsqlite.Database.close(move db)
-    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
     let target = if config.get_view("verify_sql").is_some() { id.clone() } else { "" }
     discover(mut db, mut vm, config, mut now, target)?
-    if config.get_view("times_sql").is_some() { times = message_times(mut db, config, id)? }
+    let checkpoint = prior.checkpoint ?? ""
     if member(now.sources, id)?.revision != prior.revision {
         // An append need not invalidate a completed exchange. Reconstruct
         // precisely the indexed prefix, never including unindexed messages.
         if mode is .Source || mode is .After || !config.get_view("prefix_sql").is_some() { fail .Uncertain }
-        let .Some(point) = prior.checkpoint else { fail .Uncertain }
+        if checkpoint.is_empty() { fail .Uncertain }
         let earlier = State { adapter: state.adapter.clone(), database: state.database.clone() }
-        discover(mut db, mut vm, config, mut earlier, id, point)?
+        discover(mut db, mut vm, config, mut earlier, id, checkpoint)?
         if member(earlier.sources, id)?.revision != prior.revision { fail .Uncertain }
         prefix = true
-        let earlier_source = extract(mut db, mut vm, config, id, "prefix_messages_sql", point)?
+    }
+    if config.get_view("times_sql").is_some() { times = message_times(mut db, config, id)? }
+    if prefix {
+        let earlier_source = extract(mut db, mut vm, config, id, "prefix_messages_sql", checkpoint)?
         if mode is .Message && config.get_view("message_sql").is_some() {
             // The exact query uses message-relative fragment offsets. Keep
             // them relative to that same message after an append.
@@ -94,8 +96,16 @@ priv struct Reading {
 priv enum ReadMode { Source, Message, Turn, Context, After }
 
 priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor: str) -> Reading
-    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
-    let state = bound_state(item)?
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { tallyho.Error, SnapshotBusy } {
+    // Publication briefly clears the adapter digest. Retry binding once,
+    // before opening the source. A stale cursor or revision is final.
+    let state = bound_state(item) catch {
+        tallyho.Error.Uncertain => {
+            std.sys.Clock.sleep(std.time.millis(5))
+            bound_state(item)?
+        },
+        e => fail e,
+    }
     let prior = member(state.sources, id)?
     // Bind the offset to this source, adapter, view and index snapshot.
     // A metadata-only sync may preserve the passage index generation.
@@ -181,7 +191,7 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
 }
 
 priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2) -> Reading
-    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { tallyho.Error, SnapshotBusy } {
     let message = ""
     let mode: ReadMode = .Source
     let cursor = ""

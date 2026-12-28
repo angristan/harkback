@@ -36,7 +36,9 @@ one JSON object followed by a newline and EOF. Use the same arguments as
 Clients cannot select a library path, run a sync or change the embedding
 port. The daemon searches the collection indexes and ranks the hits together.
 Indexing and manual queries run on separate threads so a slow source read
-can overlap an automatic suggestion. The manual queue holds eight requests.
+can overlap an automatic suggestion. Two workers share the eight-slot
+manual queue so a second read can start while the first is running.
+Missing and stale references return immediately after verification.
 
 Prefix a request with `"v2"`, for example `["v2","read","notes","Trip.md"]`,
 to receive error codes such as `{"error":"lookup failed","code":"stale"}`.
@@ -116,9 +118,11 @@ uses six hours. Harkback also forces a full rescan after 24 hours of uptime.
   after editing `library.json` or retargeting a symlink.
 
 Lost events trigger reconciliation. If watching is unavailable, Harkback
-uses timed syncs and retries attachment. A failed sync reports the collection
-name on stderr and retries within a minute. Healthy collections keep
-updating. A unified lookup fails if any cache is unavailable or bound to
-a different source or adapter.
+uses timed syncs and retries attachment. If SQLite is busy on open or
+`BEGIN`, Harkback waits 2, 5, 12 and 25 ms between attempts. Successful
+sync reports include `sqlite_retries` when a retry was needed. A failed
+sync reports the collection and error category on stderr and retries
+within a minute. Healthy collections keep updating. A unified lookup
+fails if any cache is unavailable or bound to a different source or adapter.
 
 Pass `--embed PORT` to `watch`, `sync-all` and `rescan-all` for [vector caches](search.md).

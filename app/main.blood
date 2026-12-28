@@ -31,6 +31,7 @@ priv struct State {
 
 @derive(std.Json)
 priv struct Report {
+    @std.Json(omit_empty: true) sqlite_retries: Option<u64> = .None
     discovered: u64 = 0
     extracted: u64 = 0
     removed: u64 = 0
@@ -106,10 +107,10 @@ priv fn include_source(mut batch: tallyho.PassageBatch, move source: tallyho.Pas
 }
 
 priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut next: State, mut report: Report)
-    -> tallyho.PassageBatch needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
-    let db = bsqlite.Database.open(path) catch { _ => fail tallyho.Error.Io }
+    -> tallyho.PassageBatch needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { SnapshotBusy, tallyho.Error } {
+    let SqliteSnapshot { db, retries } = sqlite_snapshot(path)?
     defer bsqlite.Database.close(move db)
-    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
+    if retries > 0 { report.sqlite_retries = .Some(retries) }
     discover(mut db, mut vm, config, mut next)?
     let batch = tallyho.PassageBatch { scope: "local" }
     let changed = changes(old, next, mut batch, mut report)?
@@ -130,7 +131,7 @@ priv fn input_kind(config: lua.Value, directory: bool) -> str fails { tallyho.Er
 
 priv fn scan_source(input: str, path: str, mut vm: lua.Vm, config: lua.Value, old: State,
                     mut next: State, mut report: Report, mut records: std.bytes.Bytes)
-    -> tallyho.PassageBatch needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    -> tallyho.PassageBatch needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { SnapshotBusy, tallyho.Error } {
     if input == "zip" {
         next.archive = .Some(archive_stamp(path)?)
         return scan_zip(path, mut vm, old, mut next, mut report, mut records)?
@@ -140,7 +141,7 @@ priv fn scan_source(input: str, path: str, mut vm: lua.Vm, config: lua.Value, ol
 }
 
 priv fn sync(root: str, adapter: str, source_path: str, full: bool, port: u64)
-    -> Report needs { std.sys.Fs, std.sys.Process, http.Client } fails { tallyho.Error, EncoderError } {
+    -> Report needs { std.sys.Clock, std.sys.Fs, std.sys.Process, http.Client } fails { SnapshotBusy, tallyho.Error, EncoderError } {
     let path = std.sys.Fs.resolve(source_path) catch { _ => fail tallyho.Error.Io }
     let info = std.sys.Fs.stat(path) catch { _ => fail tallyho.Error.Io }
     let directory = info.kind is .Dir
@@ -239,7 +240,7 @@ priv fn retrieve(root: str, query: str, port: u64, move q: tallyho.PassageQuery)
 priv fn run(args: Vec<str>)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, http.Client,
             std.sys.Net, std.sys.Unix, std.sys.Threads, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
-    fails { tallyho.Error, EncoderError } {
+    fails { tallyho.Error, EncoderError, SnapshotBusy } {
     let result = ""
     if (args.len() == 4 || (args.len() == 6 && args[4] == "--embed")) && args[0] == "serve" {
         let seconds = std.text.parse_u64(args[3]) catch { _ => fail tallyho.Error.Invalid }

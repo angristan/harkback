@@ -442,7 +442,7 @@ test("plugin metrics count filtered results and the first nonempty read of a sug
     expect(rows.map(({ ms, ...fields }) => fields)).toEqual([
       { kind: "auto", outcome: "ok", count: 1 },
       { kind: "search", mode: "lexical", outcome: "empty", count: 0 },
-      { kind: "read", self: true, outcome: "failed" },
+      { kind: "read", self: true, outcome: "failed", reason: "stale" },
       { kind: "read", self: false, outcome: "empty", count: 0, opened: false },
       { kind: "read", self: false, outcome: "ok", count: 1, opened: true },
       { kind: "read", self: false, outcome: "ok", count: 1, opened: false },

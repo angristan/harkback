@@ -29,7 +29,11 @@ const failures = {
   cancelled: "Cancelled. The lookup was interrupted.",
 } as const
 
-class LookupError extends Error {
+export function isFailureCode(value: unknown): value is keyof typeof failures {
+  return typeof value === "string" && Object.hasOwn(failures, value)
+}
+
+export class LookupError extends Error {
   constructor(readonly code: keyof typeof failures) {
     super("Harkback: " + failures[code])
   }
@@ -183,8 +187,8 @@ export function createLookup(options: Record<string, unknown>) {
         stdout = (await pending).stdout
       }
       const result = JSON.parse(stdout)
-      if (result?.error === "lookup failed" && typeof result.code === "string" && Object.hasOwn(failures, result.code)) {
-        throw new LookupError(result.code as keyof typeof failures)
+      if (result?.error === "lookup failed" && isFailureCode(result.code)) {
+        throw new LookupError(result.code)
       }
       rejectedRead = command === "read" && result.error === "lookup failed"
       if ("error" in result || !Array.isArray(command === "read" ? result.messages : result.hits)) throw new Error()

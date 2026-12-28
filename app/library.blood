@@ -283,12 +283,18 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     move out
 }
 
-// A failed collection must not starve the others. Record only its label.
+// A failed collection must not starve the others. Only log labels and fixed error categories.
 priv fn refresh_one(item: Collection, full: bool, port: u64) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
     let report = sync(item.cache, item.adapter, item.source, full, if item.lexical_only { 0 } else { port }) catch {
-        _ => {
-            std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}")
+        SnapshotBusy {} => { std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: sqlite busy"); return false },
+        EncoderError {} => { std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: encoder"); return false },
+        e => {
+            let reason = match e {
+                .Io => "I/O or lock", .Invalid => "invalid", .Limit => "limit", .Corrupt => "corrupt",
+                .Missing => "missing", .Unsupported => "unsupported", .Uncertain => "uncertain",
+            }
+            std.sys.Stdio.eprintln("harkback: failed to sync ${item.name}: $reason")
             return false
         }
     }
@@ -298,7 +304,7 @@ priv fn refresh_one(item: Collection, full: bool, port: u64) -> bool
 }
 
 priv fn refresh(lib: Library, full: bool, port: u64) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client } fails { tallyho.Error } {
     let ok = true
     for item in lib.sources {
         if !refresh_one(item, full, port)? { ok = false }

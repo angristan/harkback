@@ -45,7 +45,7 @@ priv fn user_match(doc: tallyho.TypedDocument, words: Set<str>, name: str)
 // flag incomplete results and continue checking the other sources.
 priv fn collect_hits(state: State, item: Collection, move hits: Vec<UpdateHit>,
                      mut out: Updates, deadline: u64)
-    needs { std.sys.Fs } fails { tallyho.Error } {
+    needs { std.sys.Clock, std.sys.Fs } fails { tallyho.Error, SnapshotBusy } {
     if hits.is_empty() { return }
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
     if digest(script) != state.adapter { fail .Uncertain }
@@ -84,9 +84,8 @@ priv fn collect_hits(state: State, item: Collection, move hits: Vec<UpdateHit>,
     }
     let targeted = config.get_view("verify_sql").is_some()
     let dated = config.get_view("times_sql").is_some()
-    let db = bsqlite.Database.open(state.database) catch { _ => fail tallyho.Error.Io }
+    let SqliteSnapshot { db, .. } = sqlite_snapshot(state.database)?
     defer bsqlite.Database.close(move db)
-    let _ = db.exec("BEGIN") catch { _ => fail tallyho.Error.Io }
     if !targeted { discover(mut db, mut vm, config, mut now)? }
     for hit in move hits {
         if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
@@ -116,7 +115,7 @@ priv fn same_revision(state: State, now: State, id: str) -> bool fails { tallyho
 }
 
 priv fn updates(lib: Library, text: str, mut readers: Vec<Reader>, reuse: bool, deadline: u64 = std.u64.MAX) -> Updates
-    needs { std.sys.Fs } fails { tallyho.Error } {
+    needs { std.sys.Clock, std.sys.Fs } fails { tallyho.Error, SnapshotBusy } {
     if text.len() > 4096 { fail .Invalid }
     let query = tallyho.Query { limit: 256, tags: [tallyho.Field { name: "scope", value: "local" }] }
     let words = Set.new<str>()

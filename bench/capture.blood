@@ -48,7 +48,7 @@ priv fn record(mut rec: Recorder, move input: str) -> u64 needs { std.sys.Fs, ht
 
 priv struct Group { name: str, notes: bool, sources: Vec<tallyho.PassageSource> }
 
-priv fn collect(item: Collection) -> Group needs { std.sys.Fs, std.sys.Process }
+priv fn collect(item: Collection) -> Group needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, tallyho.Error, std.Malformed } {
     let path = std.sys.Fs.resolve(item.source)?
     let script = std.sys.Fs.read_text(item.adapter)?
@@ -60,7 +60,10 @@ priv fn collect(item: Collection) -> Group needs { std.sys.Fs, std.sys.Process }
     let next = State { adapter: digest(script), database: path.clone() }
     let report = Report {}
     let records = std.bytes.Bytes.new()
-    let batch = scan_source(input_kind(config, notes)?, path, mut vm, config, old, mut next, mut report, mut records)?
+    let batch = scan_source(input_kind(config, notes)?, path, mut vm, config, old, mut next, mut report, mut records) catch {
+        SnapshotBusy {} => fail tallyho.Error.Io,
+        e => fail e,
+    }
     Group { name: item.name.clone(), notes, sources: move batch.sources }
 }
 
@@ -186,7 +189,7 @@ priv fn snapshot(mut rec: Recorder, groups: Vec<Group>, headings: Headings,
     std.sys.Stdio.write_out("$mode passages=${data.passages.len()} cumulative_vectors=${rec.written}\n")?
 }
 
-priv fn capture_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client }
+priv fn capture_run(args: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, tallyho.Error, std.json.Bad, std.Malformed, EncoderError } {
     if args.len() != 5 && args.len() != 6 { fail tallyho.Error.Invalid }
     let option = if args.len() == 6 { args[5].clone() } else { "" }

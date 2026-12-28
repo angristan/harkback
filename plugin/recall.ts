@@ -133,7 +133,7 @@ function illustrative(text: string) {
 // Estimate relative rarity from the passages already returned by the one
 // lookup. These are ranked candidates, not global document frequencies.
 // Delay tokenization until a partial match would otherwise qualify.
-function partialCoverage(hits: readonly Hit[], terms: string[], extra: Alias[]) {
+function partialCoverage(hits: readonly Hit[], terms: string[], extra: Alias[], check: () => void) {
   const focus = terms.filter(distinctive)
   if (hits.length < 4 || focus.length < 3) return
   let weights: Map<string, number> | undefined
@@ -142,6 +142,7 @@ function partialCoverage(hits: readonly Hit[], terms: string[], extra: Alias[]) 
     if (!weights) {
       const counts = new Map(focus.map(t => [t, 0]))
       for (const hit of hits) {
+        check()
         const seen = new Set<string>()
         for (const p of [hit.passage, hit.other_passage, hit.second_match?.passage]) {
           if (!p) continue
@@ -306,15 +307,16 @@ function fold(word: string) {
   return word.normalize("NFD").replace(/\p{M}/gu, "").replace(/s$/, "").replace(/e$/, "")
 }
 
-function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: string, recent: Set<string>, referencesOnly: boolean, query: string) {
+function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: string, recent: Set<string>, referencesOnly: boolean, query: string, check: () => void) {
   const ranked: Candidate[] = []
   const fallback: Candidate[] = []
-  const covers = partialCoverage(hits.filter(h => h.source !== session), terms, extra)
+  const covers = partialCoverage(hits.filter(h => h.source !== session), terms, extra, check)
   const single = terms.length === 1 && !/\d/.test(terms[0])
   const focus = terms.filter(t => !generic.has(t))
   const pair = terms.length <= 3 && focus.length === 2 && !extra.length &&
     focus.every(t => distinctive(t) && /^\p{L}{5,}$/u.test(t))
   for (const hit of hits) {
+    check()
     if (hit.source === session || !validID(hit.library) || !hit.source.split("/").every(validID)) continue
     if (single) {
       const item = titleMatch(hit, terms, extra, query)
@@ -399,7 +401,7 @@ type Pointer = Reference & { title?: string }
 
 // Compare cosine across collections, never raw BM25 scores. Keep the
 // lexical and vector evidence attached to their own passage ordinals.
-function hybridCandidates(hits: readonly Hit[], query: string, session: string, previous?: string, prompts: string[] = []) {
+function hybridCandidates(hits: readonly Hit[], query: string, session: string, check: () => void, previous?: string, prompts: string[] = []) {
   const tokens = words(query)
   const echoes = new Set([tokens.join(" "), ...prompts.map(text => words(text).join(" "))])
   const codes = tokens.filter(w => /\d/.test(w))
@@ -409,6 +411,7 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
   const phrase = ` ${tokens.join(" ")} `
   const ranked: { pointer: Pointer; score: number }[] = []
   for (const hit of hits) {
+    check()
     if (hit.source === session || !validID(hit.library) || !hit.source.split("/").every(validID)) continue
     let score = 0
     let message: string | undefined
@@ -525,8 +528,39 @@ function subject(message: Message, prior: Turn, current: string) {
   return text
 }
 
+// Leave room for decoding, ranking and returning control to OpenCode.
+// Timers can run late on a busy event loop, so check elapsed time too.
+async function timedRecall(
+  run: (signal: AbortSignal, check: () => void, elapsed: () => number) => Promise<string>,
+  record?: (event: Metric) => void,
+) {
+  const start = performance.now()
+  const elapsed = () => performance.now() - start
+  const controller = new AbortController()
+  const timeout = new Error("Recall deadline")
+  const check = () => {
+    if (controller.signal.aborted || elapsed() >= 95) throw timeout
+  }
+  let timer: ReturnType<typeof setTimeout>
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(timeout)
+      controller.abort()
+    }, 85)
+  })
+  try {
+    return await Promise.race([run(controller.signal, check, elapsed), expired])
+  } catch (error) {
+    record?.({ kind: "auto", outcome: "failed", ms: Math.round(elapsed()),
+      reason: error === timeout ? "timeout" : undefined })
+    return ""
+  } finally {
+    clearTimeout(timer!)
+  }
+}
+
 export function recall(
-  lookup: (query: string) => Promise<readonly Hit[]>,
+  lookup: (query: string, signal: AbortSignal) => Promise<readonly Hit[]>,
   isRoot: (id: SessionContext["sessionID"]) => Promise<boolean>,
   pairs: unknown = [],
   referencesOnly = false,
@@ -626,8 +660,9 @@ export function recall(
       }
       // Tool continuations and retries rebuild the request. Reuse exactly the
       // same result for this turn without running the lookup twice.
-      turn.result ??= (async () => {
+      turn.result ??= timedRecall(async (signal, check, elapsed) => {
         if (!(await isRoot(sessionID))) return ""
+        check()
         const query = context ? context + "\n" + current.trim() : current
         if (followupRecall && credential.test(query)) return ""
         const extra = hybrid ? [] : expand(context ?? current)
@@ -652,25 +687,21 @@ export function recall(
         }
         if (followupRecall && !context) previous = undefined
         const input = hybrid ? query.trim() : [terms.join(" "), ...extra.map(a => a.to.join(" "))].join("\n")
-        const start = performance.now()
-        let hits: readonly Hit[]
-        try {
-          hits = await lookup(input)
-        } catch {
-          record?.({ kind: "auto", outcome: "failed", ms: Math.round(performance.now() - start) })
-          return ""
-        }
-        const ranked = hybrid ? hybridCandidates(hits, input, sessionID, previous, context ? [context, current] : undefined) : undefined
+        check()
+        const hits = await lookup(input, signal)
+        check()
+        const ranked = hybrid ? hybridCandidates(hits, input, sessionID, check, previous, context ? [context, current] : undefined) : undefined
         const result = ranked ? hybridBlock(ranked, previous, recent)
-          : select(hits, terms, extra, sessionID, recent, referencesOnly || !!context, query)
+          : select(hits, terms, extra, sessionID, recent, referencesOnly || !!context, query, check)
+        check()
         if (ranked && result.refs.length) turn.best = key(result.refs[0])
         turn.sources = result.sources
-        const ms = Math.round(performance.now() - start)
+        const ms = Math.round(elapsed())
         const count = result.refs.length
         if (count) suggested?.(sessionID, prompt, result.refs, ms)
         record?.({ kind: "auto", outcome: count ? "ok" : "empty", count, ms })
         return result.text
-      })().catch(() => "")
+      }, record).catch(() => "")
       const text = await turn.result
       if (!text || message.content.some(p => p?.type === "text" && p.text === text)) return
       messages[index] = { ...message, content: [{ type: "text", text }, ...message.content] }

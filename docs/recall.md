@@ -66,9 +66,10 @@ unique full match or exact alias, and the line must contain the original
 terms in order as a phrase.
 
 The entire block fits in 300 UTF-8 bytes including labels and JSON escaping.
-The plugin drops details or whole references to fit. The 100 ms timeout
-covers the socket exchange through EOF or the CLI invocation with terms
-on stdin. It excludes OpenCode's session check and result processing.
+The plugin drops details or whole references to fit. Its 100 ms budget
+includes OpenCode's session check, the lookup and result selection.
+It stops waiting at 85 ms and discards results at 95 ms to leave time
+to return the prompt. A blocked event loop can delay the callback.
 
 ### Keyword matches
 
@@ -127,7 +128,7 @@ Use this `options` object:
 Omit `port` and `recallAliases`. Each eligible turn sends the latest
 prompt, minus file mentions, to the daemon's local encoder. This mode
 skips the conversational word lists. The same credential checks, session
-checks, 1,024-byte prompt limit and 100 ms lookup timeout still apply.
+checks, 1,024-byte prompt limit and 100 ms budget still apply.
 The plugin leaves the prompt alone if the lookup fails.
 
 **The model provider can receive up to two source references, including
@@ -170,7 +171,7 @@ generated user messages for the query. A missing or edited prompt breaks
 the pair, as does a turn where `memory_read` was unavailable.
 A contextual question cannot pass its subject to a third turn.
 The cache keeps no prompt text. A pair still gets one lookup with the
-same 100 ms timeout.
+same 100 ms budget.
 
 The heuristic looks for a question ending in `?` with two to nine short
 words. It skips numbers, most capitalized names and words longer than

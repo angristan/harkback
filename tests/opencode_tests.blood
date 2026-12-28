@@ -61,6 +61,35 @@ test "OpenCode citations and visibility" {
     }
 }
 
+test "a busy WAL gets bounded retries without publishing a partial inventory" {
+    provide { std.sys.Host } {
+        let f = opencode("busy-wal")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        let _ = db.exec("DELETE FROM session_message WHERE session_id='a'")?
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        // SQLite's WAL recovery byte. A read-only bsqlite connection
+        // needs it briefly to join the existing shared memory index.
+        let fd = std.sys.Fs.open("${f.source}-shm", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .RangeExclusive { start: 122, len: 1 })?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["sync-all", config.clone()]
+        std.sys.timeout(mut cmd, 5_000_000_000)
+        let start = std.sys.Clock.now()
+        let out = std.sys.Process.run_status(cmd)?
+        assert out.status == .Code(1)
+        assert out.stderr.contains("failed to sync chat: sqlite busy")
+        assert std.sys.Clock.now() - start >= 40_000_000
+        assert read(f.state)? == previous
+        std.sys.Fs.lock(fd, .RangeUnlock { start: 122, len: 1 })?
+        assert sync(f)?.removed == 1
+    }
+}
+
 test "WAL changes become visible only after commit" {
     provide { std.sys.Host } {
         let f = opencode("wal")?

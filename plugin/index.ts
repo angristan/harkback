@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
 import { activity } from "./activity"
-import { createLookup, readArgs, type ManualCommand } from "./lookup"
+import { createLookup, LookupError, readArgs, type ManualCommand } from "./lookup"
 import { metrics, type Metric } from "./metrics"
 import { recall, type Hit } from "./recall"
 
@@ -74,7 +74,7 @@ export default Plugin.define({
     await ctx.tool.hook("execute.after", history.after)
     if (autoRecall) {
       const hooks = recall(
-        async query => decodeSuggestions(await lookup(hybrid ? "suggest-hybrid" : "suggest", [query])).hits,
+        async (query, signal) => decodeSuggestions(await lookup(hybrid ? "suggest-hybrid" : "suggest", [query], signal)).hits,
         async sessionID => !(await ctx.session.get({ sessionID })).parentID,
         ctx.options.recallAliases,
         autoRecall === "references",
@@ -113,7 +113,7 @@ export default Plugin.define({
         record({ kind, ...details, ms: elapsed(), count, outcome: count ? "ok" : "empty" })
         return { content: JSON.stringify({ warning, ...flags, hits }), metadata: { matches: count, ...flags } }
       } catch (error) {
-        record({ kind, ...details, ms: elapsed(), outcome: "failed" })
+        record({ kind, ...details, ms: elapsed(), outcome: "failed", reason: error instanceof LookupError ? error.code : undefined })
         throw error
       }
     }

@@ -52,7 +52,7 @@ test("independent writers append complete private UTC records", () => fixture(as
 test("malformed fields never reach disk", () => fixture(async root => {
   const log = metrics(root)
   for (const invalid of [
-    { kind: "private" }, { outcome: "private" }, { mode: "private" }, { ms: NaN }, { ms: -1 },
+    { outcome: "failed", reason: "private" }, { reason: "stale" }, { kind: "private" }, { outcome: "private" }, { mode: "private" }, { ms: NaN }, { ms: -1 },
     { count: 0.1 }, { count: -1 }, { opened: "private" }, { self: { toJSON: () => "private" } },
   ]) log({ ...event, ...invalid } as Metric)
   log(event)
