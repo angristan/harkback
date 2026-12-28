@@ -148,8 +148,9 @@ With two [local daemons](daemon.md#hybrid-search), set:
 
 After the [usual prompt checks](#eligible-prompts), the plugin looks for
 two distinct subject words, a distinctive name or a subject with a number
-or code. Generic terms like “other” and “difference” don't count. The local
-encoder receives the prompt without file mentions or clipboard labels.
+or code. Generic terms like “other” and “difference” don't count. A phrase
+like “project status” needs a more specific subject. The local encoder
+receives the prompt without file mentions or clipboard labels.
 
 The plugin applies the [hybrid ranking rules](#experimental-hybrid-recall)
 with extra checks on the matching passage:
@@ -159,14 +160,19 @@ with extra checks on the matching passage:
   Other user-only passages can also qualify with keyword evidence and two
   shared subject words (one for a single-word subject). An exact keyword
   match on an alphanumeric code suffices in either case.
-- With no shared subject words (for example, in a translation), the preset
-  requires the top vector hit. If the runner-up is present, the prompt needs
-  at least four words and the winner must lead by 0.04 cosine. Custom models use
-  their [profile thresholds](search.md#candidates-for-automatic-recall).
+- Terse replies need keyword evidence and a specific word in common with
+  the prompt. A specific word plus a numeric value can stand on its own.
+- Without a shared specific word (for example, in a translation), a passage
+  needs a specific subject of its own and more than user text. The preset
+  requires the top vector hit. If the runner-up is present, the prompt
+  needs at least four words and the winner must lead by 0.04 cosine.
+  Custom models use their [profile thresholds](search.md#candidates-for-automatic-recall).
 
-By default the plugin sends one qualifying reference to the model provider:
-the library, source ID or note path and an optional message ID. A second
-needs all subject words close together (at least two) or an exact code.
+References are optional. Open one only if it could fill a gap in the current
+conversation. By default the plugin sends one qualifying reference to the
+model provider: the library, source ID or note path and an optional
+message ID. A second needs all subject words close together (at least
+two) or an exact code.
 With the preset, the top two vector hits in a collection can also qualify
 within 0.01 cosine of each other if both passages have keyword support,
 share a subject word with the prompt and include more than user text.
@@ -177,7 +183,8 @@ Omit `port`, `embeddingProfile` and `recallAliases`.
 The plugin reserves a quarter of the remaining lookup time for keyword
 fallback, up to 100 ms. If the encoder or vector reader is unavailable,
 busy, disconnected or times out, the plugin tries keywords on `socket`
-within the original deadline. A successful search with weak or empty
+within the original deadline. Partial keyword matches must still cover
+a specific subject word when present. A successful search with weak or empty
 results ends the lookup. Manual tools keep their existing routing and
 timeouts.
 

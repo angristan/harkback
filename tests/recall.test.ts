@@ -559,6 +559,7 @@ function hybridTrial(rows: Hit[][], mode: true | "hybrid-references" = "hybrid-r
     if (parts.length === 1) return []
     expect(parts.length).toBe(2)
     expect(Buffer.byteLength(parts[0].text)).toBeLessThanOrEqual(300)
+    expect(parts[0].text.split("\n")[0]).toContain("optional memory_read")
     return parts[0].text.trim().split("\n").slice(1).map(s => JSON.parse(s))
   }
   return { send, calls }
@@ -578,6 +579,58 @@ test("hybrid references require a subject before contacting either daemon", asyn
   expect(t.calls).toEqual(topics)
   const weak = { ...hit("loan", "Explain the loan."), vector: { ordinal: 0, rank: 1, score: 0.69 } }
   expect(await hybridTrial([[weak]]).send("Explain my ski boots")).toEqual([])
+})
+
+test("generic project checks and vague follow-ups stay local even when a file is mentioned", async () => {
+  const t = hybridTrial([])
+  for (const q of ["Is the repo in good shape?", "Project status?", "Le dépôt est en bon état ?",
+    "Check whether the current repository is clean", "Quel est le statut actuel du projet ?",
+    "How do we fix both?", "Comment résoudre les deux problèmes ?", "Is this project OK? @pasted-image-2.png"]) {
+    expect(await t.send(q)).toEqual([])
+  }
+  expect(t.calls).toEqual([])
+})
+
+test("generic replies cannot support a named project even with a high similarity or a keyword hit", async () => {
+  const status = { ...hit("status", "No repository changes today.", "assistant"),
+    vector: { ordinal: 0, rank: 1, score: 0.94 } }
+  const shared = { ...hit("shared", "The project is in good shape.", "assistant"),
+    vector: { ordinal: 0, rank: 1, score: 0.91 } }
+  const user = { ...semanticHit("old", 0.95, "That's our repo!"), lexical: { ordinal: 0, rank: 1, score: 3 } }
+  const project = { ...hit("plan", "Juniper repo: migrate the cache."), vector: { ordinal: 0, rank: 1, score: 0.84 } }
+  const t = hybridTrial([[status, shared, user, project], [status], [shared]])
+  expect(await t.send("Is the Juniper repo in good shape?")).toEqual([{ library: "notes", source: "plan" }])
+  expect(await t.send("Juniper repository status")).toEqual([])
+  expect(await t.send("Juniper project changes")).toEqual([])
+  expect(t.calls).toHaveLength(3)
+})
+
+test("a one-word semantic overlap needs keyword support in a terse reply", async () => {
+  const thin = { ...hit("reply", "Boots again.", "assistant"), vector: { ordinal: 0, rank: 1, score: 0.94 } }
+  const fact = { ...hit("note", "Juniper: 42"), vector: thin.vector, lexical: { ordinal: 0, rank: 1, score: 3 } }
+  const t = hybridTrial([[thin], [fact]])
+  expect(await t.send("Winter boots")).toEqual([])
+  expect((await t.send("Juniper size")).map(r => r.source)).toEqual(["note"])
+})
+
+test("numbered subjects and terse translated measurements still qualify", async () => {
+  for (const [q, text] of [
+    ["Issue #123", "Issue 123 is closed."], ["status code 503", "Status code 503"],
+    ["Projet 42", "Projet 42"], ["What's my shoe size?", "Pointure : 42"],
+  ]) {
+    const h = { ...hit("fact", text), vector: { ordinal: 0, rank: 1, score: 0.91 }, lexical: { ordinal: 0, rank: 1, score: 1 } }
+    expect((await hybridTrial([[h]]).send(q)).map(r => r.source)).toEqual(["fact"])
+  }
+})
+
+test("two full chat references still fit with UUID source and message IDs", async () => {
+  const hits = ["a", "b"].map(c => {
+    const h = semanticHit(c.repeat(36), 0.9, sentence)
+    h.library = "chatgpt"
+    h.passage.parts[0].message_id = "m".repeat(36)
+    return h
+  })
+  expect(await hybridTrial([hits]).send("My ski boots")).toHaveLength(2)
 })
 
 test("similar user questions need nearby subject words and keyword evidence on the same passage", async () => {
@@ -1102,6 +1155,19 @@ test("hybrid references report the selected mode and never start a late fallback
   } finally {
     clock.mockRestore()
   }
+})
+
+test("keyword fallback discards partial matches that miss the named subject", async () => {
+  const hits = [hit("weak", "Project changes"), hit("strong", "Juniper project")]
+  const hooks = recall(async (_, _signal, _deadline, hybrid) => {
+    if (hybrid) throw new LookupError("encoder")
+    return hits
+  }, async () => true, [], false, undefined, "hybrid-references")
+  const text = "Juniper project changes"
+  const messages = [{ role: "user", id: "m", content: [{ type: "text", text }] }]
+  hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text } } as any)
+  await hooks.context({ sessionID: "s", tools: { memory_read: {} }, messages } as any)
+  expect(JSON.parse(messages[0].content[0].text.split("\n")[1]).source).toBe("strong")
 })
 
 test("hybrid references keep standalone questions independent during fallback", async () => {
