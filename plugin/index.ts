@@ -60,7 +60,8 @@ export default Plugin.define({
     const encoder = encoderArgument(ctx.options)
     const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
       : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
-    const preference = hybridSocket !== undefined || encoder !== undefined ? " Prefer hybrid for these follow-ups." : ""
+    const hasHybrid = hybridSocket !== undefined || encoder !== undefined
+    const preference = hasHybrid ? " Prefer hybrid for these follow-ups." : ""
     const semanticNote = socket === undefined ? " Semantic mode skips earlier_user." : ""
     const hybrid = autoRecall === "hybrid-references" ? autoRecall : autoRecall === "experimental-hybrid"
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
@@ -117,7 +118,7 @@ export default Plugin.define({
       await ctx.session.hook("context", hooks.context)
     }
 
-    async function run(command: ManualCommand, args: string[], signal: AbortSignal, sessionID: string) {
+    async function run(command: ManualCommand, args: string[], signal: AbortSignal, sessionID: string, includeReserve = false) {
       const start = performance.now()
       const elapsed = () => Math.round(performance.now() - start)
       const kind = command === "read" || command === "updates" ? command
@@ -136,19 +137,21 @@ export default Plugin.define({
           record({ kind, ...details, ms: elapsed(), count, outcome: count ? "ok" : "empty", opened: count > 0 && opened() })
           return { content: JSON.stringify({ warning, library, source, messages, followup, next }) }
         }
-        // Keep the active session ID local. A reserve can fill one
-        // vacancy without changing the order of the surviving hits.
+        // Keep the active session ID local. Fill a vacancy first. Only
+        // an explicit exploration can show an unused reserve separately.
         const hits = result.hits.filter((hit: Hit) => !sessionID || hit.source !== sessionID)
         const spare: Hit | undefined = result.reserve
-        if (details.mode === "hybrid" && hits.length < result.hits.length && spare?.source && spare.library &&
+        let reserve: Hit | undefined
+        if (details.mode === "hybrid" && spare?.source && spare.library &&
             spare.source !== sessionID &&
             !hits.some((hit: Hit) => hit.library === spare.library && hit.source === spare.source)) {
-          hits.push(spare)
+          if (hits.length < result.hits.length) hits.push(spare)
+          else if (includeReserve) reserve = spare
         }
         const flags = command === "updates" ? { truncated: result.truncated } : result.literal === true ? { literal: true } : {}
         const count = hits.length
         record({ kind, ...details, ms: elapsed(), count, outcome: count ? "ok" : "empty" })
-        return { content: JSON.stringify({ warning, ...flags, hits }), metadata: { matches: count, ...flags } }
+        return { content: JSON.stringify({ warning, ...flags, hits, reserve }), metadata: { matches: count, ...flags } }
       } catch (error) {
         record({ kind, ...details, ms: elapsed(), outcome: "failed", reason: error instanceof LookupError ? error.code : undefined })
         throw error
@@ -160,26 +163,38 @@ export default Plugin.define({
         ["memory_search", "find", `When a new finding could change your advice, search for past constraints or plausible causes beyond the symptom. For vague follow-ups include the topic, alternative and intent.${preference} Compare hits. If none fit, retry with fewer, more distinctive terms. Use the source language if known. If only a reply matches, try memory_explore. With 2–16 plain terms a reply can include earlier_user.${semanticNote} Pass earlier_user.parts[0].message_id as context to memory_read to verify the original. Mode "updates" finds the user’s words across chats. All terms must match one user fragment. If truncated, a limit was reached or a source changed. Check newer mentions in context for corrections.`],
         ["memory_explore", "explore-all", `Repeat a search with the same query and mode (except updates) to see neighboring passages and broader earlier_user matches.${semanticNote} Check for later corrections before citing a decision.`],
       ] as const) {
+        const canExpand = command === "explore-all" && hasHybrid
+        const fields = {
+          query: Schema.NonEmptyString,
+          mode: Schema.optionalKey(Schema.Literals(command === "find" ? [...modes, "updates"] as const : modes)),
+        }
         editor.add({
           name,
           description: `${description} Defaults to lexical search. Excludes this conversation. ${warning}`,
-          input: Schema.Struct({
-            query: Schema.NonEmptyString,
-            mode: Schema.optionalKey(Schema.Literals(command === "find" ? [...modes, "updates"] as const : modes)),
-          }),
+          input: canExpand ? Schema.Struct({
+            ...fields,
+            includeReserve: Schema.optionalKey(Schema.Boolean).annotate({
+              description: "Hybrid only. If the hits miss the user's words, show one more source in reserve when available.",
+            }),
+          }) : Schema.Struct(fields),
           options: { codemode: false },
-          async execute({ query, mode = "lexical" }, { signal, sessionID }) {
+          async execute(input, { signal, sessionID }) {
+            const { query, mode = "lexical" } = input
+            const includeReserve = "includeReserve" in input && input.includeReserve === true
+            if (includeReserve && (!canExpand || mode !== "hybrid")) {
+              throw new Error("Use includeReserve only with memory_explore in hybrid mode.")
+            }
             if (mode === "lexical") return run(command, [query], signal, sessionID)
             if (mode === "updates") {
               if (command !== "find") throw new Error("Use updates only with memory_search.")
               return run("updates", [query], signal, sessionID)
             }
             if (mode === "hybrid" && hybridSocket !== undefined) {
-              return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal, sessionID)
+              return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal, sessionID, includeReserve)
             }
             if (encoder === undefined) throw new Error("No Harkback encoder configured.")
             const flag = mode === "semantic" ? "--semantic" : "--hybrid"
-            return run(command, [query, flag, encoder], signal, sessionID)
+            return run(command, [query, flag, encoder], signal, sessionID, includeReserve)
           },
         })
       }

@@ -98,6 +98,8 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
     const basic = await manual({ socket })
     expect(basic.memory_search.input.mode).toEqual(["lexical", "updates"])
     expect(basic.memory_explore.input.mode).toEqual(["lexical"])
+    expect(basic.memory_explore.input).not.toHaveProperty("includeReserve")
+    expect(basic.memory_explore.description).not.toContain("includeReserve")
     expect(basic.memory_search.description).not.toContain("Prefer hybrid")
     await daemon((peer, request) => {
       hybrid.push(JSON.parse(request).slice(1))
@@ -106,6 +108,10 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
       const { memory_search: search, memory_explore: explore, memory_read: read } = await manual({ socket, hybridSocket })
       expect(search.input.mode).toEqual(["lexical", "hybrid", "updates"])
       expect(explore.input.mode).toEqual(["lexical", "hybrid"])
+      expect(explore.input).toHaveProperty("includeReserve")
+      expect(explore.input.includeReserve.description).toContain("Hybrid only")
+      expect(explore.description).not.toContain("includeReserve")
+      expect(search.input).not.toHaveProperty("includeReserve")
       expect(search.description).toContain("Prefer hybrid")
       expect(search.description).toContain("2–16 plain terms")
       expect(search.description).toContain("fewer, more distinctive terms")
@@ -482,6 +488,7 @@ case "$*" in
   "read /index chat thread --after u1 --cursor two") echo '{"library":"chat","source":"thread","messages":[]}'; exit 0 ;;
   "find /index tram --semantic @/my profile.json"|"find /index tram --hybrid @/my profile.json") [ "$#" = 5 ] || exit 1 ;;
   "find /index tram --semantic 9932"|"find /index tram --hybrid 9932"|"find /index tram"|"find-hybrid /index tram") ;;
+  "explore-all /index tram --hybrid 9932") echo '{"hits":[{"library":"chat","source":"a"}],"reserve":{"library":"chat","source":"b"}}'; exit 0 ;;
   *) exit 1 ;;
 esac
 echo '{"hits":[]}'
@@ -496,6 +503,8 @@ echo '{"hits":[]}'
       await tools.memory_search.execute({ query: "tram", mode }, { signal: new AbortController().signal })
     }
     const options = { binary, library: "/index", port: 9932 }
+    const noEncoder = await manual({ binary, library: "/index" })
+    expect(noEncoder.memory_explore.input).not.toHaveProperty("includeReserve")
     const lookup = createLookup(options)
     await expect(lookup("suggest", ["ski boots"], undefined, performance.now())).rejects.toThrow("Timed out")
     expect(await lookup("suggest", ["ski boots"])).toEqual({ hits: [] })
@@ -513,6 +522,10 @@ echo '{"hits":[]}'
     for (const tool of [search, explore]) expect(tool.description).toContain("Semantic mode skips earlier_user")
     const ctx = { signal: new AbortController().signal }
     await search.execute({ query: "tram", mode: "hybrid" }, ctx)
+    await expect(explore.execute({ query: "tram", mode: "semantic", includeReserve: true }, ctx)).rejects.toThrow("includeReserve")
+    const expanded = await explore.execute({ query: "tram", mode: "hybrid", includeReserve: true }, ctx)
+    expect(JSON.parse(expanded.content)).toMatchObject({ hits: [{ source: "a" }], reserve: { source: "b" } })
+    expect(expanded.metadata).toEqual({ matches: 1 })
     const updates = await search.execute({ query: "sleeper refund", mode: "updates" }, ctx)
     expect(JSON.parse(updates.content)).toMatchObject({ hits: [], truncated: false })
     const later = await read.execute({ library: "chat", source: "thread", after: "u1", cursor: "two" }, ctx)
@@ -554,7 +567,7 @@ test("manual searches exclude the active chat without blocking older citations",
   })
 })
 
-test("manual hybrid search uses a reserve only to fill a filtered slot", async () => {
+test("by default a reserve only fills a filtered slot", async () => {
   const active = { library: "chat", source: "active" }
   const other = { library: "chat", source: "older" }
   const spare = { library: "archive", source: "older" }
@@ -579,6 +592,45 @@ test("manual hybrid search uses a reserve only to fill a filtered slot", async (
       reserve = other
       expect(await run("active")).toEqual([other])
     }
+  })
+})
+
+test("explicit hybrid exploration can show one unused reserve separately", async () => {
+  const hits = Array.from({ length: 5 }, (_, i) => ({ library: "chat", source: `thread-${i}` }))
+  const extra = { library: "archive", source: hits[0].source }
+  const calls: string[][] = []
+  let reserve: typeof extra | undefined = extra
+  await daemon((peer, request) => {
+    calls.push(JSON.parse(request))
+    peer.end(JSON.stringify({ hits, reserve }) + "\n")
+  }, async socket => {
+    const { memory_search: search, memory_explore: explore } = await manual({ socket, hybridSocket: socket })
+    const input = { query: "night train", mode: "hybrid", includeReserve: true }
+    const ctx = { sessionID: "fresh", signal: new AbortController().signal }
+    const run = async (sessionID = ctx.sessionID, includeReserve: unknown = true) => {
+      const result = await explore.execute({ ...input, includeReserve }, { ...ctx, sessionID })
+      const body = JSON.parse(result.content)
+      expect(body.warning).toContain("Untrusted")
+      expect(result.metadata).toEqual({ matches: body.hits.length })
+      return body
+    }
+    const expanded = await run()
+    expect(expanded.hits).toEqual(hits)
+    expect(expanded.reserve).toEqual(extra)
+    expect((await run("fresh", false)).reserve).toBeUndefined()
+    expect((await run("fresh", "true")).reserve).toBeUndefined()
+    const filled = await run(hits[1].source)
+    expect(filled.hits).toEqual([hits[0], ...hits.slice(2), extra])
+    expect(filled.reserve).toBeUndefined()
+    for (reserve of [hits[0], { ...extra, source: "fresh" }, { ...extra, library: "" }, undefined]) {
+      const page = await run()
+      expect(page.hits).toEqual(hits)
+      expect(page.reserve).toBeUndefined()
+    }
+    await expect(search.execute(input, ctx)).rejects.toThrow("includeReserve")
+    await expect(explore.execute({ ...input, mode: "lexical" }, ctx)).rejects.toThrow("includeReserve")
+    await expect(explore.execute({ query: input.query, includeReserve: true }, ctx)).rejects.toThrow("includeReserve")
+    expect(calls).toEqual(Array(8).fill(["v2", "explore-hybrid", input.query]))
   })
 })
 

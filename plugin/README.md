@@ -70,6 +70,13 @@ If none of the hits fit, try [fewer, more distinctive words](../bench/retrieval.
 Use the original language if you know it. If only a reply matches,
 use `memory_explore` to see nearby messages.
 
+If the five hits miss the user's words, call `memory_explore` with
+`mode: "hybrid"` and `includeReserve: true`. When available, `reserve`
+contains one additional source, separate from `hits`. The plugin omits
+it if it already filled a slot, duplicates a hit or belongs to the
+current chat. This sends more text to the model. The match count still
+refers to `hits` alone.
+
 In lexical and hybrid modes, a search with
 [2–16 plain terms](../docs/library.md#find-passages) can return
 `earlier_user` alongside a reply. Exploration accepts broader matches

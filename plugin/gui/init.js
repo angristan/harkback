@@ -178,7 +178,10 @@ function details(part, raw, toggle) {
       output.hits.every(hit => hit && hit.passage && typeof hit.passage.text === "string")) {
     if (output.literal) rows.push(title("Query syntax rejected. Searched literal terms."))
     if (!output.hits.length && !output.truncated) rows.push(title("No matches"))
-    for (const hit of output.hits) {
+    const reserve = part.name === "memory_explore" && input.mode === "hybrid" && input.includeReserve === true &&
+      typeof output.reserve?.passage?.text === "string" ? output.reserve : null
+    for (const hit of reserve ? [...output.hits, reserve] : output.hits) {
+      if (hit === reserve) rows.push(title("Additional source"))
       rows.push(title(dated(hit.current_conversation ? "This conversation" : `${hit.library} / ${hit.source}`, hit.created_ms)))
       const seen = new Set()
       function passage(p, label) {
@@ -187,6 +190,7 @@ function details(part, raw, toggle) {
         if (label) rows.push(title(label))
         rows.push(body(p.text))
       }
+      passage(hit.earlier_user, "Earlier user passage")
       if (Array.isArray(hit.before)) for (const p of hit.before) passage(p, "Before")
       passage(hit.passage, seen.size ? "Match" : "")
       if (Array.isArray(hit.after)) for (const p of hit.after) passage(p, "After")

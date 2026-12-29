@@ -476,6 +476,27 @@ test("Explore shows context and additional matches without repeating adjacent pa
   expect(gui.specs.dialog.render().children).toHaveLength(2)
 })
 
+test("Explore labels the requested reserve separately and shows earlier user passages once", async () => {
+  const gui = desktop()
+  const tool = "memory_explore"
+  const earlier = { ordinal: 1, text: "Original user account" }
+  const hit = { ...ref, passage: { ordinal: 3, text: "Reply" }, earlier_user: earlier, before: [earlier] }
+  const reserve = { library: "chat", source: "thread", passage: { ordinal: 2, text: "Another reply" },
+    earlier_user: { ...earlier, text: "Other user account" } }
+  gui.set([{ prompt: "u", suggested: [], calls: [{ ...call, tool, count: 1 }] }])
+  gui.pages.push({ data: { ...saved, content: [{ ...part, name: tool, state: { ...part.state,
+    input: { query: "train", mode: "hybrid", includeReserve: true },
+    content: [{ type: "text", text: JSON.stringify({ hits: [hit], reserve }) }] } }] } })
+  gui.footer()
+  await gui.flush()
+  gui.footer().children[0].props.onPress()
+  await gui.footer().children[2].props.onPress()
+  expect(gui.specs.dialog.render().children[2].children.slice(1)).toEqual([
+    "notes / Gear.md", "Earlier user passage", "Original user account", "Match", "Reply",
+    "Additional source", "chat / thread", "Earlier user passage", "Other user account", "Match", "Another reply",
+  ])
+})
+
 test("a failed read of the active conversation shows its saved error", async () => {
   const gui = desktop()
   const tool = "memory_read"

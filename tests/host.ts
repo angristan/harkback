@@ -5,6 +5,7 @@ export async function manual(options: object, hooks?: Record<string, Function[]>
   const identity = (value: any) => value
   mock.module("@opencode/plugin", () => ({ Plugin: { define: identity } }))
   mock.module("effect", () => ({ Schema: {
+    Boolean: { annotate: identity },
     Struct: identity, Array: identity, optionalKey: identity, Literals: identity,
     toStandardSchemaV1: identity, decodeUnknownSync: () => identity,
   } }))
