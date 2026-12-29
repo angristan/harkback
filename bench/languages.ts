@@ -43,7 +43,8 @@ if (import.meta.main) {
   const [binary, encoder, weights] = Bun.argv.slice(2)
   if (Bun.argv.length < 4 || Bun.argv.length > 5) throw Error("Usage: bun bench/languages.ts /path/to/harkback ENCODER [L:V]")
   const sessions = fictionalSessions()
-  const controls = cases().filter(q => q.kind === "identifier").map(q => ({ ...q, language: "identifiers" }))
+  const controls = cases().filter(q => q.source && q.kind !== "translated")
+    .map(q => ({ ...q, language: q.kind === "identifier" ? "identifiers" : "otherControls" }))
   const totals: Record<string, Record<string, number>> = {}
   await withIndex(binary, encoder, dir => ({ ...opencode(dir, sessions), weights }), async lookup => {
     for (const { language, ...label } of [...languageCases(), ...controls]) {

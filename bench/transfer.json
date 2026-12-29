@@ -1,0 +1,451 @@
+{
+  "holdout": [
+    {
+      "source": "q7m2",
+      "language": "fr",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "Pour les vélos de location, je crois qu'on a laissé une caution pour les deux antivols." },
+        { "role": "assistant", "text": "Tu as encore le détail du paiement ?" },
+        { "role": "user", "text": "Oui, je viens de le retrouver. Les antivols étaient compris. Les 38 € qu'ils nous ont rendus au retour, c'était pour la petite remorque où on avait installé les jumeaux." }
+      ],
+      "query": "How much did we get back when we returned the kids’ bike trailer?",
+      "local": "Combien on nous a rendu en rapportant la remorque à vélo des enfants ?",
+      "answer": "38 €"
+    },
+    {
+      "source": "a3vk",
+      "language": "es",
+      "targetLanguage": "fr",
+      "messages": [
+        { "role": "user", "text": "En el alquiler de bicis nos cobraron aparte el carrito para llevar las maletas. ¿Lo apunto como gasto del viaje?" },
+        { "role": "assistant", "text": "¿Era un suplemento o una fianza que os devolvieron?" },
+        { "role": "user", "text": "Las dos cosas. Nos desbloquearon la fianza en la tarjeta, pero por usar el carrito se quedaron con 16 euros." }
+      ],
+      "query": "Au final, combien nous a coûté la location de la remorque à vélo pour les bagages, une fois la caution récupérée ?",
+      "local": "¿Cuánto nos costó al final alquilar el remolque de la bici para el equipaje, una vez devuelta la fianza?",
+      "answer": "16 euros"
+    },
+    {
+      "source": "n9dw",
+      "language": "de",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "Beim Radverleih hätten wir den Anhänger für die Kleine doch gar nicht gebraucht. Sie saß die ganze Zeit hinten bei mir auf dem Rad." },
+        { "role": "assistant", "text": "Hat der Verleih euch den Anhänger trotzdem berechnet?" },
+        { "role": "user", "text": "Nein, wir haben ihn gleich dagelassen. Für den Kindersitz haben sie uns bei der Abholung 27 Euro als Pfand abgenommen. Das kam gestern zurück." }
+      ],
+      "query": "What deposit did the bike shop take for the child seat we actually used?",
+      "local": "Wie viel Pfand hat der Radverleih für den Kindersitz verlangt, den wir dann benutzt haben?",
+      "answer": "27 Euro"
+    },
+    {
+      "source": "f2jx",
+      "language": "ja",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "レンタサイクルの返金、子どもを乗せるトレーラーの保証金だけかと思ったら、もう一件あったよ。" },
+        { "role": "assistant", "text": "何か途中で返したものがあった？" },
+        { "role": "user", "text": "うん、荷物を預けたら後ろのかごがいらなくなって、出発前に外してもらったんだ。そっちの返金が650円。" }
+      ],
+      "query": "How much was the refund for the rear basket we had taken off the rental bike before setting out?",
+      "local": "借りた自転車の後ろのかご、出発前に外してもらっていくら戻ってきたんだっけ？",
+      "answer": "650円"
+    },
+    {
+      "source": "w8cs",
+      "language": "ru",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "У нас после выкладки опять пропали картинки из писем. В браузере по прямой ссылке всё открывается." },
+        { "role": "assistant", "text": "Картинки пропали и в новых письмах, и в тех, что уже были в очереди?" },
+        { "role": "user", "text": "Только в тех, что ждали отправки. Подпись ссылки успевала протухнуть. Теперь для картинок в письмах срок действия увеличили до 36 часов." }
+      ],
+      "query": "How long are signed image links valid now so they survive delays in the outgoing mail queue?",
+      "local": "На какой срок теперь подписываем ссылки на картинки, чтобы они не истекали, пока письмо стоит в очереди?",
+      "answer": "36 часов"
+    },
+    {
+      "source": "h4pr",
+      "language": "zh",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "客户说邮件里的链接又过期了，我先去查了发信队列，没看到积压。" },
+        { "role": "assistant", "text": "是邮件里的图片加载不出来，还是点进去下载时出错？" },
+        { "role": "user", "text": "是月底对账用的压缩包。客户通常隔天才看邮件，所以我们把这个下载地址的有效期延长到了72小时。图片那边没动。" }
+      ],
+      "query": "What expiry did we settle on for the emailed download link to the month-end reconciliation archive?",
+      "local": "邮件里那个月底对账压缩包的下载链接，最后定了多久过期？",
+      "answer": "72小时"
+    },
+    {
+      "source": "e6zt",
+      "language": "en",
+      "targetLanguage": "es",
+      "messages": [
+        { "role": "user", "text": "Some of the reset emails spent longer in the queue than the links were good for." },
+        { "role": "assistant", "text": "Did you extend the lifetime or change when the clock starts?" },
+        { "role": "user", "text": "We kept the window at 19 minutes. The worker now mints the token just before it hands the message to the mail server." }
+      ],
+      "query": "¿Cuánto tiempo sigue teniendo la gente para cambiar la contraseña desde que se genera el enlace al enviar el correo?",
+      "local": "How long do people still have to reset their password once the link is generated at send time?",
+      "answer": "19 minutes"
+    },
+    {
+      "source": "b5lu",
+      "language": "ar",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "وصلتني رسالة دعوة للانضمام إلى الفريق، لكن الرابط انتهت صلاحيته وأنا في إجازة." },
+        { "role": "assistant", "text": "هل أرسلوا لك رابطًا جديدًا أم أعادوا تفعيل القديم؟" },
+        { "role": "user", "text": "أرسلوا دعوة جديدة. وقررنا أن تظل دعوات الانضمام صالحة لمدة ١٢ يومًا من تاريخ الإرسال حتى لا تتكرر المشكلة بعد العطلات." }
+      ],
+      "query": "After the trouble with people being away, how long did we decide emailed team invitations should last?",
+      "local": "بعد مشكلة الإجازات، كم حددنا مدة صلاحية دعوات الانضمام إلى الفريق المرسلة بالبريد الإلكتروني؟",
+      "answer": "١٢ يومًا"
+    },
+    {
+      "source": "s2gy",
+      "language": "es",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "Para la cena del coro, la panadería nos puede hacer empanadas pequeñas de espinacas y de champiñones." },
+        { "role": "assistant", "text": "¿Hay que separar alguna por alergias?" },
+        { "role": "user", "text": "Sí, las de espinacas llevan piñones. Me han confirmado que las de champiñones las preparan aparte y sin frutos secos. De esas encargué 23 unidades." }
+      ],
+      "query": "How many nut-free mushroom pastries did I order for the choir dinner?",
+      "local": "¿Cuántas empanaditas de champiñones sin frutos secos pedí para la cena del coro?",
+      "answer": "23 unidades"
+    },
+    {
+      "source": "m8ka",
+      "language": "fr",
+      "targetLanguage": "de",
+      "messages": [
+        { "role": "user", "text": "Pour le dîner de la chorale, il reste des chaussons aux épinards après le service. Ceux aux champignons sont tous partis." },
+        { "role": "assistant", "text": "Tu veux les garder pour la répétition de demain ?" },
+        { "role": "user", "text": "Oui, j'ai mis les 14 chaussons restants au frais. J'ai laissé l'étiquette sur la boîte à cause des pignons." }
+      ],
+      "query": "Wie viele Teigtaschen mit Spinat waren nach dem Abendessen des Chors für die nächste Probe übrig?",
+      "local": "Combien de chaussons aux épinards restait-il après le dîner de la chorale pour la répétition suivante ?",
+      "answer": "14 chaussons"
+    },
+    {
+      "source": "r3xe",
+      "language": "ja",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "合唱団のリハーサル、夕食まで時間が空くから、差し入れに小さなパイを焼いていこうかな。" },
+        { "role": "assistant", "text": "夕食のメニューとかぶらない？" },
+        { "role": "user", "text": "夕食はきのこのパイだって。じゃあ、おやつはりんごにする。見学の人の分も入れて31個焼くよ。" }
+      ],
+      "query": "How many apple pies was I planning to bake for the choir’s rehearsal snack, including the visitors?",
+      "local": "合唱団のリハーサルのおやつに、見学の人の分も含めてアップルパイを何個焼く予定だった？",
+      "answer": "31個"
+    },
+    {
+      "source": "k6nd",
+      "language": "de",
+      "targetLanguage": "fr",
+      "messages": [
+        { "role": "user", "text": "Die Bäckerei hat die Bestellung fürs Abendessen nach dem Orchesterkonzert bestätigt. Bei den Pilztaschen gab es noch eine Änderung." },
+        { "role": "assistant", "text": "Hat sich die Stückzahl geändert oder die Füllung?" },
+        { "role": "user", "text": "Nur die Menge. Die Bläser essen jetzt auch mit, also habe ich auf 46 Stück erhöht. Die Spinattaschen bleiben wie bestellt." }
+      ],
+      "query": "Avec les musiciens de la section des vents qui restent dîner après le concert de l’orchestre, à combien ai-je porté la commande de chaussons aux champignons ?",
+      "local": "Auf wie viele Pilztaschen habe ich die Bestellung fürs Essen nach dem Orchesterkonzert erhöht, als die Bläser dazukamen?",
+      "answer": "46 Stück"
+    },
+    {
+      "source": "v4ot",
+      "language": "zh",
+      "targetLanguage": "ja",
+      "messages": [
+        { "role": "user", "text": "昨晚仓库那台打标签的机器又把条码右边切掉了。我把纸卷换了也没用。" },
+        { "role": "assistant", "text": "是所有标签都这样，还是只有某种单子会被切掉？" },
+        { "role": "user", "text": "只有退货单。把退货模板的打印比例调到93%以后，最右边那条也能扫到了。发货模板没改。" }
+      ],
+      "query": "倉庫で返品ラベルのバーコードの右端が切れなくなったのは、印刷倍率を何パーセントにしたとき？",
+      "local": "仓库的退货标签打印比例调到多少以后，条码右边就不会被切掉了？",
+      "answer": "93%"
+    },
+    {
+      "source": "c9hi",
+      "language": "en",
+      "targetLanguage": "fr",
+      "messages": [
+        { "role": "user", "text": "The warehouse scanner reads returns fine, but the last bar on outbound parcels keeps disappearing off the right edge." },
+        { "role": "assistant", "text": "Did reducing the print scale help?" },
+        { "role": "user", "text": "It made the small print hard to read. I put the scale back and shifted the whole shipping label 4.5 mm to the left. That fixed it." }
+      ],
+      "query": "De combien a-t-on décalé les étiquettes d’expédition vers la gauche pour imprimer le code-barres en entier sans réduire le texte ?",
+      "local": "How far left did we move the outbound labels to fit the whole barcode without shrinking the text?",
+      "answer": "4.5 mm"
+    },
+    {
+      "source": "u7fb",
+      "language": "ru",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "На складе сканер не берёт штрихкоды с полок, хотя этикетки на коробках читает сразу." },
+        { "role": "assistant", "text": "У кода на полке края не обрезаны?" },
+        { "role": "user", "text": "Нет, просто соседние надписи слишком близко. Я оставил по 7 мм белого поля с каждой стороны кода, и теперь всё читается." }
+      ],
+      "query": "How much blank space did I leave on each side of the shelf barcodes to get the warehouse scanner to read them?",
+      "local": "Сколько свободного места я оставил с каждой стороны штрихкода на полке, чтобы складской сканер его считывал?",
+      "answer": "7 мм"
+    },
+    {
+      "source": "j1pz",
+      "language": "ar",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "طابعة الملصقات في المستودع تقطع آخر سطر من عنوان الشحن، مع أن رمز الشحنة يظهر كاملًا." },
+        { "role": "assistant", "text": "هل جربت تغيير حجم الخط في قالب العنوان؟" },
+        { "role": "user", "text": "المشكلة كانت في تعريف الطابعة. عدّلت طول الملصق إلى ١٥٢ مم ليتطابق مع الورق، فظهر السطر الأخير من دون تصغير الخط." }
+      ],
+      "query": "What label length in the printer driver brought back the missing bottom line of the shipping address?",
+      "local": "ما طول الملصق الذي ضبطته في تعريف الطابعة حتى يظهر السطر الأخير من عنوان الشحن؟",
+      "answer": "١٥٢ مم"
+    },
+    {
+      "source": "d8uq",
+      "language": "ja",
+      "distractor": true,
+      "messages": [
+        { "role": "user", "text": "市民プールの工事中、子どもの水泳教室の送迎バスって駅前から出るんだっけ？" },
+        { "role": "assistant", "text": "行きと帰りで場所が違うかもしれないね。案内に何て書いてある？" },
+        { "role": "user", "text": "読み直したら、駅前は帰りだけだった。行きは図書館の裏口に集合だって。" }
+      ]
+    },
+    {
+      "source": "t5by",
+      "language": "de",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "Für den Schwimmkurs der Kinder fährt während des Umbaus ein Ersatzbus. Morgens bleibt es bei der Haltestelle vorm Rathaus." },
+        { "role": "assistant", "text": "Und wo holt ihr die Kinder nach dem Kurs ab?" },
+        { "role": "user", "text": "Auf dem Rückweg hält der Bus jetzt am Seiteneingang der Stadthalle. Vor dem Rathaus ist dann schon Wochenmarkt." }
+      ],
+      "query": "Where do we pick the kids up when the temporary swimming lesson bus brings them back on market day?",
+      "local": "Wo holen wir die Kinder am Markttag ab, wenn der Ersatzbus sie vom Schwimmkurs zurückbringt?",
+      "answer": "Seiteneingang der Stadthalle"
+    },
+    {
+      "source": "g2rc",
+      "language": "fr",
+      "targetLanguage": "es",
+      "messages": [
+        { "role": "user", "text": "Pendant les travaux de la piscine, le club a prévu une navette pour l'aquagym du soir. Je pensais qu'on partait du même endroit que les enfants." },
+        { "role": "assistant", "text": "Le club a précisé le point de départ pour les adultes ?" },
+        { "role": "user", "text": "Oui, le rendez-vous pour notre groupe est devant le kiosque à journaux. Le car des enfants part de l'autre côté de la place." }
+      ],
+      "query": "¿Dónde se reúne el grupo de adultos para tomar el autobús de ida a aquagym por la tarde mientras duren las obras de la piscina?",
+      "local": "Pendant les travaux de la piscine, où se retrouve le groupe des adultes pour prendre la navette vers l'aquagym du soir ?",
+      "answer": "devant le kiosque à journaux"
+    },
+    {
+      "source": "x9lk",
+      "language": "es",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "Mientras arreglan la piscina, el autobús de los cursillos infantiles no admite carritos abiertos. Voy con la pequeña y no sé dónde dejar el nuestro." },
+        { "role": "assistant", "text": "¿Hay algún sitio para guardarlo cerca de la parada de salida?" },
+        { "role": "user", "text": "Ya me han contestado. Nos dejan guardarlo en el vestíbulo del teatro hasta que vuelva el autobús. Hay que ponerle una etiqueta." }
+      ],
+      "query": "Where can we leave the stroller while the children are away on the swimming lesson shuttle during the pool repairs?",
+      "local": "¿Dónde podemos dejar el carrito mientras los niños van en autobús a natación durante las obras de la piscina?",
+      "answer": "vestíbulo del teatro"
+    },
+    {
+      "source": "p6am",
+      "language": "en",
+      "targetLanguage": "de",
+      "messages": [
+        { "role": "user", "text": "The nightly photo backup ran out of room on the studio NAS again. We need the raw files for reprints, though." },
+        { "role": "assistant", "text": "Could you shorten retention for the previews separately?" },
+        { "role": "user", "text": "Yes. We’re keeping the originals indefinitely and pruning the preview backups after 18 days. That should get us through wedding season." }
+      ],
+      "query": "Wie lange behalten wir die Sicherungskopien der Vorschaubilder auf dem NAS im Fotostudio, bevor sie gelöscht werden?",
+      "local": "How long do we keep backed-up previews on the studio NAS before deleting them?",
+      "answer": "18 days"
+    },
+    {
+      "source": "l4ew",
+      "language": "ar",
+      "targetLanguage": "fr",
+      "messages": [
+        { "role": "user", "text": "امتلأت مساحة التخزين في الاستوديو بعد موسم الأعراس. حذفنا النسخ الاحتياطية القديمة لصور المعاينة، لكن ذلك لم يوفر مساحة كافية." },
+        { "role": "assistant", "text": "هل يمكن نقل ملفات الصور الأصلية إلى الأرشيف بدلًا من حذفها؟" },
+        { "role": "user", "text": "هذا ما اتفقنا عليه. ننقل الملفات الخام إلى الأرشيف بعد ٩٠ يومًا من تسليم الألبوم للعميل، ونترك صور المعاينة على الجهاز." }
+      ],
+      "query": "Combien de temps après la livraison de l’album de mariage le studio transfère-t-il les fichiers bruts aux archives ?",
+      "local": "بعد كم من الوقت على تسليم ألبوم الزفاف ينقل الاستوديو ملفات الصور الخام إلى الأرشيف؟",
+      "answer": "٩٠ يومًا"
+    },
+    {
+      "source": "y7sn",
+      "language": "zh",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "工作室的婚礼照片归档以后，有客人说选片页面上还能看到预览图，担心别人也能看。" },
+        { "role": "assistant", "text": "你们给客户的在线相册设置了自动关闭吗？" },
+        { "role": "user", "text": "现在设好了，从发出选片邀请那天算，满45天就关闭访问。这个设置不影响工作室自己的备份。" }
+      ],
+      "query": "How long after the wedding clients are invited to choose photos does their online proof gallery stay accessible?",
+      "local": "给婚礼客户发出选片邀请后，在线选片相册还能访问多久？",
+      "answer": "45天"
+    },
+    {
+      "source": "o3vf",
+      "language": "ru",
+      "targetLanguage": "en",
+      "messages": [
+        { "role": "user", "text": "После свадьбы я случайно удалил папку с исходниками из рабочей копии. Ночная синхронизация уже успела удалить её и на студийном сервере." },
+        { "role": "assistant", "text": "Удалось восстановить папку из снимка файловой системы?" },
+        { "role": "user", "text": "Да, успел. Я заодно уточнил у администратора: снимки рабочего раздела у нас хранятся 8 суток. У архива отдельное расписание." }
+      ],
+      "query": "How far back do the studio’s working-volume snapshots go if a deletion of wedding originals gets synced to the server?",
+      "local": "За какой срок хранятся снимки рабочего раздела студии на случай, если удаление свадебных исходников синхронизируется с сервером?",
+      "answer": "8 суток"
+    }
+  ],
+  "long": [
+    {
+      "source": "v38q",
+      "query": "How did I mark empty seed packets on the library swap rack?",
+      "local": "Comment ai-je signalé les sachets de graines vides sur le présentoir de la bibliothèque ?",
+      "answer": "une pince lilas sur le bord gauche",
+      "messages": [
+        { "role": "user", "text": "J’ai récupéré un présentoir à cartes pour le coin jardin de la bibliothèque. Comment compter les cases ?" },
+        { "role": "assistant", "text": "Compte les emplacements utilisables de chaque rangée. Certains supports de travers peuvent empiéter sur la case voisine." },
+        { "role": "user", "text": "Il y en a vingt-quatre. Pour la grainothèque je vais garder les quatre du bas pour les petits carnets de récolte. J’ai fait un essai hier avec des sachets en papier pliés à la main. Le nom de la variété se lit très bien si je le mets juste sous le rabat, même au fond de la case. Par contre les gens prennent aussi les enveloppes qu’on a préparées pour les prochains apports, et ils sont tout surpris de repartir sans graines. Je tiens à les laisser avec les autres pour qu’on voie tout de suite quelles variétés on cherche à récupérer. Pour les sachets encore vides, je mets une pince lilas sur le bord gauche, ça se voit bien de profil quand on arrive du comptoir. Il faudra expliquer ça sur la petite pancarte du haut. Je pensais aussi y dessiner les trois étapes du troc, avec une main qui dépose un sachet et une autre qui repart avec un assortiment. J’ai la place pour six ou sept mots sous chaque dessin. Tu peux me proposer les légendes ?" },
+        { "role": "assistant", "text": "« Regardez ce qui est disponible », « Choisissez de quoi semer », « Partagez votre récolte à votre tour ». Je réserverais une ligne séparée à la légende des repères." },
+        { "role": "user", "text": "Et pour les carnets, quel titre ?" },
+        { "role": "assistant", "text": "« Du semis à la récolte » laisse de la place aux observations comme aux dates." },
+        { "role": "user", "text": "Revenons aux sachets. Une phrase suffit ?" },
+        { "role": "assistant", "text": "Oui. Le point qui prête à confusion, c’est qu’une variété peut être représentée sur le présentoir sans être disponible. Mets un exemple du repère à côté de la phrase « Ces sachets attendent vos graines ». Pour tester la pancarte, demande à quelqu’un de choisir deux variétés disponibles en regardant uniquement le présentoir. S’il doit ouvrir les enveloppes pour se décider, agrandis l’exemple ou rapproche-le des cases." }
+      ]
+    },
+    {
+      "source": "m72c",
+      "query": "Dans mon meuble à graines de l’atelier, quel repère avais-je choisi pour les sachets vides ?",
+      "local": "What sign did I pick for empty packets in the workshop seed cabinet?",
+      "answer": "a little brass star on the flap",
+      "messages": [
+        { "role": "user", "text": "I spent the afternoon sorting the seed cabinet in the print workshop. It's the shallow one under the window where we keep the materials for making those plantable paper cards. Each drawer has a sample card lying flat in front and room for about a dozen packets behind it. I want to keep a packet from each batch after we run out because the illustrations are handy when we're trying to match a paper colour to a flower. Trouble is, if you look in from above you can't tell what's left to use. I finally settled on a little brass star on the flap for the empty packets. We've got a whole roll of those stickers left from the winter invitations and the finish looks nice against the brown paper. I'll keep the fronts clean so we can use them for the display at the end of term. The other thing I need is a running list of the paper colours we've tried. I'd like to keep that in the drawer too. How would you lay it out if the only space available is the back of the sample card?" },
+        { "role": "assistant", "text": "Give each colour a line, with a paint swatch at the start and a short note about the dried result at the end. Use the top edge for the batch name." },
+        { "role": "user", "text": "Should I record the colour when wet too?" },
+        { "role": "assistant", "text": "Only if you want to mix it again by eye. A pair of adjacent swatches would work well for that." },
+        { "role": "user", "text": "The invitation proofs are curling. How do I photograph those for the newsletter?" },
+        { "role": "assistant", "text": "Try holding the corners with clean paper weights just outside your crop and use light from the side to bring out the texture." },
+        { "role": "user", "text": "Back to the cabinet. Will people recognise the empties?" },
+        { "role": "assistant", "text": "The distinction between a reference packet and usable stock is easy to miss in a shallow drawer. Put a spare example of the symbol on the inside of the drawer front and label it ‘Empty — saved for the artwork’. Check that it stays visible when the packets lean against one another. A useful test is to have someone pick out the packets for a class without taking the entire row out." }
+      ]
+    },
+    {
+      "source": "t94h",
+      "query": "What location did I choose for the hand stamp at the end of the canal sketch walk?",
+      "local": "運河沿いのスケッチ散歩で、ゴールの記念スタンプはどこに置くことにしたっけ？",
+      "answer": "船小屋の青い郵便受けの中",
+      "messages": [
+        { "role": "user", "text": "散歩のしおりを二つ折りにしたい。表紙と地図以外に何を入れよう？" },
+        { "role": "assistant", "text": "裏表紙に日付と天気を書く欄を作ると、あとで絵を見返すときに役立ちます。" },
+        { "role": "user", "text": "日付は絵の横に書きたいな。" },
+        { "role": "assistant", "text": "それなら裏表紙は自由に使える余白にして、絵の下に日付の欄を入れましょう。" },
+        { "role": "user", "text": "今日、運河沿いのスケッチ散歩の下見をしてきたよ。石橋から歩き始めて、水門のところで一度休んで、最後に古い造船所の広場に出るコース。途中で描く時間を考えると、全員がそろってゴールするのは難しそう。前回は受付の机で最後の一人をずっと待っていて、せっかくの夕方の景色を描きそびれたんだよね。今回は好きな時間に終われるようにしたいから、ゴールの記念スタンプは船小屋の青い郵便受けの中に置くことにした。管理の人も当日はそこを空けておいてくれるって。印面は水面に映った橋の絵で、しおりの裏に押すとちょうど絵はがきみたいになる。インクの色はまだ迷ってる。紙は少し黄色っぽくて、表紙には濃い緑で運河の名前を刷る予定。夕暮れの雰囲気を出すなら何色が合うかな？" },
+        { "role": "assistant", "text": "赤みのある紫なら、紙の温かい色を生かしながら夕暮れらしさが出ます。細い線がつぶれないか、同じ紙の端に試し押ししてみてください。" },
+        { "role": "user", "text": "別件だけど、画材の交換会の案内に締切は必要？" },
+        { "role": "assistant", "text": "会場の机の数を決めるために、出品する人だけ締切を設けるとよさそうです。" },
+        { "role": "user", "text": "散歩の最後のスタンプ、地図にも案内を入れようか。" },
+        { "role": "assistant", "text": "入れたほうがいいと思います。広場に着いてからどこを探せばいいか分かるように、最後の曲がり角から見た目印を小さな絵にして、置き場所まで点線を引くと親切です。スタンプを押したら元に戻すことも添えておけば、遅く着いた人も同じように楽しめます。" }
+      ]
+    },
+    {
+      "source": "b16w",
+      "query": "Where did I decide to leave the finish stamp for the market arcade drawing trail?",
+      "local": "¿Dónde decidí dejar el sello de llegada del recorrido de dibujo por los soportales del mercado?",
+      "answer": "en la caja de hilos del puesto de arreglos",
+      "messages": [
+        { "role": "user", "text": "Para la ruta de dibujo por los soportales del mercado he cambiado el orden de las paradas. Vamos a empezar por los azulejos de la entrada, seguir por los letreros pintados y terminar al lado del patio de las telas. El sábado hice el recorrido con la libreta pequeña y me sobró una página entera, así que dibujé un marco para que cada participante se lleve una especie de diploma. El sello de llegada va a quedar en la caja de hilos del puesto de arreglos. Ya lo hemos hablado y ese día la van a dejar abierta para que cada cual pueda estampar su libreta aunque llegue a la hora de recoger. Es un dibujo de las tres arcadas con el año debajo. La duda que tengo es cómo aprovechar el espacio que sobra alrededor del marco. Había pensado en poner los nombres de los comercios, pero cambian bastante de una edición a otra y me gustaría poder usar las libretas que sobren el año que viene. ¿Alguna idea que se pueda imprimir en una sola tinta?" },
+        { "role": "assistant", "text": "Deja tres huecos pequeños en el marco para que cada persona copie un detalle que haya visto: una letra, una baldosa y un estampado." },
+        { "role": "user", "text": "¿Y si lo hacen con lápiz grueso?" },
+        { "role": "assistant", "text": "Dales al menos dos centímetros por hueco y usa una línea fina para el contorno." },
+        { "role": "user", "text": "También tengo que devolver unos atriles a la sala de exposiciones. ¿Me redactas una nota para acompañarlos?" },
+        { "role": "assistant", "text": "«Os devolvemos los atriles de la exposición. Gracias por prestárnoslos y por ayudarnos con el montaje»." },
+        { "role": "user", "text": "Lo del sello me preocupa un poco. ¿Cómo explico dónde se recoge?" },
+        { "role": "assistant", "text": "Si se queda allí, usaría «Dónde sellar tu libreta». Dibuja en el plano el camino desde la última parada hasta el punto exacto y añade una frase que identifique el recipiente. Así se entiende que se puede usar por cuenta propia y que debe quedar disponible para el siguiente grupo. Comprueba que las indicaciones se lean con la libreta abierta por la página del diploma." },
+        { "role": "user", "text": "Vale, lo pruebo cuando vuelva al mercado." }
+      ]
+    },
+    {
+      "source": "r53j",
+      "query": "Which sound did I choose to cue a scenery change in the cardboard puppet show?",
+      "local": "Какой звук я выбрал для смены декораций в кукольном спектакле из картона?",
+      "answer": "два щелчка деревянной прищепкой",
+      "messages": [
+        { "role": "user", "text": "Как сделать облака из кальки для маленькой сцены?" },
+        { "role": "assistant", "text": "Вырежи два слоя с немного разными краями и соедини их только у основания. Тогда на просвет получится мягкий контур." },
+        { "role": "user", "text": "С облаками получилось. Вчера мы впервые прогнали целиком наш картонный кукольный спектакль про город на колёсах. Сцена стоит прямо на столе, а за ней двое по очереди двигают фигурки и крутят длинный рулон с улицами. Пока дома едут медленно, всё выглядит отлично. Но в середине рассказчик каждый раз немного меняет текст, и тот, кто отвечает за фон, то слишком рано выкатывает вокзал, то оставляет на месте площадь до конца следующей сцены. Решили больше не привязываться к последнему слову в реплике. Для смены декораций я выбрал два щелчка деревянной прищепкой. Из зала это похоже на обычный шум колёс, и рассказчик может подать знак одной рукой, не выпуская тетрадь из другой. Теперь думаю, как разметить сам рулон с обратной стороны, чтобы вокзал останавливался точно посередине окна. Там ещё будет длинный участок с рекой, который нужно прокручивать без остановки. Как бы ты обозначил разницу?" },
+        { "role": "assistant", "text": "Для точных остановок проведи поперечные черты и совмести их с неподвижной меткой на раме. Участок реки отметь длинной стрелкой по ходу движения." },
+        { "role": "user", "text": "Кстати, какое название дать альбому с фотографиями мастерской?" },
+        { "role": "assistant", "text": "«Как город встал на колёса». Если там есть снимки других работ, подойдёт «Вечера в мастерской»." },
+        { "role": "user", "text": "Вернёмся к сигналу для фона. Как его репетировать?" },
+        { "role": "assistant", "text": "Сначала прогоните только рассказчика и рулон. Пусть рассказчик меняет длину фраз, а второй участник начинает движение только по условному звуку. Отдельно договоритесь, означает ли сигнал начало движения или момент, когда новая улица уже должна появиться в окне. Потом добавьте фигурки и проверьте из-за сцены, легко ли услышать сигнал на фоне остальных шумов." }
+      ]
+    },
+    {
+      "source": "k80s",
+      "query": "Quel son avais-je retenu pour signaler le changement de décor dans le théâtre d’ombres du grenier ?",
+      "local": "다락방 그림자극에서 배경을 바꾸는 신호로 어떤 소리를 고르기로 했지?",
+      "answer": "찻잔을 티스푼으로 한 번 톡 치는 소리",
+      "messages": [
+        { "role": "user", "text": "다락방 그림자극 초대장에 공연 시간을 어떻게 표시하면 좋을까?" },
+        { "role": "assistant", "text": "시작 시각을 크게 쓰고 그 아래에 공연이 몇 분 정도 이어지는지 적어 두면 돼." },
+        { "role": "user", "text": "초대장은 됐어. 어제 저녁에 다락방에서 그림자극 연습을 해 봤는데 생각보다 배경 바꾸는 게 어렵더라. 이번 이야기는 달이 밤마다 다른 집 창문을 들여다보는 내용이라 집 안 풍경이 자주 바뀌거든. 처음에는 대본에 별표를 해 두고 그 부분을 읽을 때마다 뒤에서 그림판을 갈아 끼우려고 했어. 그런데 막 뒤에서는 글씨도 잘 안 보이고 앞에서 이야기를 읽는 사람이 가끔 문장을 건너뛰니까 순서가 금방 꼬이더라고. 그래서 배경을 바꾸는 신호로는 찻잔을 티스푼으로 한 번 톡 치는 소리를 쓰기로 했어. 마침 첫 장면이 부엌이라 관객한테도 자연스럽게 들릴 것 같아. 문제는 빼낸 그림판을 쌓아 두면 마지막에 첫 장면으로 돌아올 때 맨 밑에서 다시 꺼내야 한다는 거야. 막 뒤에 낮은 책장 하나 놓을 자리는 있는데 어떻게 정리하면 편할까?" },
+        { "role": "assistant", "text": "책장 한 칸은 첫 장면 전용으로 비워 두자. 나머지 그림판은 나오는 순서대로 세워 놓고, 쓴 건 반대쪽 칸으로 옮기면 돼." },
+        { "role": "user", "text": "칸마다 번호를 붙일까?" },
+        { "role": "assistant", "text": "응. 그림판 손잡이에도 같은 번호를 크게 붙여 두면 연습이 끝나고 정리하기 쉬워." },
+        { "role": "user", "text": "다른 얘긴데 초대장 봉투에 달 그림을 넣으면 너무 뻔할까?" },
+        { "role": "assistant", "text": "창문 모양으로 작은 사각형을 그리고 그 안에 달을 조금만 보이게 하면 이야기랑 잘 어울릴 거야." },
+        { "role": "user", "text": "배경 전환 신호는 대본 어디에 표시할까?" },
+        { "role": "assistant", "text": "읽는 사람이 신호를 내야 하는 문장 바로 옆 여백에 크게 표시해 둬. 다음 장을 넘겨야 표시가 보이면 늦을 수 있어. 그림판을 빼는 데 걸리는 시간까지 재 보고, 새 풍경이 보여야 하는 대사보다 얼마나 앞서 신호를 줄지 정하면 돼. 마지막에 처음 풍경으로 돌아가는 부분도 따로 연습해 봐." }
+      ]
+    },
+    {
+      "source": "x27a",
+      "query": "What did I decide to use as dividers between months in the ferry ticket album?",
+      "local": "ماذا قررت أن أستخدم للفصل بين الشهور في ألبوم تذاكر العبّارة؟",
+      "answer": "قصاصات من خريطة الميناء القديمة",
+      "messages": [
+        { "role": "user", "text": "أريد أن أجمع تذاكر العبّارة التي احتفظت بها طوال السنة في ألبوم صغير. في البداية رتبتها حسب لون الورق لأن الشركة تطبع تذاكر الصباح بلون مختلف عن تذاكر المساء، لكنني اكتشفت أنني أحب أن أتذكر الرحلة ذهاباً وعودة في يوم واحد. لذلك سأرتبها حسب التاريخ وأترك تحت كل زوج سطراً أكتب فيه شيئاً رأيته من على سطح العبّارة. في بعض الأيام لم أرجع بالطريق نفسه فبقيت عندي تذكرة واحدة وبجانبها مكان يكفي لصورة صغيرة. وللفصل بين الشهور قررت أن أستخدم قصاصات من خريطة الميناء القديمة، عندي منها نسختان منذ أن تغيرت أسماء الأرصفة في الربيع. أريد أن يبدو الألبوم كأنه حكاية متصلة حتى في الشهور التي لم أركب فيها العبّارة إلا مرة واحدة. هل أخصص لكل شهر العدد نفسه من الصفحات أم أترك عدد الصفحات يتغير حسب الرحلات؟ الغلاف جاهز والحلقات تفتح بسهولة إذا احتجت أن أضيف ورقة." },
+        { "role": "assistant", "text": "اجعل لكل شهر ما يكفيه من الصفحات فقط. يمكنك الحفاظ على إيقاع ثابت بكتابة اسم الشهر في الموضع نفسه وإضافة سطر عن منظر الماء في بداية كل شهر." },
+        { "role": "user", "text": "حتى شهر ديسمبر؟ عندي رحلة واحدة فقط." },
+        { "role": "assistant", "text": "نعم، تكفيها صفحة واحدة. يمكنك وضع رسم صغير للمشهد في المساحة الباقية." },
+        { "role": "user", "text": "بالمناسبة كيف أرتب صور القوارب في عرض قصير للنادي؟" },
+        { "role": "assistant", "text": "ابدأ بصورة واسعة للمرفأ ثم اقترب تدريجياً من التفاصيل، واختم بصورة يظهر فيها أثر القارب على الماء." },
+        { "role": "user", "text": "هل أجعل فواصل الشهور بارزة من الألبوم؟" },
+        { "role": "assistant", "text": "جرّب بروزاً بسيطاً يسمح لك بقلب الصفحات من دون أن يغطي اسم الشهر التالي. ضع الفواصل في مواضع متدرجة على طول الحافة، وأغلق الغلاف لترى إن كانت الأطراف تبقى داخله. إذا كانت المساحة ضيقة، فاكتب أسماء الشهور على الوجهين حتى يسهل العثور عليها وأنت تتصفح الألبوم من نهايته." }
+      ]
+    },
+    {
+      "source": "p61d",
+      "query": "What material did I settle on for the monthly dividers in my cinema ticket scrapbook?",
+      "local": "Que material acabei por escolher para separar os meses no álbum dos bilhetes de cinema?",
+      "answer": "as capas dos programas de sala repetidos",
+      "messages": [
+        { "role": "user", "text": "Tenho uma caixa de bilhetes de cinema e queria fazer um álbum que desse para folhear no intervalo das sessões do cineclube." },
+        { "role": "assistant", "text": "Começaria por separar os bilhetes por ano e experimentar uma página com os formatos maiores. Assim podes escolher o tamanho do álbum sem ter de dobrar nenhum." },
+        { "role": "user", "text": "Também há convites para as sessões ao ar livre." },
+        { "role": "assistant", "text": "Podem ficar junto dos bilhetes da mesma sessão. Se forem muito largos, uma página desdobrável dá espaço para os abrir." },
+        { "role": "user", "text": "Passei o domingo a pôr isto em ordem e afinal quase tudo é do último ano do cineclube. Vou fazer o álbum por meses porque dá para acompanhar os ciclos de cinema e perceber quando é que começámos a ter sessões à tarde. Para separar os meses escolhi as capas dos programas de sala repetidos. Há uma pilha delas na gaveta da bilheteira e já confirmei que posso cortar as que estão a mais. Gosto da ideia de abrir cada secção com uma imagem grande e deixar os bilhetes para a página seguinte. Em abril há uma pequena complicação: tivemos uma maratona de curtas e o bilhete era único para a noite inteira. Guardei a lista dos filmes com uns rabiscos meus ao lado de cada título e queria que se pudesse ler o verso também. O papel é fino e tem quase a altura da folha do álbum. Como é que o prendo sem tapar nada? Ainda posso mudar a posição dos bilhetes nessa página e tenho umas folhas transparentes que sobraram da última exposição." },
+        { "role": "assistant", "text": "Usa uma bolsa transparente aberta em cima, presa só à margem interior, como se fosse uma folha do álbum. Assim consegues virá-la para ler o verso." },
+        { "role": "user", "text": "Para o próximo cartaz do clube, como abreviavas «sessão da tarde»?" },
+        { "role": "assistant", "text": "Se couber, usaria só «Matiné»." },
+        { "role": "user", "text": "Quanto aos separadores, achas que devo numerá-los?" },
+        { "role": "assistant", "text": "Os nomes dos meses devem chegar para quem folheia o álbum. Se quiseres acrescentar um índice com os ciclos, vale a pena numerar os separadores e usar esses números no índice. Experimenta primeiro sobrepor uma tira de papel com o nome do mês à imagem para encontrares uma posição que funcione nas doze secções." },
+        { "role": "user", "text": "Vou experimentar com abril e maio." }
+      ]
+    }
+  ]
+}
