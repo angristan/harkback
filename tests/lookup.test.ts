@@ -554,6 +554,34 @@ test("manual searches exclude the active chat without blocking older citations",
   })
 })
 
+test("manual hybrid search uses a reserve only to fill a filtered slot", async () => {
+  const active = { library: "chat", source: "active" }
+  const other = { library: "chat", source: "older" }
+  const spare = { library: "archive", source: "older" }
+  const hits = [active, other]
+  let reserve = spare
+  await daemon(peer => peer.end(JSON.stringify({ hits, reserve }) + "\n"), async socket => {
+    const tools = await manual({ socket, hybridSocket: socket })
+    for (const tool of [tools.memory_search, tools.memory_explore]) {
+      const run = async (sessionID: string, mode = "hybrid") => {
+        const ctx = { sessionID, signal: new AbortController().signal }
+        const result = await tool.execute({ query: "night train", mode }, ctx)
+        const parsed = JSON.parse(result.content)
+        expect(parsed.reserve).toBeUndefined()
+        expect(result.metadata.matches).toBe(parsed.hits.length)
+        return parsed.hits
+      }
+      reserve = spare
+      expect(await run("absent")).toEqual(hits)
+      expect(await run("active", "lexical")).toEqual([other])
+      expect(await run("active")).toEqual([other, spare])
+      expect(await run("older")).toEqual([active])
+      reserve = other
+      expect(await run("active")).toEqual([other])
+    }
+  })
+})
+
 test("active chat reads preserve the actual failure and discard all server details", async () => {
   const errors = {
     timeout: "Timed out", queue_timeout: "Queue timeout", busy: "Queue full",

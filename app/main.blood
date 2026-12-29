@@ -276,7 +276,7 @@ priv fn run(args: Vec<str>) -> u8
         } else {
             let lib = library(args[1])?
             let ratio = if args.len() == 7 { weights } else { parse_weights(lib.weights)? }
-            result = std.json.encode(find_all(lib, args[2], encoder, semantic, args[0] == "explore-all", ratio)?)
+            result = encode_results(find_all(lib, args[2], encoder, semantic, args[0] == "explore-all", ratio)?)
         }
     } else if (args.len() == 2 || (args.len() == 4 && args[2] == "--hybrid")) && args[0] == "suggest" {
         let encoder = if args.len() == 4 { encoder_arg(args[3])? } else { Encoder {} }

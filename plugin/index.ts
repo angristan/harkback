@@ -132,8 +132,15 @@ export default Plugin.define({
           record({ kind, ...details, ms: elapsed(), count, outcome: count ? "ok" : "empty", opened: count > 0 && opened() })
           return { content: JSON.stringify({ warning, library, source, messages, followup, next }) }
         }
-        // Filter after ranking to keep the shared socket protocol and CLI unchanged.
+        // Keep the active session ID local. A reserve can fill one
+        // vacancy without changing the order of the surviving hits.
         const hits = result.hits.filter((hit: Hit) => !sessionID || hit.source !== sessionID)
+        const spare: Hit | undefined = result.reserve
+        if (details.mode === "hybrid" && hits.length < result.hits.length && spare?.source && spare.library &&
+            spare.source !== sessionID &&
+            !hits.some((hit: Hit) => hit.library === spare.library && hit.source === spare.source)) {
+          hits.push(spare)
+        }
         const flags = command === "updates" ? { truncated: result.truncated } : result.literal === true ? { literal: true } : {}
         const count = hits.length
         record({ kind, ...details, ms: elapsed(), count, outcome: count ? "ok" : "empty" })

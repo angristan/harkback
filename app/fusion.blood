@@ -91,14 +91,12 @@ priv fn vector_leader(mut page: SearchPage, local_limit: Option<u64>) -> Option<
     .Some(move leader)
 }
 
-// Give one unrepresented collection a chance to supply the original
-// user account behind a reply. Do not discard the fifth hit on the
-// strength of the reply alone, or cross a large drop in score.
+// Consider one close reply from a collection missing from the first
+// page. The caller must still check for a separate user account.
 priv fn unseen_reply(hits: Vec<Match>, leaders: Map<str, Leader>) -> Option<u64> {
     if hits.len() <= LIBRARY_HITS { return .None }
     let seen = Set.new<str>()
     for i in 0..LIBRARY_HITS { let _ = seen.insert_str_view(hits[i].library) }
-    if seen.len() == LIBRARY_HITS { return .None }
     let last = hits[LIBRARY_HITS - 1].score
     for i in LIBRARY_HITS..hits.len() {
         let hit = hits[i]

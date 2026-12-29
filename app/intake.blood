@@ -23,12 +23,14 @@ priv fn recall_deadline(accepted: u64, ms: str) -> u64 fails { tallyho.Error } {
     accepted + n * 1_000_000
 }
 
+priv fn manual_deadline() -> u64 { std.perf.now_ns() + 3 * SECOND }
+
 priv fn dispatch(pool: QueryPool, move partial: PartialRequest, move args: Vec<str>)
     needs { std.sys.Net, std.os.Libc } {
     let PartialRequest { client, accepted, .. } = move partial
     let timed = !args.is_empty() && args[0] == "v3"
     let detailed = timed || (!args.is_empty() && args[0] == "v2")
-    let deadline = std.perf.now_ns() + 3 * SECOND
+    let deadline = manual_deadline()
     if timed {
         if args.len() == 4 && suggestion(args[1]) {
             deadline = recall_deadline(accepted, args[3]) ?? 0

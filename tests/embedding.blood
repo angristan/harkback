@@ -480,6 +480,7 @@ test "one clause compares cosines across vector-only pages until a keyword match
                     let page = find_all(lib, term, encoder, false, explore, parse_weights(ratio)?)?
                     assert http.ClientStubCtrl.request_count() == 1
                     assert page.hits.len() == 5
+                    assert page.reserve is .Some(next) && next.library == "a"
                     for i in 0..5 {
                         assert page.hits[i].library == "z" && page.hits[i].source == "$i"
                         assert page.hits[i].score > 0.9 && page.hits[i].local_score < 0.2
@@ -489,10 +490,12 @@ test "one clause compares cosines across vector-only pages until a keyword match
             for term in ["ledger", "\"timetable\"", "+timetable", "timetable^2"] {
                 let page = find_all(lib, term, encoder, false, explore)?
                 assert page.hits[0].library == "a"
+                assert page.reserve.is_none()
                 for hit in page.hits { assert hit.score == hit.local_score }
             }
             let keywords = find_all(lib, "timetable", encoder, false, explore, parse_weights("2:1")?)?
             assert keywords.hits[0].library == "a"
+            assert keywords.reserve.is_none()
             lib.sources.reverse()
         }
         // Equal cosine and local rank fall through to collection name.
@@ -505,7 +508,7 @@ test "one clause compares cosines across vector-only pages until a keyword match
     }
 }
 
-test "a close reply needs independent earlier user evidence to displace the last library result" {
+test "a corroborated reserve leaves all five ranked sources intact" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
         let dir = std.r#test.TempDir.with_prefix("harkback-corroboration")?
         defer { std.r#test.TempDir.close_quiet(move dir) }
@@ -522,20 +525,24 @@ test "a close reply needs independent earlier user evidence to displace the last
             ] })
         }
         let collection = evidence_index(root, "notes", encoder, move notes, [0.0, 0.2, 0.25, 0.35, 0.45])?
-        // The CLI reopens the ranked generation for corroboration. A
-        // stale generation must be distinguishable from a negative scan.
+        // Sixth by score is a note. Only the lower-ranked reply can
+        // supply an earlier user message from another conversation.
+        let next = evidence_index(root, "another", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "n", role: "note", text: "horaires du matin" }
+        ] }], [0.465])?
+        // Optional evidence must come from the ranked generation.
         let publications = Map.new<str, Publication>()
         let closed = Vec.new_linear<Reader>()
         defer closed.drain_with(close_reader)
         let visited = false
-        let missing = with_snapshot(collection, closed, true, publications) { _ => visited = true }?
-        assert !missing && !visited
+        with_snapshot(collection, closed, true, publications) { _ => visited = true }?
+        assert !visited
         let current = std.sys.Fs.stat("${collection.cache}/index/CURRENT")?
         let generation = saved(collection.cache)?.generation
         for expected in [generation + 1, generation] {
             publications.insert(collection.name.clone(), Publication { generation: expected, current })
-            let opened = with_snapshot(collection, closed, true, publications) { _ => visited = true }?
-            assert opened == (expected == generation) && visited == opened
+            with_snapshot(collection, closed, true, publications) { _ => visited = true }?
+            assert visited == (expected == generation)
         }
         let account = "Départ en couchette, billet vert."
         let conversations: Vec<tallyho.PassageSource> = [
@@ -559,7 +566,7 @@ test "a close reply needs independent earlier user evidence to displace the last
             let rival = if supported { 1.0 } else { 0.52 }
             let chat = evidence_index(root, "chat-$supported", encoder, conversations.clone(),
                                       [0.52, 0.5, 0.57, 0.48, 0.49, rival])?
-            let lib = Library { sources: [collection.clone(), chat.clone()] }
+            let lib = Library { sources: [collection.clone(), next.clone(), chat.clone()] }
             let query = "overnight train"
             for explore in [false, true] {
                 let verb = if explore { "explore-hybrid" } else { "find-hybrid" }
@@ -570,10 +577,15 @@ test "a close reply needs independent earlier user evidence to displace the last
                 let args: Vec<str> = [verb.clone(), query.clone()]
                 assert answer(lib, mut readers, args, encoder, mut full)? == std.json.encode(found)
                 assert http.ClientStubCtrl.request_count() == 2
-                let last = found.hits[4]
-                for i in 0..4 { assert found.hits[i].library == collection.name && found.hits[i].source == "$i" }
+                for i in 0..5 { assert found.hits[i].library == collection.name && found.hits[i].source == "$i" }
                 if supported {
+                    let .Some(last) = found.reserve else { assert false; return }
                     assert last.library == chat.name && last.passage.parts[0].message_id == "reply"
+                    let large = found.clone()
+                    let overflow = last.clone()
+                    overflow.passage.text = std.text.repeat("x", RESPONSE_LIMIT)
+                    large.reserve = .Some(move overflow)
+                    assert encode_results(move large) == std.json.encode(Results { hits: found.hits.clone() })
                     if explore {
                         assert last.earlier_user.is_none() && last.before[0].text == account
                     } else {
@@ -591,11 +603,11 @@ test "a close reply needs independent earlier user evidence to displace the last
                         let budget = std.perf.now_ns() + SEND_NS
                         assert (try semantic_earlier(readers[at].index, last, v, leader, budget)) is .Err(.Limit)
                     }
-                } else { assert last.library == collection.name }
+                } else { assert found.reserve is .Some(r) && r.library == next.name }
                 let short = SearchContext { deadline: std.perf.now_ns() + SEND_NS - 1 }
                 let limited = std.json.decode<Results>(answer(lib, mut readers, args, encoder, mut short)?)?
-                assert limited.hits.len() == 5 && limited.hits[4].library == last.library
-                assert limited.hits[4].source == last.source && limited.hits[4].passage.ordinal == last.passage.ordinal
+                assert limited.reserve is .Some(r) && r.library == next.name
+                assert std.json.encode(limited.hits) == std.json.encode(found.hits)
                 lib.sources.reverse()
             }
         }

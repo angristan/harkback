@@ -97,8 +97,8 @@ priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, encoder: 
         if hybrid || suggesting || explore || args[0] == "find" {
             let weights = if hybrid { parse_weights(lib.weights)? } else { Weights {} }
             context.lexical_evidence = hybrid && suggesting
-            return std.json.encode(search_library(lib, mut readers, true, args[1], if hybrid { encoder.clone() } else { Encoder {} },
-                                                  false, explore, weights, suggesting, mut context)?)
+            return encode_results(search_library(lib, mut readers, true, args[1], if hybrid { encoder.clone() } else { Encoder {} },
+                                                 false, explore, weights, suggesting, mut context)?)
         }
     }
     if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
