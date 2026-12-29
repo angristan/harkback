@@ -172,9 +172,20 @@ weight is at least the keyword weight:
 Use the returned order. Scores describe the underlying matches, so they
 can be out of order after these checks. They aren't probabilities.
 
-Single words, standalone quoted phrases and keyword-heavy queries keep
-the local fusion order. [Mixed libraries](#hybrid-conversations-and-keyword-only-notes)
-use a separate rule. Automatic suggestions keep their own candidate list.
+A question without spaces can parse as **one clause**. For a single
+unquoted term or compound, Harkback checks the first five hits from
+each vector collection. If none has a keyword match, it compares cosine
+scores across collections. Otherwise every collection keeps its local
+fusion score. This prevents a weak first hit in a small collection
+from tying a much stronger one solely because both ranked first.
+
+This rule requires multiple collections, vectors in every collection
+and at least as much vector as keyword weight. It applies to clauses
+the parser treats as plain terms or compounds. A neutral boost (`^1`)
+still qualifies. Standalone quoted phrases, required terms and
+keyword-heavy queries keep local fusion for a single clause.
+[Mixed libraries](#hybrid-conversations-and-keyword-only-notes) use a
+separate rule. Automatic suggestions keep their own candidate list.
 
 `passage` comes from the method that contributed more to that source's
 local fusion score. Semantic search wins a tie. If the methods picked

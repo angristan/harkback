@@ -220,6 +220,8 @@ test "one query vector ranks sources across both caches even with identical IDs"
         assert http.ClientStubCtrl.request_count() == 2
         let candidates = suggest(lib, "topic", gemma(1234))?
         assert candidates.hits.len() == 2 && http.ClientStubCtrl.request_count() == 3
+        let automatic = suggest(lib, "search", gemma(1234))?
+        assert automatic.hits[0].library == "c0" && automatic.hits[0].score == automatic.hits[1].score
     }
 }
 
@@ -448,6 +450,59 @@ priv fn evidence_index(root: str, name: str, encoder: Encoder, move sources: Vec
         generation: receipt.generation, manifest: manifest(item.cache)?
     })?
     move item
+}
+
+test "one clause compares cosines across vector-only pages until a keyword matches" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-cosines")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/adapter", std.bytes.of_str("return {}"))?
+        let encoder = configured(Profile { port: 1234, model: "test", dimensions: 2 })?
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response {
+            model: "test", data: [Row { index: 0, embedding: [1.0, 0.0] }]
+        }))
+        let notes: Vec<tallyho.PassageSource> = []
+        for i in 0..5 {
+            notes.push(tallyho.PassageSource { id: "$i", messages: [
+                tallyho.PassageMessage { id: "n", role: "note", text: "schedule $i" }
+            ] })
+        }
+        let strong = evidence_index(root, "z", encoder, move notes, [0.0, 0.1, 0.2, 0.3, 0.4])?
+        let weak = evidence_index(root, "a", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "n", role: "note", text: "ledger" }
+        ] }], [2.0])?
+        let lib = Library { sources: [move strong, move weak] }
+        for explore in [false, true] {
+            for term in ["timetable", "帰宅時刻は？", "night-train", "timetable^1"] {
+                for ratio in ["1:1", "1:8"] {
+                    http.ClientStubCtrl.clear_requests()
+                    let page = find_all(lib, term, encoder, false, explore, parse_weights(ratio)?)?
+                    assert http.ClientStubCtrl.request_count() == 1
+                    assert page.hits.len() == 5
+                    for i in 0..5 {
+                        assert page.hits[i].library == "z" && page.hits[i].source == "$i"
+                        assert page.hits[i].score > 0.9 && page.hits[i].local_score < 0.2
+                    }
+                }
+            }
+            for term in ["ledger", "\"timetable\"", "+timetable", "timetable^2"] {
+                let page = find_all(lib, term, encoder, false, explore)?
+                assert page.hits[0].library == "a"
+                for hit in page.hits { assert hit.score == hit.local_score }
+            }
+            let keywords = find_all(lib, "timetable", encoder, false, explore, parse_weights("2:1")?)?
+            assert keywords.hits[0].library == "a"
+            lib.sources.reverse()
+        }
+        // Equal cosine and local rank fall through to collection name.
+        lib.sources.push(evidence_index(root, "b", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "n", role: "note", text: "platform" }
+        ] }], [0.0])?)
+        let tied = find_all(lib, "timetable", encoder, false, false)?
+        assert tied.hits[0].score == tied.hits[1].score
+        assert tied.hits[0].library == "b" && tied.hits[1].library == "z"
+    }
 }
 
 test "a close reply needs independent earlier user evidence to displace the last library result" {

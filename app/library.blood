@@ -289,10 +289,13 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             e => fail e,
         }
     }
-    // A collection's first result can be a weak match across the library.
-    // Keep local fusion for single clauses and keyword-heavy searches.
-    let hybrid = !encoder.space.is_empty() && !semantic && !suggesting && !mixed && comparable_branches(request)
+    let manual = !encoder.space.is_empty() && !semantic && !suggesting && !mixed
+    let hybrid = manual && comparable_branches(request)
     let rerank = hybrid && lib.sources.len() > 1
+    // A whole question can parse as one clause. If all the local pages
+    // have only vector matches, compare their cosines across collections.
+    let vector_only = manual && lib.sources.len() > 1 && weights.vector >= weights.lexical &&
+                      request.lexical.clauses.len() == 1 && preserve_semantic(request, query)
     let words = Set.new<str>()
     if mixed || suggesting {
         for token in tallyho.tokenize(query, tallyho.Tokenizer {})? {
@@ -361,10 +364,15 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             if started != 0 { leader.search_ns = std.perf.now_ns() - started }
             leaders.insert(item.name.clone(), move leader)
         }
+        if vector_only && (page.hits.any { h => h.lexical.is_some() }) {
+            // Keep one scale for the entire library, including earlier pages.
+            vector_only = false
+            for hit in mut results.hits { hit.score = hit.local_score }
+        }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
             let score = if encoder.space.is_empty() || mixed { 1.0 / (61 + i).to_f64() }
-                        else if rerank { cross_collection_score(hit) } else { hit.score }
+                        else if rerank || vector_only { cross_collection_score(hit) } else { hit.score }
             let terms: Option<u64> = if mixed { .Some(coverage(words, hit, item.lexical_only)?) } else { .None }
             let methods: Option<u64> = if mixed {
                 .Some(if hit.lexical.is_some() && hit.vector.is_some() { 2 } else { 1 })
