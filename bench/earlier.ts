@@ -283,7 +283,7 @@ export function tiedLeaders(hits: { library: string; score: number }[]) {
   return a.library !== b.library && a.score === b.score
 }
 
-function indexes(root: string, sessions: Session[], count: number, seed?: string) {
+export function indexes(root: string, sessions: Session[], count: number, seed?: string) {
   if (count === 1) return [opencode(root, sessions)]
   return partition(sessions, count, seed).flatMap((group, i) => {
     if (!group.length) return []

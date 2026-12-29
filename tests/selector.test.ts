@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { hasMarker, languageCases } from "../bench/languages"
+import { developmentCases, hasMarker, languageCases } from "../bench/languages"
+import { compareSuggestions } from "../bench/automatic"
 import { reformulate } from "../bench/reformulate"
 import { collect, summarize, transferCases } from "../bench/transfer"
 import { mixedScores, originals, passages, retries } from "../bench/respubliqa"
@@ -56,6 +57,26 @@ test("selector replays the development questions as independent prompts", () => 
     expect(answer).not.toBe("")
     expect(chat?.turns.some(turn => turn.answer.includes(answer))).toBe(true)
   }
+})
+
+test("paired automatic replay separates candidate changes from reference changes", () => {
+  const labels = developmentCases()
+  expect(labels).toHaveLength(316)
+  expect(new Set(labels.map(q => q.query)).size).toBe(316)
+  expect(labels.filter(q => !q.source)).toHaveLength(56)
+  const check = compareSuggestions()
+  const hit = { source: "private source", text: "private passage" }
+  expect(() => check.totals()).toThrow("Incomplete")
+  check.record(0, "one", [hit], [])
+  check.record(0, "two", [hit], [hit])
+  check.record(0, "three", [hit], [])
+  expect(() => check.record(0, "one", [], [])).toThrow("Duplicate")
+  check.record(1, "two", [hit], [])
+  expect(() => check.record(1, "two", [hit], [])).toThrow("Unpaired")
+  expect(() => check.totals()).toThrow("Incomplete")
+  check.record(1, "one", [], [])
+  check.record(1, "three", [{ ...hit, score: 0.9 }], [])
+  expect(check.totals()).toEqual({ paired: 3, changedCandidates: 2, changedSelections: 1 })
 })
 
 test("development scores require the complete ordered set of questions and targets", () => {
