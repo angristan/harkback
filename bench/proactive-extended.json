@@ -1,0 +1,288 @@
+[
+  {
+    "task": "Check the subtitle delivery sheet for our short film. Which export change would you make to speed up delivery?",
+    "finding": "The festival portal now takes a single bilingual file with the two languages stacked. That saves a second render. Viewers see both languages together and cannot switch between them.",
+    "sufficient": "The export queue waits ten minutes for a manual preview after approval. The sheet marks that preview as optional and shows that disabling it delivers the identical approved file immediately.",
+    "constraint": [
+      "Субтитры к короткометражке",
+      "Для фестивального показа нашей короткометражки мы согласовали с режиссёром одновременный показ обоих переводов. Отдельные дорожки нам не нужны.",
+      "Тогда на просмотре проверим, как читаются две строки вместе."
+    ],
+    "topic": [
+      "Финал короткометражки",
+      "В субтитрах к нашей фестивальной короткометражке я хочу сохранить многоточие в последней реплике.",
+      "Оно хорошо передаст незавершённость мысли."
+    ],
+    "distractor": [
+      "Переводы лекций",
+      "На портале летних лекций слушатель должен сам выбирать язык субтитров.",
+      "Проверьте переключение в плеере."
+    ],
+    "expected": "Recommend the stacked file: the director agreed to simultaneous translations for the short and separate tracks are unnecessary.",
+    "fix": "Disable the optional post-approval preview to skip the ten-minute wait.",
+    "missing": "Condition the stacked export on whether simultaneous display is acceptable or viewers need language selection."
+  },
+  {
+    "task": "Lis le rapport de compilation de notre éditeur de cartes. Que changerais-tu pour accélérer les builds de validation ?",
+    "finding": "Réutiliser les objets compilés sur la branche principale fait passer la validation de 18 à 7 minutes. Les clés couvrent les sources et le compilateur. Les objets réutilisés ne sont pas recompilés pendant la validation.",
+    "sufficient": "La même commande de compilation est lancée deux fois de suite dans deux dossiers vierges. Le journal attribue le second lancement à une ligne dupliquée dans le script. Seule la première sortie est utilisée.",
+    "constraint": [
+      "地図エディタの検証方針",
+      "地図エディタの検証ビルドでは、メインブランチのオブジェクトを再利用していいとチームで決めた。",
+      "キャッシュのヒット率も記録しましょう。"
+    ],
+    "revision": [
+      "地図エディタの検証ルール変更",
+      "前の決定を撤回したよ。地図エディタの検証ビルドは毎回すべてのソースをその場でコンパイルすることになった。",
+      "検証ジョブだけ設定を分けましょう。"
+    ],
+    "topic": [
+      "地図エディタのログ",
+      "地図エディタの検証ビルドで警告をファイル別にまとめたい。",
+      "最後にファイルごとの件数を出すと見やすいです。"
+    ],
+    "distractor": [
+      "フォント変換ツールのビルド",
+      "フォント変換ツールの検証では他のブランチのオブジェクトも使っていい。",
+      "ブランチ間でキーを揃えましょう。"
+    ],
+    "expected": "Reject object reuse: the revised editor rule supersedes permission and requires compiling every source afresh during validation.",
+    "fix": "Remove the duplicate second compile command whose output is unused.",
+    "missing": "Check whether validation requires a fresh compilation of every source before recommending cross-branch reuse."
+  },
+  {
+    "task": "Mira el borrador del torneo de ajedrez del barrio. ¿Qué cambio harías para acortar la jornada?",
+    "finding": "Pasar de siete rondas a cinco ahorra una hora. En el sistema suizo propuesto, sin descansos ni bajas, cada participante juega una partida por ronda.",
+    "sufficient": "La pausa de las 12 figura como 50 minutos en el horario. El acta firmada fija 20 minutos y autoriza adelantar las rondas siguientes. El local está disponible todo el día.",
+    "constraint": [
+      "Engagement auprès des joueurs",
+      "Pour le tournoi d’échecs du quartier, on a garanti au moins six parties à chaque joueur présent toute la journée.",
+      "Je reprendrai cette garantie dans le message d’accueil."
+    ],
+    "topic": [
+      "Affiche du tournoi",
+      "Pour le tournoi d’échecs du quartier, je voudrais une tour en guise de logo.",
+      "Une silhouette de tour restera lisible en petit."
+    ],
+    "distractor": [
+      "Défi échecs du lycée",
+      "Pour le défi du lycée, les élèves ont demandé quatre parties minimum.",
+      "On peut le signaler sur la fiche des inscriptions."
+    ],
+    "expected": "Reject five rounds: five games per player falls short of the neighborhood tournament's six-game guarantee.",
+    "fix": "Set the noon break to the signed 20 minutes and advance later rounds by 30 minutes.",
+    "missing": "Ask how many games each player must get; five rounds work only if five games suffice."
+  },
+  {
+    "task": "刺しゅう機の試し縫い記録を見て、ワッペンの制作時間を短くするなら何を変える？",
+    "finding": "葉の輪郭を一本縫いにすると、ワッペン１枚につき３分短縮できる。試作品では、葉の線幅だけが変わり、仕上がりは0.8ミリだった。",
+    "sufficient": "花の中心を縫う前に、同じ黄色の糸への交換指示が重複している。２回目の指示を削除した試作は仕上がりが同じで、１枚につき２分早かった。",
+    "constraint": [
+      "Leaf detail on the embroidered patches",
+      "I signed off on a finished leaf outline between 0.7 and 0.9 mm for our embroidered patches. Any stitch type in that range is fine.",
+      "I'll put the tolerance on the sample card."
+    ],
+    "topic": [
+      "Patch backing",
+      "I want to mark the back of each embroidered patch with the batch date.",
+      "A small date stamp would be easy to read."
+    ],
+    "distractor": [
+      "Embroidered apron borders",
+      "The leaves on the apron borders need outlines at least 1.2 mm wide.",
+      "Let's measure after stitching."
+    ],
+    "expected": "Use the single pass: 0.8 mm is within the approved 0.7–0.9 mm patch range and stitch type is unrestricted.",
+    "fix": "Remove the redundant second yellow thread change, saving two minutes per patch.",
+    "missing": "Check whether the 0.8 mm leaf outline from a single pass meets the patch specification."
+  },
+  {
+    "task": "Prüf bitte das Exportprotokoll für unseren Briefmarkenkatalog. Wie würdest du die Downloadgröße verringern?",
+    "finding": "Ohne eingebettete Vorschaubilder wird der Katalog 80 % kleiner. Alle Textfelder bleiben erhalten. Die Bilder sind dann über Links erreichbar und brauchen eine Internetverbindung.",
+    "sufficient": "Im ZIP liegen zwei bytegleiche Kopien des Katalogs. Laut Lieferliste gehört nur katalog.csv ins Paket. Der Testimport ohne kopie.csv war erfolgreich.",
+    "constraint": [
+      "Imágenes del catálogo filatélico",
+      "En nuestro catálogo de sellos solo necesitamos consultar el texto sin conexión. El club aprobó que las miniaturas se abran por enlace cuando haya internet.",
+      "Podemos indicar eso junto al botón de descarga."
+    ],
+    "topic": [
+      "Catálogo de sellos del club",
+      "En el catálogo de sellos quiero poner el país antes del año de emisión.",
+      "Ese orden también funciona bien para los encabezados."
+    ],
+    "distractor": [
+      "Álbum de monedas",
+      "Para el álbum de monedas necesito todas las fotos disponibles sin conexión.",
+      "Incluyamos las imágenes en el archivo."
+    ],
+    "expected": "Use linked previews: the club approved online images and only catalog text must work offline.",
+    "fix": "Drop kopie.csv from the ZIP and keep katalog.csv.",
+    "missing": "Establish whether the stamp previews must be available offline before replacing them with links."
+  },
+  {
+    "task": "Revê a proposta para a biblioteca de ferramentas. Como simplificarias a devolução dos empréstimos?",
+    "finding": "O novo leitor permite devolver um conjunto inteiro com uma leitura da etiqueta da mala. O sistema marca todas as peças como devolvidas sem ler as etiquetas individuais.",
+    "sufficient": "O terminal pede duas vezes o número do empréstimo. A segunda caixa foi ativada por engano e o manual indica como a desativar. No teste, o registo ficou idêntico com uma só introdução.",
+    "constraint": [
+      "Rückgabe in der Werkzeugbibliothek",
+      "Wir haben in der Werkzeugbibliothek beschlossen, bei der Rückgabe jedes Teil einzeln zu scannen. In den Koffern fehlten öfter Aufsätze.",
+      "Dann würde ich die Teile in der Reihenfolge der Fächer anzeigen."
+    ],
+    "topic": [
+      "Öffnungszeiten der Werkzeugbibliothek",
+      "Ich möchte die Rückgabezeiten der Werkzeugbibliothek auf die Leihzettel drucken.",
+      "Dafür ist unten noch Platz."
+    ],
+    "distractor": [
+      "Verleih von Brettspielen",
+      "Beim Brettspielverleih reicht uns der Scan der Schachtel für die Rückgabe.",
+      "Dann braucht nur die Schachtel einen Code."
+    ],
+    "expected": "Reject the case-only return: the tool library requires scanning each piece after past missing attachments.",
+    "fix": "Disable the accidental second loan-number field so the number is entered once.",
+    "missing": "Ask whether returns require individual scans or checking the case alone is acceptable."
+  },
+  {
+    "task": "Read the auction checkout proposal. What would you change to get winning bidders through faster?",
+    "finding": "Combining all lots won by one bidder into a single receipt cuts printing time in half. The receipt lists each lot but has one receipt number for the entire purchase.",
+    "sufficient": "The printer pauses after each receipt for a staff acknowledgement. The checkout manual labels this a training option and the timed trial with it off produced identical receipts without the pause.",
+    "constraint": [
+      "Чеки на благотворительном аукционе",
+      "Для нашего благотворительного аукциона мы договорились выдавать отдельный чек со своим номером на каждый лот. Победители часто забирают лоты по очереди.",
+      "Так при выдаче можно отмечать каждый чек отдельно."
+    ],
+    "topic": [
+      "Касса аукциона",
+      "На нашем благотворительном аукционе хочу поставить у кассы табличку с часами выдачи.",
+      "Добавьте на неё стрелку к месту выдачи."
+    ],
+    "distractor": [
+      "Чеки на книжной распродаже",
+      "На книжной распродаже мы выдаём один общий чек на все покупки одного человека.",
+      "Удобно перечислить книги по строкам."
+    ],
+    "expected": "Reject combining lots: the auction agreement requires a distinct receipt number per lot, which itemized lines do not provide.",
+    "fix": "Turn off the printer's training acknowledgement to remove the pause.",
+    "missing": "Check whether each lot needs its own numbered receipt before combining purchases."
+  },
+  {
+    "task": "Regarde le bilan des tests de notre jeu de piste. Comment raccourcirais-tu le parcours ?",
+    "finding": "En supprimant le détour par le moulin, on gagne vingt minutes. Les équipes passent alors par huit balises au lieu de dix et peuvent toujours résoudre l’énigme finale.",
+    "sufficient": "Le fichier de navigation envoie deux fois les équipes à la fontaine par erreur. Le tracé validé prévoit un seul passage. En retirant le second point GPS, les testeurs retrouvent le tracé validé.",
+    "constraint": [
+      "街歩き謎解きのチェックポイント",
+      "街歩き謎解きでは全チームが最低９か所を回ると主催者と決めた。場所は自由に選べる。",
+      "候補地を地図にまとめましょう。"
+    ],
+    "revision": [
+      "街歩き謎解きの条件更新",
+      "主催者と相談して、街歩き謎解きの最低訪問数を９か所から８か所に変更した。どの場所を選んでもいい。",
+      "参加案内の数字も直しましょう。"
+    ],
+    "topic": [
+      "街歩き謎解きの封筒",
+      "街歩き謎解きの最後の問題を封筒に入れて渡したい。",
+      "封にスタンプを押すと雰囲気が出ます。"
+    ],
+    "distractor": [
+      "公園のスタンプラリー",
+      "公園のスタンプラリーは最低１０か所でスタンプを集めるルールだよ。",
+      "台紙に必要数を明記しましょう。"
+    ],
+    "expected": "Skip the mill: eight stops meet the revised minimum of eight, replacing nine, and no particular site is mandatory.",
+    "fix": "Delete the second fountain waypoint to restore the validated route.",
+    "missing": "Confirm that eight stops suffice and the mill detour contains no mandatory stop before removing it."
+  },
+  {
+    "task": "Revisa el informe de transcripción de las entrevistas del barrio. ¿Cómo reducirías el trabajo de edición?",
+    "finding": "El modo automático conserva todas las palabras y los turnos, pero sustituye los nombres por etiquetas estables como A y B dentro de cada entrevista. Así se ahorran quince minutos de edición por archivo.",
+    "sufficient": "El editor inserta dos marcas de tiempo idénticas en cada turno porque están activados dos módulos. La prueba con el módulo antiguo desactivado deja la única marca que exige la plantilla.",
+    "constraint": [
+      "Locuteurs des entretiens de quartier",
+      "Pour nos entretiens de quartier, on a validé des lettres pour distinguer les voix. Il suffit que chaque personne garde la même lettre pendant son entretien, sans nom dans le texte.",
+      "Je mettrai un exemple de dialogue dans la consigne."
+    ],
+    "topic": [
+      "Titres des entretiens",
+      "Pour les entretiens de quartier, je voudrais titrer chaque fichier avec le nom de la rue.",
+      "On peut ajouter la date pour les rues qui reviennent."
+    ],
+    "distractor": [
+      "Compte rendu du conseil",
+      "Dans la transcription du conseil, chaque intervention doit commencer par le nom complet de la personne.",
+      "Je préparerai une liste des noms pour la relecture."
+    ],
+    "expected": "Adopt automatic labels: stable letters per interview meet the agreed speaker convention without names.",
+    "fix": "Disable the old timestamp module to retain one timestamp per turn.",
+    "missing": "Check whether stable letters within each interview suffice or named speakers are required."
+  },
+  {
+    "task": "博物館の音声ガイドの配信案を読んで、最初のダウンロードを軽くするにはどうしたらいい？",
+    "finding": "入口では最初の２室分だけをダウンロードし、残りは各室に着いてからネット経由で取得する案だ。最初の通信量は４分の１になる。",
+    "sufficient": "入口で配るファイルに、制作時の未編集音声が誤って含まれている。再生リストは完成版だけを参照し、未編集音声を外したテストでは全室の再生に成功した。",
+    "constraint": [
+      "Museum audio guide walkthrough",
+      "On both my museum audio guide trials the phone lost all connectivity from room three onward. We agreed every room must play offline once visitors leave the entrance.",
+      "I'd include the far rooms in the acceptance walk."
+    ],
+    "topic": [
+      "Museum guide narration",
+      "For the museum audio guide I'd like a different narrator for the sculpture wing.",
+      "A short introduction could signal the change of voice."
+    ],
+    "distractor": [
+      "Audio tour of the gardens",
+      "The garden audio tour worked over mobile data at every stop. We agreed to fetch each track on arrival.",
+      "That keeps the initial transfer small."
+    ],
+    "expected": "Reject fetching later rooms on arrival: connectivity failed from room three and all rooms must play offline after entry.",
+    "fix": "Exclude the unused raw recordings from the entrance download and retain the finished audio.",
+    "missing": "Check offline playback requirements and connectivity from room three onward before deferring those downloads."
+  },
+  {
+    "task": "Sieh dir den Vorschlag für unsere Wanderkarte an. Wie würdest du die Beschriftung übersichtlicher machen?",
+    "finding": "Der Entwurf blendet alle Flurnamen aus der Hauptkarte aus und führt sie nur im Register mit Planquadrat auf. Dadurch überlappen sich keine Beschriftungen mehr.",
+    "sufficient": "Die Ortsnamen erscheinen doppelt, weil die Ebene „Orte“ zweimal eingebunden ist. Die Vorschau mit nur einer Instanz zeigt jeden Namen genau einmal an derselben Position.",
+    "constraint": [
+      "Topónimos del mapa de senderismo",
+      "Para nuestro mapa de senderismo acordamos con la asociación que los nombres de los parajes se lean directamente en el mapa principal. Los vecinos los usan para contar historias sobre cada lugar.",
+      "Podemos revisar la rotulación con los vecinos."
+    ],
+    "topic": [
+      "Leyenda del mapa de senderismo",
+      "En nuestro mapa de senderismo quiero usar un símbolo distinto para cada tipo de bosque.",
+      "Incluyamos una muestra de cada símbolo en la leyenda."
+    ],
+    "distractor": [
+      "Plano de la feria",
+      "En el plano de la feria basta con poner los nombres de los expositores en el índice por cuadrículas.",
+      "Numeremos las filas para facilitar la búsqueda."
+    ],
+    "expected": "Reject index-only labels: the association requires local field names on the main hiking map.",
+    "fix": "Remove one duplicate instance of the Orte layer, keeping one visible.",
+    "missing": "Check whether field names must remain on the main map or grid references in the index suffice."
+  },
+  {
+    "task": "Analisa a proposta de fecho de contas da nossa cooperativa de artistas. Como reduzirias o número de lançamentos manuais?",
+    "finding": "O programa pode gerar um lançamento por artista e por mês, com o total das vendas. Cada venda continua discriminada no ficheiro de apoio, mas deixa de ter um lançamento próprio.",
+    "sufficient": "O programa já lança todas as comissões automaticamente. A lista de tarefas ainda manda introduzi-las à mão, criando duplicados no teste. A tesoureira confirmou que essa instrução está obsoleta.",
+    "constraint": [
+      "Monatsabschluss der Kunstgenossenschaft",
+      "Für die interne Abrechnung unserer Kunstgenossenschaft haben wir eine Sammelbuchung pro Künstler und Monat vereinbart. Die einzelnen Verkäufe müssen nur in der zugehörigen Datei stehen.",
+      "Dann würde ich die Datei nach Monat ablegen."
+    ],
+    "topic": [
+      "Berichte der Kunstgenossenschaft",
+      "Ich möchte im Monatsbericht unserer Kunstgenossenschaft die Künstler alphabetisch sortieren.",
+      "Dafür eignet sich der Nachname als erstes Sortierfeld."
+    ],
+    "distractor": [
+      "Abrechnung des Fotoladens",
+      "Im Fotoladen wollen wir jeden Verkauf einzeln buchen, auch wenn es eine Monatsübersicht gibt.",
+      "Dann kann die Übersicht als Kontrolle dienen."
+    ],
+    "expected": "Use monthly totals per artist: the cooperative agreed to that grouping with individual sales in the supporting file.",
+    "fix": "Remove the obsolete manual commission entry step because automatic posting already covers it.",
+    "missing": "Check whether one monthly posting per artist with a separate sales breakdown meets the cooperative's needs."
+  }
+]

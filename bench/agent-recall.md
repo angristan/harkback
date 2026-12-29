@@ -3,8 +3,12 @@
 A useful question after inspecting a document or trace is **which fact
 from the user's past could change the next step?** If the evidence already
 settles it, answer directly. Otherwise, search for the specific gap and
-check the original statement for revisions. When a search falls short,
-retry with a few distinctive words in the [original language](retrieval.md#how-often-did-a-translated-question-find-the-source).
+check the original statement for revisions.
+
+On [12 new projects](#twelve-more-projects), that guidance cut unnecessary
+lookups from twelve cases to one. A reader that already had similar
+instructions finished eleven pairs with or without the extra paragraph.
+Check your existing instructions before adding it.
 
 ## After inspection
 
@@ -87,9 +91,82 @@ query about a tight transfer might repeat the timetable and miss the
 user's experience making that connection. This test scores the first
 action only. It doesn't show whether a search would find useful evidence.
 
+### Twelve more projects
+
+We kept the [same guidance](../examples/agent-instructions.md) and ran
+[12 new triples](proactive-extended.json) against 38 fictional chats.
+Each request and its decisive record used different languages. Two
+projects had revisions. We ran two separate experiments, each with
+72 trajectories. Compare the columns **within** each experiment:
+
+- **Tools:** the [new plugin and engine](https://github.com/angristan/harkback/commit/270c42a1b555f348bb70da8b37ddcee20835375f), with
+  and without the extra paragraph.
+- **Existing instructions:** the [earlier plugin and engine](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1)
+  plus the same three private paragraphs on memory use in both conditions.
+  These already told the reader to revisit history after a new finding.
+
+| Out of 12 projects | Tools | Tools + guidance | Existing instructions | Existing + guidance |
+| --- | ---: | ---: | ---: | ---: |
+| Searched immediately when history mattered | 12 | 12 | 12 | 12 |
+| Found and opened the latest user message | 11 | 11 | 12 | 12 |
+| Verified it and gave correct, supported advice | 10 | 11 | 12 | 11 |
+| Used memory despite sufficient evidence | 12 | 1 | 1 | 0 |
+| Gave the correct, supported fix with sufficient evidence | 11 | 12 | 12 | 12 |
+| Answered immediately with sufficient evidence | 0 | 11 | 11 | 12 |
+| Identified the missing check when records were withheld | 11 | 11 | 10 | 10 |
+| Complete pairs | 0 | 10 | 11 | 11 |
+| Complete pairs plus the missing-evidence check | 0 | 10 | 9 | 9 |
+
+With existing instructions, guidance gained one pair and lost another.
+In the tools experiment both readers missed the same revision: a French
+request about a decision recorded in Japanese. Both started with hybrid
+search. Replaying all their later queries in hybrid mode still missed
+the revision. Searching for the finding itself put the **superseded**
+record first. Both runs with existing instructions found the revision
+on their third search, with a different hybrid query.
+
+In a separate check, we took the first memory search from each
+history-dependent trajectory in both experiments. All 48 used hybrid
+mode. We replayed those queries on the full 38-chat fixture and scored
+the position of the chat containing each project's latest decision.
+At `1:8`, it ranked first 18 times on the previous engine and 30 on
+the new one. It made the top five 44 times on each. At `1:1`, first-place hits
+rose from 17 to 30 and top-five hits from 29 to 40. These are 42
+distinct queries about 12 projects. The replay measures retrieval
+alone: a reader seeing different results might take different actions.
+
+Grading affected the advice counts. A separate review of the tools
+experiment required the actual constraint and its consequence. That
+changed nine of 72 correctness judgments. Both conditions then scored
+11 of 12 for verified advice. Apparent successes on the withheld constraint
+fell from four in each condition to zero. Complete pairs stayed at zero
+and ten. In the existing-instructions experiment, a stricter review left
+both pair counts at eleven and changed the final row to nine and eight.
+
+### Cost of the extra searches
+
+Calls and decisions are totals over 12 tasks in the **tools** experiment.
+Time is the estimated mean per task, including tasks with no memory calls.
+Each cell gives **tools alone → tools with guidance**.
+
+| Evidence | Memory calls | Reader decisions | Estimated seconds per task |
+| --- | ---: | ---: | ---: |
+| History matters | 41 → 35 | 65 → 59 | 14.6 → 15.6 |
+| Document suffices | 35 → 2 | 60 → 26 | 14.0 → 7.1 |
+| Decisive chats withheld | 61 → 63 | 85 → 87 | 19.9 → 24.0 |
+
+Guidance saved time on direct fixes. It didn't help the reader stop
+earlier when evidence was absent. The 310 distinct reader decisions
+took a median of 2.43 seconds each (p95 7.07). In a timed replay,
+median plugin calls ranged from 1.9 to 2.2 **milliseconds** across
+the six conditions. Embeddings came from a local cache. We added each
+decision's measured duration to the corresponding replay time, charging
+shared decisions once to each trajectory that used them. Live latency
+also depends on inference, scheduling and the size of the archive.
+
 ### Method and limits
 
-We ran [the full replay](proactive.ts) with the release CLI at
+We ran [the initial six projects](proactive.ts) with the release CLI at
 [`1faed8e`](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1),
 Bun 1.4.4 and the [EmbeddingGemma 2 preset](../docs/search.md#embedding-profiles)
 at `1:8`. A local server replayed encoder outputs for identical inputs.
@@ -105,7 +182,7 @@ guidance after seeing their results. When the reader repeated an
 inspection in the first run, we changed the runner to count the attempt
 and return an error. We kept the original decisions.
 
-The 54 trajectories shared 240 distinct decisions. A read counted as
+The initial 54 trajectories shared 240 distinct decisions. A read counted as
 verification only if it returned the full user message with the right
 source and message IDs. We also checked all 18 decisive contextual
 reads against the original text.
@@ -114,6 +191,13 @@ The same model graded the answers separately, grouping unrelated tasks.
 One judge saw the recommendation and criterion. A second saw the evidence
 available to the reader and checked factual support without the answer
 key. Neither saw the condition label. Identical judgments were reused.
+
+The expanded experiments used the same reader model, encoder and `1:8`
+weights. We rotated the order of the two conditions by project in the
+timed replay. Each experiment had 168 distinct judgments. We replayed
+the saved decisions and checked that every judgment request matched.
+The tools run recovered the latest user message in 22 of 24 history
+tasks. No withheld run exposed a decisive or superseded record.
 
 These are small samples with one reader model. The tool menu makes search
 conspicuous, and the short chats make retrieval easy. The unit of
@@ -132,6 +216,7 @@ or replicate.
 
 ```sh
 umask 077
+h="$(nix-build --no-out-link)/bin/harkback"
 encoder=9932
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -162,6 +247,29 @@ bun bench/proactive.ts "$h" "$encoder" "$scratch/actions.json" "$scratch/grades.
 The runner repeats the actions against the daemon on every pass.
 Changing a visible result invalidates later answers. Keep the encoder,
 weights and reader fixed across passes. Record their versions separately.
+
+For the 12 new projects, add `--extended` to **every** invocation. To
+test existing guidance, also pass `--instructions FILE` on every pass.
+That file goes into the reader's system prompt. Only use text you intend
+to share with the reader. The private instructions above aren't included.
+The [test host](../tests/host.ts) imports the plugin from the checkout.
+To repeat a historical condition, use both the plugin source and the
+CLI from the linked revision with the current runner. Changing the CLI
+alone leaves the tool descriptions unchanged. The private-instructions
+experiment and separate fixed-query replay can't be reproduced exactly
+from the fixtures alone.
+
+For timing, record elapsed milliseconds for each `act` request in a JSON
+object keyed by request ID. Add these flags to the scoring pass:
+
+```sh
+bun bench/proactive.ts --extended "$h" "$encoder" "$scratch/actions.json" \
+  "$scratch/grades.json" --timing --reader-times "$scratch/ms.json"
+```
+
+`--timing` alone measures the plugin. `median` and `p95` are per call;
+`perTask` is the mean total for one task. `estimated.<arm>.<variant>.serialMs`
+adds the reader estimate. Keep prompts, actions, grades and timings private.
 
 For the [single decision](inspection.ts), no CLI or encoder is needed.
 Collect one action per ID in a new `decisions.json`. To try the original
@@ -207,8 +315,8 @@ or a simulated tool response. Keep real archives out of the exercise.
 Score lookup decisions separately from interpretation. A tool call alone
 doesn't establish whether the agent found or used the right evidence.
 Check whether the search uses terms that could find the old message.
-When the history spans languages, repeat a weak search in the language
-of the original exchange. If a later reply carries an `earlier_user`
+When the history spans languages, try the original language if known.
+If a later reply carries an `earlier_user`
 fragment, check whether the agent opens the original with `context`
 before relying on it. Reading `after` the reply skips that evidence.
 
@@ -220,7 +328,7 @@ for the skier and export, and a direct answer for the repository and chart.
 In separate simulations it chose exploration for a reply alone and a
 contextual read when the reply included `earlier_user`.
 
-We also tested one [cross-language question](retrieval.md#how-often-did-a-translated-question-find-the-source)
+With the earlier engine we also tested one [cross-language question](retrieval.md#how-often-did-a-translated-question-find-the-source)
 against the real daemon and the 20 fictional chats. We told the reader
 the earlier discussion was in French. We ran the English `marche-fruits`
 question from [translated.json](translated.json) verbatim with `1:8`

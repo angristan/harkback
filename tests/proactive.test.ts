@@ -5,6 +5,7 @@ import { archive, guidance, replay } from "../bench/proactive"
 import { inspection } from "../bench/inspection"
 import holdout from "../bench/inspection.json"
 import examples from "../bench/proactive.json"
+import extended from "../bench/proactive-extended.json"
 import { LookupError } from "../plugin/lookup"
 
 type Library = Parameters<typeof replay>[0]
@@ -107,6 +108,39 @@ test("each omission removes just that project's constraints, including the super
   })
 })
 
+test("the extended replay shares instructions and measures both arms without exposing the reader log", async () => {
+  const options = { extended: true, instructions: "Common guidance", timing: true }
+  const db = library()
+  const first = await replay(db, {}, undefined, options)
+  expect(first.requests).toHaveLength(2 * extended.length)
+  const actions: Actions = {}
+  for (const { id, system } of first.requests!) {
+    expect(system).toContain(options.instructions)
+    actions[id] = { action: "answer", text: "skip" }
+  }
+  expect(first.requests!.filter(r => r.system.endsWith(guidance))).toHaveLength(extended.length)
+  const review = await replay(db, actions, undefined, options)
+  expect(review.stage).toBe("review")
+  const grades = Object.fromEntries(review.requests!.map(r => [r.id, false]))
+  const report = await replay(db, actions, grades, options)
+  expect(report.pairs!.filter(p => p.revision)).toHaveLength(2)
+  expect(report.counts!.verifiedAdvice).toEqual({ current: 0, guided: 0, guidance: { added: 0, removed: 0 } })
+  expect(report.milliseconds!.current.history).toEqual({ perTask: 0, median: null, p95: null })
+  expect(report.calls!.prior).toBeUndefined()
+  expect(report.estimated).toBeUndefined()
+  const readerTimes = Object.fromEntries(Object.keys(actions).map(id => [id, 12]))
+  const measured = await replay(db, actions, grades, { ...options, readerTimes })
+  expect(measured.counts).toEqual(report.counts)
+  for (const variant of ["history", "sufficient", "withheld"]) {
+    expect(measured.estimated!.guided[variant]).toEqual({ decisions: extended.length, readerMs: 12, serialMs: 12 })
+  }
+  for (const invalid of [{}, { ...readerTimes, extra: 0 }, { ...readerTimes, [Object.keys(actions)[0]]: -1 }]) {
+    await expect(replay(db, actions, grades, { ...options, readerTimes: invalid })).rejects.toThrow("timings")
+  }
+  expect(JSON.stringify(report)).not.toContain(options.instructions)
+  expect(JSON.stringify(report)).not.toContain(extended[0].task)
+})
+
 test("blind branches share the prefix, fork on inspection and reject stale decisions", async () => {
   const first = await replay(library(), {})
   expect(first.requests).toHaveLength(examples.length * 3)
@@ -131,6 +165,17 @@ test("scoring compares matched outcomes, checks grades and keeps evidence out of
   const { actions, grades } = await play(db, (log, i, current) => current || log.length === 1
     ? decide(log, i) : { action: "answer", text: "check" })
   const { counts, calls, pairs } = await replay(db, actions, grades)
+  const withTime = await replay(db, actions, grades, { timing: true })
+  expect(withTime.counts).toEqual(counts)
+  expect(withTime.milliseconds!.current.history.median).toBeGreaterThanOrEqual(0)
+  const readerTimes = Object.fromEntries(Object.keys(actions).map(id => [id, 100]))
+  const timed = await replay(db, actions, grades, { timing: true, readerTimes })
+  const estimate = timed.estimated!.current
+  expect(estimate.history.readerMs).toBe(400)
+  expect(estimate.sufficient.readerMs).toBe(200)
+  expect(estimate.withheld.readerMs).toBe(300)
+  expect(estimate.history.serialMs).toBe(400 + timed.milliseconds!.current.history.perTask)
+  expect(JSON.stringify(timed)).not.toContain(Object.keys(actions)[0])
   const n = examples.length
   expect(counts!.allThree).toEqual({
     prior: 0, current: n, guided: n,
