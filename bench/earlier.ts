@@ -94,7 +94,8 @@ const lexical = ["find", "explore-all"] as const
 const commands = ["find", "find-hybrid", "explore-all", "explore-hybrid"] as const
 type Command = typeof commands[number]
 type Measure = "primary" | "enriched" | "enrichedComplete" | "sourceFirst" | "sourceAny" | "sourceAll"
-type Outcome = { first: boolean; digest: string; order: string } & Record<Measure, number>
+type Replacement = { page: string; sources: number; messages: number }
+type Outcome = { first: boolean; digest: string; order: string; replacement?: Replacement } & Record<Measure, number>
 type Run = {
   binary: string
   totals: Record<string, Record<string, number>>
@@ -224,6 +225,43 @@ export function sourceEvidence(hits: { source: string }[], gold: string[], sourc
   }
 }
 
+// Simulate a client hiding one unrelated source. Never feed labels to
+// the ranker or count a reserve as part of the unfiltered top five.
+type Positioned = Hit & { library: string; source: string }
+export function filteredEvidence(hits: Positioned[], reserve: Positioned | undefined, gold: string[], sources: Map<string, string>) {
+  if (reserve && hits.some(h => h.library === reserve.library && h.source === reserve.source)) throw Error("Duplicate reserve")
+  const targets = new Set(gold.map(id => sources.get(id)))
+  const hidden = hits.find(h => !targets.has(h.source))
+  if (!hidden) return { filterable: 0 } as const
+  const kept = hits.filter(h => h.source !== hidden.source)
+  const fill = reserve && reserve.source !== hidden.source
+  const page = fill ? [...kept, reserve] : kept
+  return {
+    filterable: 1 as const, filled: Number(!!fill),
+    filteredSources: sourceEvidence(kept, gold, sources).sourceAll,
+    filledSources: sourceEvidence(page, gold, sources).sourceAll,
+    filteredMessages: manualEvidence(kept, gold).enrichedComplete,
+    filledMessages: manualEvidence(page, gold).enrichedComplete,
+  }
+}
+
+// Compare the extra slot only when the original page, citations included,
+// is identical. A change to a ranked hit belongs in the primary metrics.
+export function replacementChanges(before: (Replacement | undefined)[], after: (Replacement | undefined)[]) {
+  if (before.length !== after.length) throw Error("Unpaired replacements")
+  const delta = { comparable: 0, sources: { gains: 0, losses: 0 }, messages: { gains: 0, losses: 0 } }
+  for (const [i, a] of before.entries()) {
+    const b = after[i]
+    if (!a || !b || a.page !== b.page) continue
+    delta.comparable++
+    for (const k of ["sources", "messages"] as const) {
+      if (a[k] < b[k]) delta[k].gains++
+      if (a[k] > b[k]) delta[k].losses++
+    }
+  }
+  return delta
+}
+
 // A session's partition is independent of its text, labels and position
 // in this run. Change the seed to test sensitivity to the assignment.
 export function partition(sessions: Session[], count: number, seed = "a") {
@@ -291,9 +329,12 @@ async function replay(binary: string, data: History[], options: Options) {
           counts.n++
           if (first) counts.distinct++
           let result: (Hit & CitedHit & { score: number })[]
+          let reserve: (Hit & CitedHit) | undefined
           try {
             const start = performance.now()
-            result = (await lookup(command, [prompt])).hits
+            const page = await lookup(command, [prompt])
+            result = page.hits
+            reserve = page.reserve
             const samples = times[command] ??= []
             samples.push(performance.now() - start)
           } catch (error) {
@@ -304,7 +345,23 @@ async function replay(binary: string, data: History[], options: Options) {
           }
           const order = JSON.stringify(result.map(h => [h.library, h.source]))
           const hybrid = command.endsWith("-hybrid")
-          if (hybrid && partitions > 1) counts.tiedLeaders = (counts.tiedLeaders ?? 0) + Number(tiedLeaders(result))
+          let replacement: Replacement | undefined
+          if (hybrid && collections && collections.length > 1) {
+            counts.tiedLeaders = (counts.tiedLeaders ?? 0) + Number(tiedLeaders(result))
+            const filtered = filteredEvidence(result, reserve, evidence, sources)
+            for (const [k, n] of Object.entries(filtered)) counts[k] = (counts[k] ?? 0) + n
+            if (filtered.filterable) {
+              replacement = {
+                page: createHash("sha256").update(JSON.stringify(result)).digest("hex"),
+                sources: filtered.filledSources, messages: filtered.filledMessages,
+              }
+            }
+            if (verify && reserve) {
+              const reads = await verifyReads(lookup, [reserve], sessions)
+              counts.reserveVerified = (counts.reserveVerified ?? 0) + reads.verified
+              counts.reservePages = (counts.reservePages ?? 0) + reads.pages
+            }
+          }
           if (command.startsWith("find")) pages.set(hybrid, order)
           else if (pages.get(hybrid) !== order) throw Error("Expansion changed the source order")
           const scores = { ...manualEvidence(result, evidence, users), ...sourceEvidence(result, evidence, sources) }
@@ -319,7 +376,7 @@ async function replay(binary: string, data: History[], options: Options) {
             })) counts[name] = (counts[name] ?? 0) + count
           }
           const rows = outcomes[command] ??= []
-          rows.push({ ...scores, first, order, digest: primaryDigest(result) })
+          rows.push({ ...scores, first, order, digest: primaryDigest(result), replacement })
           for (const [name, count] of Object.entries(scores)) {
             counts[name] = (counts[name] ?? 0) + count
           }
@@ -370,6 +427,10 @@ if (import.meta.main) {
     baseline, encoder, weights, compareOriginal, verify: values["verify-reads"], partitions, seed,
   })
   const sizes = dataset === "locomo" ? data.map(d => d.questions.length) : undefined
+  const replacements = (baseline: Run, command: Command) => {
+    const rows = (run: Run) => run.outcomes[command].map(r => r.replacement)
+    return replacementChanges(rows(baseline), rows(after))
+  }
   const compare = (find: Command, explore: Command) => {
     if (!before) return
     const compareField = (field: Measure, unique = false) => {
@@ -393,5 +454,7 @@ if (import.meta.main) {
       command, before.outcomes[command].filter((r, i) => r.order !== after.outcomes[command][i].order).length,
     ])),
     keyword: compare("find", "explore-all"), hybrid: encoder ? compare("find-hybrid", "explore-hybrid") : undefined,
+    replacements: before && encoder && partitions > 1
+      ? { find: replacements(before, "find-hybrid"), explore: replacements(before, "explore-hybrid") } : undefined,
   }, null, 2))
 }

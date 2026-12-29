@@ -6,7 +6,8 @@ import { dirname, join } from "node:path"
 import { candidates, replayEncoder, withIndex } from "../bench/capture"
 import { controlled, firstPage, ftsQuery } from "../bench/controlled"
 import { LookupError } from "../plugin/lookup"
-import { changes, conversation, manualEvidence, partition, pool, primaryDigest, sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
+import { changes, conversation, filteredEvidence, manualEvidence, partition, pool, primaryDigest, replacementChanges,
+  sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
 import { alignTranslations } from "../bench/translations"
 import { checkDialogs, verifyCapture } from "../bench/locomo-data"
 import { chooseSource, distinctQuestions, selectionChange } from "../bench/compare"
@@ -183,6 +184,37 @@ test("several gold messages can point to the same source, and the source alone e
   expect(sourceEvidence([], ["c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 0, sourceAll: 0 })
   expect(() => sourceEvidence(hits, ["unknown"], sources)).toThrow()
   expect(() => sourceEvidence(hits, [], sources)).toThrow()
+})
+
+test("a reserve counts only on pages with a non-target to filter", () => {
+  const sources = new Map([["a", "s1"], ["b", "s2"]])
+  const hit = (source: string, message_id: string) => ({
+    library: "chat", source, passage: { parts: [{ message_id, role: "user" }] },
+  })
+  const first = hit("s1", "a"), extra = hit("s2", "b")
+  const page = [first, hit("s3", "c")]
+  const score = (reserve?: typeof extra) => filteredEvidence(page, reserve, ["a", "b"], sources)
+  expect(score(extra)).toEqual({ filterable: 1, filled: 1, filteredSources: 0, filledSources: 1,
+    filteredMessages: 0, filledMessages: 1 })
+  expect(score(hit("s2", "other"))).toMatchObject({ filledSources: 1, filledMessages: 0 })
+  expect(score()).toMatchObject({ filterable: 1, filled: 0, filledSources: 0 })
+  expect(score({ ...page[1], library: "archive" })).toMatchObject({ filled: 0 })
+  expect(() => score(first)).toThrow("Duplicate reserve")
+  expect(filteredEvidence([first], extra, ["a", "b"], sources)).toEqual({ filterable: 0 })
+  expect(filteredEvidence([], extra, ["a", "b"], sources)).toEqual({ filterable: 0 })
+  expect(page).toHaveLength(2)
+})
+
+test("paired replacements separate gains and losses and skip changed primary pages", () => {
+  const miss = { page: "same", sources: 0, messages: 0 }
+  const session = { ...miss, sources: 1 }
+  const complete = { ...session, messages: 1 }
+  const before = [miss, session, miss, undefined, complete]
+  const after = [complete, miss, { ...complete, page: "another" }, complete, undefined]
+  expect(replacementChanges(before, after)).toEqual({
+    comparable: 2, sources: { gains: 1, losses: 1 }, messages: { gains: 1, losses: 0 },
+  })
+  expect(() => replacementChanges(before, after.slice(1))).toThrow("Unpaired")
 })
 
 test("translated questions align by id, carry original labels and exclude unchanged controls", () => {
