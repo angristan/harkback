@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import { candidates, replayEncoder, withIndex } from "../bench/capture"
 import { controlled, firstPage, ftsQuery } from "../bench/controlled"
 import { LookupError } from "../plugin/lookup"
-import { changes, conversation, filteredEvidence, manualEvidence, pageBytes, partition, pool, primaryDigest,
+import { changes, conversation, expandedEvidence, filteredEvidence, manualEvidence, pageBytes, partition, pool, primaryDigest,
   replacementChanges, sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
 import { alignTranslations } from "../bench/translations"
 import { checkDialogs, verifyCapture } from "../bench/locomo-data"
@@ -186,7 +186,7 @@ test("several gold messages can point to the same source, and the source alone e
   expect(() => sourceEvidence(hits, [], sources)).toThrow()
 })
 
-test("a reserve counts only on pages with a non-target to filter", () => {
+test("filtered results count a replacement only on pages with a non-target to hide", () => {
   const sources = new Map([["a", "s1"], ["b", "s2"]])
   const hit = (source: string, message_id: string) => ({
     library: "chat", source, passage: { parts: [{ message_id, role: "user" }] },
@@ -203,6 +203,50 @@ test("a reserve counts only on pages with a non-target to filter", () => {
   expect(filteredEvidence([first], extra, ["a", "b"], sources)).toEqual({ filterable: 0 })
   expect(filteredEvidence([], extra, ["a", "b"], sources)).toEqual({ filterable: 0 })
   expect(page).toHaveLength(2)
+})
+
+test("optional exploration can complete a page even when every ranked source is relevant", () => {
+  const sources = new Map([["a", "s1"], ["b", "s2"]])
+  const passage = (message_id: string) => ({ parts: [{ message_id, role: "user" }] })
+  const first = { library: "chat", source: "s1", passage: passage("a") }
+  const reply = { library: "chat", source: "s2", passage: passage("other") }
+  const hits = [first]
+  const gold = ["a", "b"]
+  expect(expandedEvidence(hits, undefined, gold, sources)).toEqual({
+    reserveOffered: 0, expandedSourceAny: 1, expandedSourceAll: 0, expandedMessageAny: 1, expandedMessageAll: 0,
+  })
+  expect(expandedEvidence(hits, reply, gold, sources)).toMatchObject({
+    reserveOffered: 1, expandedSourceAll: 1, expandedMessageAll: 0,
+  })
+  expect(expandedEvidence(hits, { ...reply, earlier_user: passage("b") }, gold, sources)).toEqual({
+    reserveOffered: 1, expandedSourceAny: 1, expandedSourceAll: 1, expandedMessageAny: 1, expandedMessageAll: 1,
+  })
+  expect(expandedEvidence([], undefined, gold, sources)).toEqual({
+    reserveOffered: 0, expandedSourceAny: 0, expandedSourceAll: 0, expandedMessageAny: 0, expandedMessageAll: 0,
+  })
+  expect(() => expandedEvidence(hits, first, gold, sources)).toThrow("Duplicate reserve")
+  expect(hits).toEqual([first])
+})
+
+test("a reserve alone can supply the first matching source and message", () => {
+  const hit = (source: string, message_id: string) => ({
+    library: "chat", source, passage: { parts: [{ message_id, role: "user" }] },
+  })
+  const hits = [hit("s3", "c")]
+  const sources = new Map([["a", "s1"], ["b", "s2"]])
+  const reserve = hit("s2", "b")
+  expect(expandedEvidence(hits, undefined, ["b"], sources)).toMatchObject({
+    expandedSourceAny: 0, expandedMessageAny: 0,
+  })
+  expect(expandedEvidence(hits, reserve, ["a"], sources)).toEqual({
+    reserveOffered: 1, expandedSourceAny: 0, expandedSourceAll: 0, expandedMessageAny: 0, expandedMessageAll: 0,
+  })
+  expect(expandedEvidence(hits, reserve, ["b"], sources)).toEqual({
+    reserveOffered: 1, expandedSourceAny: 1, expandedSourceAll: 1, expandedMessageAny: 1, expandedMessageAll: 1,
+  })
+  expect(expandedEvidence(hits, reserve, ["a", "b"], sources)).toEqual({
+    reserveOffered: 1, expandedSourceAny: 1, expandedSourceAll: 0, expandedMessageAny: 1, expandedMessageAll: 0,
+  })
 })
 
 test("reserve overhead counts the optional field and its UTF-8 content even without a vacancy", () => {

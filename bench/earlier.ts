@@ -235,10 +235,27 @@ export function pageBytes(hits: Positioned[], reserve?: Positioned) {
   return { hitsBytes, reserveBytes }
 }
 
+function checkReserve(hits: Positioned[], reserve?: Positioned) {
+  if (reserve && hits.some(h => h.library === reserve.library && h.source === reserve.source)) throw Error("Duplicate reserve")
+}
+
+// A fresh chat has no result to hide. Score all the evidence the reader
+// could request without adding the reserve to the ranked page.
+export function expandedEvidence(hits: Positioned[], reserve: Positioned | undefined, gold: string[], sources: Map<string, string>) {
+  checkReserve(hits, reserve)
+  const page = reserve ? [...hits, reserve] : hits
+  const { sourceAny, sourceAll } = sourceEvidence(page, gold, sources)
+  const { enriched, enrichedComplete } = manualEvidence(page, gold)
+  return {
+    reserveOffered: Number(!!reserve), expandedSourceAny: sourceAny, expandedSourceAll: sourceAll,
+    expandedMessageAny: enriched, expandedMessageAll: enrichedComplete,
+  }
+}
+
 // Simulate a client hiding one unrelated source. Never feed labels to
 // the ranker or count a reserve as part of the unfiltered top five.
 export function filteredEvidence(hits: Positioned[], reserve: Positioned | undefined, gold: string[], sources: Map<string, string>) {
-  if (reserve && hits.some(h => h.library === reserve.library && h.source === reserve.source)) throw Error("Duplicate reserve")
+  checkReserve(hits, reserve)
   const targets = new Set(gold.map(id => sources.get(id)))
   const hidden = hits.find(h => !targets.has(h.source))
   if (!hidden) return { filterable: 0 } as const
@@ -362,6 +379,12 @@ async function replay(binary: string, data: History[], options: Options) {
           }
           const order = JSON.stringify(result.map(h => [h.library, h.source]))
           let replacement: Replacement | undefined
+          // Use the full denominator even if a small history only filled
+          // one partition or the query was rejected.
+          if (command === "explore-hybrid" && partitions > 1) {
+            const expanded = expandedEvidence(result, reserve, evidence, sources)
+            for (const [k, n] of Object.entries(expanded)) counts[k] = (counts[k] ?? 0) + n
+          }
           if (multiple) {
             counts.tiedLeaders = (counts.tiedLeaders ?? 0) + Number(tiedLeaders(result))
             const filtered = filteredEvidence(result, reserve, evidence, sources)
