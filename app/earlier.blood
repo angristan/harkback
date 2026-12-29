@@ -103,9 +103,7 @@ priv fn earlier_user(index: tallyho.Index, hit: Match, mut terms: Lookback, dead
         let .Some(user) = user_fragment(doc, hit.library)? else { continue }
         if user.source != hit.source || user.passage.ordinal >= end { fail .Corrupt }
         let ordinal = user.passage.ordinal
-        if hit.other_passage is .Some(other) && other.ordinal == ordinal { continue }
-        if hit.second_match is .Some(other) && other.passage.ordinal == ordinal { continue }
-        if (hit.before.any { other => other.ordinal == ordinal }) { continue }
+        if visible_earlier(hit, ordinal) { continue }
         let (score, distinct, matched) = earlier_score(terms, winner, user.passage.text)?
         if matched.len() < 2 { continue }
         let direct = terms.explore || distinct
@@ -134,6 +132,65 @@ priv fn has_reply(hit: Match) -> bool {
     hit.passage.ordinal > 0 && hit.passage.parts.any { part => part.role == "assistant" }
 }
 
+priv fn has_user(hit: Match) -> bool {
+    hit.passage.parts.any { part => part.role == "user" }
+}
+
+priv fn visible_earlier(hit: Match, ordinal: u64) -> bool {
+    (hit.other_passage is .Some(other) && other.ordinal == ordinal) ||
+    (hit.second_match is .Some(other) && other.passage.ordinal == ordinal) ||
+    hit.before.any { other => other.ordinal == ordinal }
+}
+
+// An embedding describes the entire passage. Only a user-only passage
+// can support an additional citation without borrowing a reply's score.
+priv fn semantic_earlier(index: tallyho.Index, hit: Match, embedding: tallyho.Embedding, leader: Leader, deadline: u64)
+    -> Option<tallyho.PassageChunk> fails { tallyho.Error } {
+    let minimum = std.num.max(0.0, leader.runner_up)
+    let query = tallyho.KnnQuery {
+        embedding: embedding.clone(), k: 64, min_cosine: .Some(minimum),
+        tags: [tallyho.Field { name: "scope", value: "local" },
+               tallyho.Field { name: "source", value: hit.source.clone() }],
+        ranges: [tallyho.Range { name: "ordinal", low: 0, high: hit.passage.ordinal.to_i64() - 1 }]
+    }
+    let winner = Set.new<str>()
+    for token in tallyho.tokenize(hit.passage.text, tallyho.Tokenizer {})? {
+        let _ = winner.insert_str_view(token.text)
+    }
+    let best: Option<tallyho.PassageChunk> = .None
+    let highest = 0.0
+    // k bounds retained results, not scan time. Budget for another
+    // full collection search before starting this filtered scan.
+    if deadline != std.u64.MAX {
+        let now = std.perf.now_ns()
+        if now >= deadline || deadline - now <= leader.search_ns { fail .Limit }
+    }
+    let cutoff = minimum
+    for row in tallyho.knn(index, query)?.hits {
+        if row.score <= minimum || row.score < cutoff { break }
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+        let doc = tallyho.get_typed(index, row.id)?
+        let .Some(user) = user_fragment(doc, hit.library, true)? else { continue }
+        if user.source != hit.source || user.passage.ordinal >= hit.passage.ordinal { fail .Corrupt }
+        // Let the reply disambiguate matches closer to the strongest
+        // user passage than to the competing source. The scan is sorted
+        // by cosine, so equal overlap favors the stronger match.
+        if best.is_none() { cutoff = (row.score + minimum) / 2.0 }
+        let words = Set.new<str>()
+        let shared: u64 = 0
+        for token in tallyho.tokenize(user.passage.text, tallyho.Tokenizer {})? {
+            if words.insert_str_view(token.text) && winner.contains(token.text) { shared += 1 }
+        }
+        let similarity = shared.to_f64() / std.num.max<u64>(1, winner.len() + words.len() - shared).to_f64()
+        if best.is_none() || similarity > highest {
+            best = .Some(move user.passage)
+            highest = similarity
+        }
+    }
+    if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+    move best
+}
+
 // Leave the daemon's send budget available for the primary results.
 priv fn lookback_deadline(deadline: u64) -> u64 {
     if deadline == std.u64.MAX { return deadline }
@@ -141,7 +198,8 @@ priv fn lookback_deadline(deadline: u64) -> u64 {
     deadline - SEND_NS
 }
 
-priv fn add_earlier(index: tallyho.Index, mut results: Results, name: str, words: Set<str>, explore: bool, deadline: u64)
+priv fn add_earlier(index: tallyho.Index, mut results: Results, name: str, words: Set<str>, explore: bool, deadline: u64,
+                    leaders: Map<str, Leader>, embedding: Option<tallyho.Embedding>)
     fails { tallyho.Error } {
     let terms = Lookback { documents: tallyho.field_stats(index, "body")?.documents, explore }
     for word in words.items_view() {
@@ -153,13 +211,22 @@ priv fn add_earlier(index: tallyho.Index, mut results: Results, name: str, words
         terms.strongest = std.num.max(terms.strongest, information(terms.documents, stats.documents))
         if stats.documents > 0 { terms.frequencies.insert_str_view(word, stats.documents) }
     }
-    if terms.frequencies.len() < 2 { return }
     for hit in mut results.hits {
-        if hit.library != name || !has_reply(hit) { continue }
+        if hit.library != name || hit.earlier_user.is_some() || !has_reply(hit) { continue }
         if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { return }
-        hit.earlier_user = earlier_user(index, hit, mut terms, deadline) catch {
-            tallyho.Error.Limit => .None,
-            e => fail e,
+        if terms.frequencies.len() >= 2 {
+            hit.earlier_user = earlier_user(index, hit, mut terms, deadline) catch {
+                tallyho.Error.Limit => .None,
+                e => fail e,
+            }
+        }
+        if hit.earlier_user.is_some() || has_user(hit) { continue }
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { return }
+        if embedding is .Some(v) && leaders.get_view(name) is .Some(leader) && hit.source == leader.source {
+            hit.earlier_user = semantic_earlier(index, hit, v, leader, deadline) catch {
+                tallyho.Error.Limit => .None,
+                e => fail e,
+            }
         }
     }
 }

@@ -74,10 +74,10 @@ Tallyho plans which passages need new vectors. Even a forced rescan can
 reuse unchanged text. Look for `index.encoded` and `index.reused` in the
 sync report.
 
-`--semantic` runs exact cosine search. `--hybrid` combines cosine and lexical
-rankings with reciprocal rank fusion. Both accept up to 4,096 UTF-8 bytes
-per query. Check the cited text: a proposed option can outrank the final
-decision, and both modes can return unrelated results when no answer exists.
+`--semantic` runs exact cosine search. `--hybrid` combines cosine and keyword
+matches. Both accept up to 4,096 UTF-8 bytes per query. Check the cited text:
+a proposed option can outrank the final decision, and both modes can return
+unrelated results when no answer exists.
 
 ### llama.cpp example
 
@@ -118,15 +118,36 @@ ratio after the encoder argument:
 
 The left number weights keyword search and the right number weights
 semantic search. Each must be an integer from 1 to 100. The default is
-`1:1` unless the library sets `weights`. Each hybrid collection ranks up
-to 100 sources per method and sums
-`weight / (60 + rank)` for each method that found the source. Changing
-the ratio can change both the source order and the excerpt shown first.
-Higher vector weights helped [cross-language searches](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source)
-in a small test but moved some exact identifiers down the list. If the
-results are weak, try the original language. When you find the right
-conversation but miss the answer, use `explore-all` with the same query
-to see nearby messages and a second match.
+`1:1` unless the library sets `weights`. Changing the ratio can change
+both the source order and the excerpt shown first. Start with `1:1`.
+Try a higher vector weight if [cross-language searches](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source)
+often miss the source. Check exact identifiers too.
+
+If none of the hits fit, try fewer, more distinctive words. Use the
+original language if you know it. When the conversation looks right
+but the answer is missing, repeat the query with `explore-all` to see
+nearby messages and a second match. The encoder receives the original
+query once. Harkback doesn't translate it or call a generative model.
+
+### How results are ordered
+
+Each method ranks up to 100 sources in a collection. The usual score
+is the sum of `weight / (60 + rank)` across methods that found a source
+(reciprocal rank fusion).
+
+For manual searches in **one collection** with two or more plain terms
+and at least as much vector as keyword weight, each method instead
+scales its scores from 0 to 1 before weighting and adding them. A tied
+list gives each hit full weight. Compounds such as hyphenated codes
+keep reciprocal rank fusion.
+
+With either method, a multi-clause query can surface a source that
+ranked first by cosine but had no keyword match. Harkback checks up to
+20 candidates. If the first two vector ranks are present and the winner
+has a positive, untied score, it moves to the front. When the vector
+runner-up also leads on keywords, Harkback only brings the vector winner
+onto the page if it was missing. Quoted phrases, operators and
+keyword-heavy searches skip this step.
 
 For manual searches across two or more vector collections, a weak match
 can rank first in a small collection. To compare match strength across
@@ -139,8 +160,17 @@ weight is at least the keyword weight:
 2. Set `score` to cosine similarity. Add 0.04 when the same passage also
    ranks in the collection's first three keyword matches. A source without
    vector evidence gets −1. The bonus can take the score above 1.
-3. Return the best five across the library. Break ties by the original
-   fusion score (`local_score`), then collection name and source ID.
+3. Break ties by the original fusion score (`local_score`), then
+   collection name and source ID. Keep the first four results.
+4. For 2–16 plain terms, if a collection appears twice in the first
+   five, consider one assistant-only passage from an unrepresented
+   collection. Its gap below fifth place must be no larger than the
+   gap from first to fifth. It can take fifth place only if its source
+   leads its collection by cosine and a separate, earlier
+   [user passage supports the match](library.md#find-passages).
+
+Use the returned order. Scores describe the underlying matches, so they
+can be out of order after these checks. They aren't probabilities.
 
 Single words, standalone quoted phrases and keyword-heavy queries keep
 the local fusion order. [Mixed libraries](#hybrid-conversations-and-keyword-only-notes)

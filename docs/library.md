@@ -59,8 +59,9 @@ gap. If the evidence settles the next step, answer directly.
 You can add these [optional instructions](../examples/agent-instructions.md)
 to your agent. [See how we tested them](../bench/agent-recall.md#after-inspection).
 
-If a search misses the original, try a few distinctive words in the
-[language of the earlier conversation](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source).
+If none of the results fit, retry with fewer, more distinctive words.
+Use the [original language](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source)
+if you know it.
 
 ## Find passages
 
@@ -77,25 +78,44 @@ an assistant reply can include `earlier_user`. This fragment comes from
 the same conversation, with its own `parts` and `ordinal`. Read the cited
 message with `--context` and [check for later decisions](#check-for-later-decisions).
 
-Harkback checks up to 64 earlier matches per hit. It skips passages
-already shown and requires two distinct query terms in the user's own
-words. Less frequent terms carry more weight. `find` prefers a fragment
-with a distinctive term. Otherwise it checks the highest-scoring
+Harkback checks up to 64 earlier keyword matches per hit. It skips
+passages already shown and requires two distinct query terms in the
+user's own words. Less frequent terms carry more weight. `find` prefers
+a fragment with a distinctive term. Otherwise it checks the highest-scoring
 combination of common words. The combination must itself be rare and
 carry at least as much weight as the rarest query term. If the winning
 passage has a distinctive match, `find` can fall back to the immediately
 preceding passage among those checked.
 
 Distinctiveness depends on the other passages in that collection, so a
-common word in a less represented language can still qualify. The daemon
-can skip this extra search when it needs the remaining time to reply.
+common word in a less represented language can still qualify.
+
+In [hybrid search](search.md#how-results-are-ordered), the strongest
+vector match can be an assistant reply in another language. If all
+collections have vectors and the vector weight is at least the keyword
+weight, Harkback can reuse the query vector to look for earlier evidence.
+It does this when the winning passage contains only the assistant's
+words and no earlier keyword match qualifies.
+
+The earlier passage must contain only the user's words and beat the
+next source by cosine. Among strong matches, words shared with the reply
+help select the fragment. The same check can qualify a reply for the
+fifth slot across collections. A fragment already visible elsewhere in
+the hit isn't repeated in `earlier_user`.
+
+The daemon can skip optional citations near its deadline. If a check
+needed for ranking can't finish, the search fails.
+
 If the first search found a reply but missed the original question,
 [try the same query](../bench/retrieval.md#does-an-earlier-user-message-help)
 with `explore-all`. It also accepts common matches.
 
-If the keyword parser rejects an unquoted query such as `/train`, both
-commands retry once with literal keywords and set `literal: true`. The limit
-is 4,096 bytes and 256 distinct terms. A valid query with no hits stays empty.
+In keyword mode, if the parser rejects an unquoted query such as `/train`,
+both commands retry once with literal keywords and set `literal: true`.
+The limit is 4,096 bytes and 256 distinct terms. A valid query with no
+hits stays empty. In hybrid mode, a rejected plain query can be retried
+without standalone Unicode punctuation such as `«` and `»`. This only
+changes keyword parsing. The encoder receives the original text.
 
 ## Read the source
 

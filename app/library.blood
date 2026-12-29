@@ -188,6 +188,55 @@ priv fn parse_library_query(query: str) -> tallyho.Query fails { tallyho.Error }
     tallyho.parse_with_options(text[0..end], tallyho.ParseOptions { punctuation: true })?
 }
 
+// Keep lexical-only parsing and its literal fallback unchanged. A manual
+// hybrid request still embeds the original text, including punctuation.
+priv fn parse_hybrid_query(query: str) -> tallyho.Query fails { tallyho.Error } {
+    if query.len() > 4096 { fail .Invalid }
+    parse_library_query(query) catch {
+        tallyho.Error.Invalid => {
+            let cleaned = without_separators(query)?
+            let parsed = parse_library_query(cleaned)?
+            if !plain_clauses(parsed, true) { fail tallyho.Error.Invalid }
+            // Inside groups Tallyho moves occurrences into nodes. Only
+            // positive alternatives (implicit or explicit OR) are safe.
+            if (parsed.nodes.any { n => (n.kind != "leaf" && n.kind != "or") || n.minimum != 1 || n.boost != 1.0 }) {
+                fail tallyho.Error.Invalid
+            }
+            move parsed
+        },
+        e => fail e,
+    }
+}
+
+// A typographic delimiter separated by spaces has no searchable runs.
+// Retry only a syntax failure. Preserve ASCII operators and never rewrite
+// the contents of quoted phrases or regular expressions.
+priv fn without_separators(text: str) -> str fails { tallyho.Error } {
+    if text.contains("\"") || text.contains("/") { fail .Invalid }
+    let out = ""
+    let start: u64 = 0
+    let keep = false
+    let removed = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = std.text.decode_char(text, i)
+        // A singleton group can erase a leading sign in the parse tree.
+        if (c.c == '+' || c.c == '-') && (i == start || text.byte(i - 1) == '(' || text.byte(i - 1) == ')') {
+            fail tallyho.Error.Invalid
+        }
+        if std.text.is_whitespace(c.c) {
+            if i > start && !keep { removed = true } else { out.push(text[start..i]) }
+            out.push(text[i..i + c.len])
+            start = i + c.len
+            keep = false
+        } else if c.len == 1 || std.text.is_alphanumeric(c.c) { keep = true }
+        i += c.len
+    }
+    if i > start && !keep { removed = true } else { out.push(text[start..i]) }
+    if !removed || out.trim().is_empty() { fail .Invalid }
+    move out
+}
+
 // A pasted path can start a regex or leave an operator without an
 // operand. Retry only rejected keywords, never a valid zero-hit query,
 // a malformed quoted phrase, or an index/transport failure.
@@ -226,13 +275,14 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     if query.trim().is_empty() || query.len() > 4096 { fail tallyho.Error.Invalid }
     let mixed = !encoder.space.is_empty() && (lib.sources.any { s => s.lexical_only })
     if mixed && (semantic || !(lib.sources.any { s => !s.lexical_only })) { fail tallyho.Error.Unsupported }
-    let request = tallyho.PassageQuery { scope: "local", k: 5, context: if explore { 1 } else { 0 }, second_match: explore,
+    let request = tallyho.PassageQuery { scope: "local", k: LIBRARY_HITS, context: if explore { 1 } else { 0 }, second_match: explore,
                                          lexical_weight: weights.lexical, vector_weight: weights.vector }
     let literal: Option<bool> = .None
-    if !semantic && !suggesting {
+    if !semantic && !suggesting && !encoder.space.is_empty() {
+        request.lexical = parse_hybrid_query(query)?
+    } else if !semantic && !suggesting {
         request.lexical = parse_library_query(query) catch {
             tallyho.Error.Invalid => {
-                if !encoder.space.is_empty() { fail tallyho.Error.Invalid }
                 literal = .Some(true)
                 literal_keywords(query)?
             },
@@ -241,9 +291,8 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     }
     // A collection's first result can be a weak match across the library.
     // Keep local fusion for single clauses and keyword-heavy searches.
-    let rerank = !encoder.space.is_empty() && !semantic && !suggesting && !mixed && lib.sources.len() > 1 &&
-                 weights.vector >= weights.lexical && request.lexical.clauses.len() > 1
-    if rerank { request.k = 20 }
+    let hybrid = !encoder.space.is_empty() && !semantic && !suggesting && !mixed && comparable_branches(request)
+    let rerank = hybrid && lib.sources.len() > 1
     let words = Set.new<str>()
     if mixed || suggesting {
         for token in tallyho.tokenize(query, tallyho.Tokenizer {})? {
@@ -258,8 +307,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
     }
     let earlier = Set.new<str>()
     if !suggesting && !semantic && literal.is_none() && request.lexical.clauses.len() >= 2 &&
-       request.lexical.clauses.len() <= 16 && request.lexical.nodes.is_empty() && request.lexical.ranges.is_empty() &&
-       !(request.lexical.clauses.any { c => c.kind != "term" || c.occur != "should" || !c.field.is_empty() || c.boost != 1.0 }) {
+       request.lexical.clauses.len() <= 16 && request.lexical.nodes.is_empty() && plain_clauses(request.lexical) {
         for clause in request.lexical.clauses {
             for token in tallyho.tokenize(clause.text, tallyho.Tokenizer {})? {
                 let _ = earlier.insert_str_view(token.text)
@@ -267,6 +315,11 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         }
     }
     let enrich = earlier.len() >= 2 && earlier.len() <= 16
+    let preserve = hybrid && preserve_semantic(request, query)
+    if rerank { request.k = HYBRID_WINDOW }
+    else if preserve { local_window(mut request) }
+    let local_limit: Option<u64> = if preserve && !rerank { .Some(LIBRARY_HITS) } else { .None }
+    let leaders = Map.new<str, Leader>()
     let lexical = request.clone()
     lexical.second_match = true
     let results = Results {}
@@ -298,10 +351,15 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             }
         }
         let at = reader_for(mut readers, item.cache)?
+        let started = if preserve && context.deadline != std.u64.MAX { std.perf.now_ns() } else { 0 }
         let page = if mixed && item.lexical_only {
             search_index(readers[at].index, state, lexical, false)?
         } else {
-            search_index(readers[at].index, state, request, rerank)?
+            search_index(readers[at].index, state, request, rerank || preserve)?
+        }
+        if preserve && vector_leader(mut page, local_limit) is .Some(leader) {
+            if started != 0 { leader.search_ns = std.perf.now_ns() - started }
+            leaders.insert(item.name.clone(), move leader)
         }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
@@ -338,7 +396,70 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             close_reader(readers.swap_remove(at) catch { _ => fail tallyho.Error.Corrupt })
         }
     }
-    results.hits.sort_by { a, b =>
+    if local_limit.is_none() { sort_matches(mut results.hits) }
+    if suggesting { return move results }
+    let out = Results { literal, hits: move results.hits }
+    // Corroboration is part of ranking. Complete it before spending any
+    // time on optional citations, regardless of the requested context.
+    if preserve && rerank && enrich && unseen_reply(out.hits, leaders) is .Some(i) {
+        let .Some(v) = request.embedding else { fail tallyho.Error.Corrupt }
+        let .Some(leader) = leaders.get_view(out.hits[i].library) else { fail tallyho.Error.Corrupt }
+        for item in lib.sources {
+            if item.name != out.hits[i].library { continue }
+            let visited = with_snapshot(item, readers, reopen, publications) { index =>
+                out.hits[i].earlier_user = semantic_earlier(index, out.hits[i], v, leader, context.deadline)?
+            }?
+            if !visited { fail tallyho.Error.Uncertain }
+            if out.hits[i].earlier_user.is_some() { out.hits.swap(LIBRARY_HITS - 1, i) }
+            break
+        }
+    }
+    out.hits.truncate(LIBRARY_HITS)
+    if enrich {
+        let deadline = lookback_deadline(context.deadline)
+        for item in lib.sources {
+            if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { break }
+            if !(out.hits.any { h => h.library == item.name && h.earlier_user.is_none() && has_reply(h) }) { continue }
+            let _ = with_snapshot(item, readers, reopen, publications) { index =>
+                add_earlier(index, mut out, item.name, earlier, explore, deadline, leaders, request.embedding)?
+            }?
+        }
+    }
+    for hit in mut out.hits {
+        if hit.earlier_user is .Some(p) && visible_earlier(hit, p.ordinal) { hit.earlier_user = .None }
+    }
+    move out
+}
+
+// A daemon reuses the query's exact reader. A multi-collection CLI
+// search keeps only one open at a time. Only an optional citation may
+// be skipped when the original snapshot is no longer available.
+priv fn with_snapshot(item: Collection, readers: Vec<Reader>, reopen: bool, publications: Map<str, Publication>,
+                      visit: tallyho.Index -> () fails E) -> bool
+    needs { std.sys.Fs } fails { tallyho.Error, E } {
+    if !reopen {
+        for reader in readers {
+            if reader.root == item.cache { visit(reader.index)?; return true }
+        }
+        return false
+    }
+    let .Some(prior) = publications.get_view(item.name) else { return false }
+    let path = "${item.cache}/index/CURRENT"
+    if (try std.sys.Fs.stat(path)).ok() != .Some(prior.current) { return false }
+    let index = tallyho.open_index("${item.cache}/index") catch {
+        tallyho.Error.Io | tallyho.Error.Uncertain | tallyho.Error.Limit | tallyho.Error.Missing => return false,
+        e => fail e,
+    }
+    defer tallyho.close(move index)
+    if tallyho.stats(index).generation != prior.generation || (try std.sys.Fs.stat(path)).ok() != .Some(prior.current) {
+        return false
+    }
+    visit(index)?
+    true
+}
+
+priv fn sort_matches(mut hits: Vec<Match>) {
+    hits.sort_by { a, b =>
         if a.score > b.score { .Less } else if a.score < b.score { .Greater }
         else if a.matched_terms is .Some(n) {
             // Prefer a source found by both methods when coverage ties.
@@ -351,44 +472,6 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         } else if a.local_score > b.local_score { .Less } else if a.local_score < b.local_score { .Greater }
         else if a.library != b.library { a.library.cmp(b.library) } else { a.source.cmp(b.source) }
     }
-    if suggesting { return move results }
-    let out = Results { literal }
-    for hit in move results.hits {
-        if out.hits.len() == 5 { break }
-        out.hits.push(move hit)
-    }
-    if enrich {
-        let deadline = lookback_deadline(context.deadline)
-        // Only enrich the final five. Reuse the daemon's exact snapshot.
-        // A multi-collection CLI search keeps one index open at a time:
-        // reopen only winning collections and skip a changed generation.
-        for item in lib.sources {
-            if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { break }
-            if !(out.hits.any { h => h.library == item.name && has_reply(h) }) { continue }
-            if reopen {
-                let .Some(prior) = publications.get_view(item.name) else { continue }
-                let path = "${item.cache}/index/CURRENT"
-                if (try std.sys.Fs.stat(path)).ok() != .Some(prior.current) { continue }
-                let index = tallyho.open_index("${item.cache}/index") catch {
-                    tallyho.Error.Io | tallyho.Error.Uncertain | tallyho.Error.Limit | tallyho.Error.Missing => continue,
-                    e => fail e,
-                }
-                defer tallyho.close(move index)
-                if tallyho.stats(index).generation == prior.generation &&
-                   (try std.sys.Fs.stat(path)).ok() == .Some(prior.current) {
-                    add_earlier(index, mut out, item.name, earlier, explore, deadline)?
-                }
-            } else {
-                for reader in readers {
-                    if reader.root == item.cache {
-                        add_earlier(reader.index, mut out, item.name, earlier, explore, deadline)?
-                        break
-                    }
-                }
-            }
-        }
-    }
-    move out
 }
 
 priv const SYNC_UNCERTAIN: str = "sync could not be confirmed; retry sync"

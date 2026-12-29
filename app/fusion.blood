@@ -34,8 +34,79 @@ priv struct SearchPage {
     hits: Vec<SearchHit> = []
 }
 
+priv const LIBRARY_HITS: u64 = 5
+priv const HYBRID_WINDOW: u64 = 20
+
 priv fn keep_candidate(rank: u64, vector: Option<tallyho.PassageEvidence>) -> bool {
-    rank <= 5 || (vector is .Some(v) && v.rank <= 5)
+    rank <= LIBRARY_HITS || (vector is .Some(v) && v.rank <= LIBRARY_HITS)
+}
+
+priv fn plain_clauses(query: tallyho.Query, compounds: bool = false) -> bool {
+    query.ranges.is_empty() && !query.clauses.is_empty() &&
+        !(query.clauses.any { c => (c.kind != "term" && !(compounds && c.kind == "phrase")) ||
+                                   c.occur != "should" || !c.field.is_empty() || c.boost != 1.0 })
+}
+
+priv fn comparable_branches(q: tallyho.PassageQuery) -> bool {
+    q.vector_weight >= q.lexical_weight && q.lexical.clauses.len() > 1
+}
+
+priv fn preserve_semantic(q: tallyho.PassageQuery, text: str) -> bool {
+    // Tallyho represents punctuation inside a compound as a phrase too.
+    q.lexical.nodes.is_empty() && plain_clauses(q.lexical, !text.contains("\""))
+}
+
+// Compare the strength of ordinary matches within each branch. Keep
+// rank fusion for compounds, whose punctuation can distinguish two IDs.
+priv fn local_window(mut q: tallyho.PassageQuery) {
+    q.k = HYBRID_WINDOW
+    if plain_clauses(q.lexical) { q.fusion = .Relative }
+}
+
+priv struct Leader { source: str, runner_up: f64, search_ns: u64 = 0 }
+
+// A source found only by meaning gets no second vote in rank fusion.
+// Prefer it unless the keyword winner is also the next vector match.
+// Never infer a lead if either of the first two ranks is missing.
+priv fn vector_leader(mut page: SearchPage, local_limit: Option<u64>) -> Option<Leader> {
+    let first: Option<u64> = .None
+    let second: Option<u64> = .None
+    for i in 0..page.hits.len() {
+        let .Some(v) = page.hits[i].vector else { continue }
+        if v.rank == 1 { first = .Some(i) }
+        if v.rank == 2 { second = .Some(i) }
+    }
+    let .Some(a) = first else { return .None }
+    let .Some(b) = second else { return .None }
+    let .Some(best) = page.hits[a].vector else { return .None }
+    let .Some(next) = page.hits[b].vector else { return .None }
+    if best.score <= next.score || best.score <= 0.0 { return .None }
+    let leader = Leader { source: page.hits[a].source.clone(), runner_up: next.score }
+    if local_limit is .Some(k) && k > 0 && page.hits[a].lexical.is_none() {
+        let agreement = page.hits[b].lexical is .Some(l) && l.rank == 1
+        let to = if agreement { k - 1 } else { 0 }
+        let at = a
+        while at > to { page.hits.swap(at, at - 1); at -= 1 }
+    }
+    .Some(move leader)
+}
+
+// Give one unrepresented collection a chance to supply the original
+// user account behind a reply. Do not discard the fifth hit on the
+// strength of the reply alone, or cross a large drop in score.
+priv fn unseen_reply(hits: Vec<Match>, leaders: Map<str, Leader>) -> Option<u64> {
+    if hits.len() <= LIBRARY_HITS { return .None }
+    let seen = Set.new<str>()
+    for i in 0..LIBRARY_HITS { let _ = seen.insert_str_view(hits[i].library) }
+    if seen.len() == LIBRARY_HITS { return .None }
+    let last = hits[LIBRARY_HITS - 1].score
+    for i in LIBRARY_HITS..hits.len() {
+        let hit = hits[i]
+        if last - hit.score > hits[0].score - last { break }
+        if seen.contains(hit.library) || !has_reply(hit) || has_user(hit) { continue }
+        if leaders.get_view(hit.library) is .Some(leader) && leader.source == hit.source { return .Some(i) }
+    }
+    .None
 }
 
 // Only reward keywords in the vector's own passage.

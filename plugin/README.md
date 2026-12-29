@@ -63,7 +63,9 @@ chat after ranking. For missing messages in this chat, use
 `opencode.session.read` or the [message API](https://opencode.ai/docs/build/api).
 
 Search again when a new finding makes earlier constraints relevant.
-If the results are weak, retry in the [original language](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source).
+If none of the hits fit, try fewer, more distinctive words. Use the
+[original language](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source)
+if you know it.
 If only a reply matches, use `memory_explore` to see nearby messages.
 
 In lexical and hybrid modes, a search with

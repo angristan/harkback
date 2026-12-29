@@ -220,11 +220,23 @@ priv fn search(root: str, query: str, encoder: Encoder, semantic: bool, explore:
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let q = tallyho.PassageQuery { scope: "local", context: if explore { 1 } else { 0 }, k: 3, second_match: explore,
                                    lexical_weight: weights.lexical, vector_weight: weights.vector }
-    if !semantic { q.lexical = tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })? }
-    retrieve(root, query, encoder, move q)?
+    if !semantic {
+        q.lexical = if encoder.space.is_empty() {
+            tallyho.parse_with_options(query, tallyho.ParseOptions { punctuation: true })?
+        } else { parse_hybrid_query(query)? }
+    }
+    let preserve = !semantic && !encoder.space.is_empty() && comparable_branches(q) && preserve_semantic(q, query)
+    let limit = q.k
+    if preserve { local_window(mut q) }
+    let page = retrieve(root, query, encoder, move q, preserve)?
+    if preserve {
+        let _ = vector_leader(mut page, .Some(limit))
+        page.hits.truncate(limit)
+    }
+    move page
 }
 
-priv fn retrieve(root: str, query: str, encoder: Encoder, move q: tallyho.PassageQuery) -> SearchPage
+priv fn retrieve(root: str, query: str, encoder: Encoder, move q: tallyho.PassageQuery, rerank: bool = false) -> SearchPage
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
     let state = saved(root)?
     if state.adapter.is_empty() { fail .Uncertain }
@@ -234,7 +246,7 @@ priv fn retrieve(root: str, query: str, encoder: Encoder, move q: tallyho.Passag
         return SearchPage { generation: 0, scope: "local", candidates: 0, exact_fallback: false }
     }
     if !encoder.space.is_empty() { q.embedding = .Some(query_embedding(encoder, query)?) }
-    lookup(root, state, q)?
+    lookup(root, state, q, rerank)?
 }
 
 priv fn run(args: Vec<str>) -> u8

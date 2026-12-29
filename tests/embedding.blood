@@ -341,8 +341,209 @@ test "manual hybrid search recovers a vector winner buried under five local keyw
         assert automatic.hits.len() == 6 && automatic.hits[0].library == "small"
         assert !(automatic.hits.any { h => h.library == "large" && h.source == "trip.md" })
         let only = Library { sources: [large.clone()] }
-        let local = find_all(only, query, gemma(1234), false, false, weights)?
-        assert local.hits.len() == 5 && !(local.hits.any { h => h.source == "trip.md" })
+        for explore in [false, true] {
+            http.ClientStubCtrl.clear_requests()
+            let local = find_all(only, query, gemma(1234), false, explore)?
+            let direct = search(large.cache, query, gemma(1234), false, explore)?
+            assert http.ClientStubCtrl.request_count() == 2
+            // The lexical winner is also the vector runner-up. Keep it
+            // first while rescuing the vector winner on both page sizes.
+            assert local.hits.len() == 5 && local.hits[4].source == "trip.md"
+            assert direct.hits.len() == 3 && direct.hits[2].source == "trip.md"
+            assert direct.hits[0].lexical is .Some(l) && l.rank == 1
+            assert direct.hits[0].vector is .Some(v) && v.rank == 2
+            assert local.hits[0].source == direct.hits[0].source
+            // With a larger vector weight, relative fusion itself
+            // places the only positive cosine ahead of the tied terms.
+            let weighted = find_all(only, query, gemma(1234), false, explore, weights)?
+            assert weighted.hits[0].source == "trip.md" && weighted.hits[0].score == 8.0
+            assert search(large.cache, query, gemma(1234), false, explore, weights)?.hits[0].source == "trip.md"
+            let compound = search(large.cache, "sleeper-train schedule", gemma(1234), false, explore, weights)?
+            assert compound.hits[0].source == "0.md" && compound.hits[2].source == "trip.md"
+        }
+        for text in ["\"sleeper\" train", "sleeper", "+sleeper train", "sleeper train*"] {
+            let local = find_all(only, text, gemma(1234), false, false, weights)?
+            assert !(local.hits.any { h => h.source == "trip.md" })
+        }
+        let keywords = find_all(only, query, gemma(1234), false, false, parse_weights("2:1")?)?
+        assert !(keywords.hits.any { h => h.source == "trip.md" })
+    }
+}
+
+test "a vector-only winner needs a positive lead with both ranks present" {
+    let first = SearchHit {
+        id: "a", source: "a", score: 0.2, passage: tallyho.PassageChunk { ordinal: 0, text: "a", parts: [] },
+        vector: .Some(tallyho.PassageEvidence { rank: 2, ordinal: 0, score: 0.5, contribution: 0.1 }),
+        lexical: .Some(tallyho.PassageEvidence { rank: 3, ordinal: 0, score: 1.0, contribution: 0.1 })
+    }
+    let second = SearchHit {
+        id: "b", source: "b", score: 0.11, passage: tallyho.PassageChunk { ordinal: 0, text: "b", parts: [] },
+        vector: .Some(tallyho.PassageEvidence { rank: 1, ordinal: 0, score: 0.8, contribution: 0.11 }), lexical: .None
+    }
+    let page = SearchPage { generation: 1, scope: "local", candidates: 2, exact_fallback: false }
+    page.hits = [second.clone()]
+    assert vector_leader(mut page, .Some(3)).is_none()
+    page.hits = [first.clone(), second.clone()]
+    assert vector_leader(mut page, .None) is .Some(leader) && leader.source == "b" && leader.runner_up == 0.5
+    assert page.hits[0].source == "a"
+    assert vector_leader(mut page, .Some(3)).is_some()
+    assert page.hits[0].source == "b"
+    second.lexical = first.lexical
+    page.hits = [first.clone(), second.clone()]
+    assert vector_leader(mut page, .Some(3)).is_some() && page.hits[0].source == "a"
+    second.lexical = .None
+    for score in [0.5f64, 0.0, -0.1] {
+        let next: f64 = if score == 0.5 { score } else { -0.2 }
+        first.vector = .Some(tallyho.PassageEvidence { rank: 2, ordinal: 0, score: next, contribution: 0.1 })
+        second.vector = .Some(tallyho.PassageEvidence { rank: 1, ordinal: 0, score, contribution: 0.11 })
+        page.hits = [first.clone(), second.clone()]
+        assert vector_leader(mut page, .Some(3)).is_none() && page.hits[0].source == "a"
+    }
+}
+
+test "standalone Unicode separators leave compounds and query syntax intact" {
+    let original = "rail «\u{202F}night-train\u{00A0}» (rouge bleu)"
+    assert std.json.encode(parse_hybrid_query(original)?) ==
+           std.json.encode(parse_library_query("rail night-train (rouge bleu)")?)
+    assert std.json.encode(parse_hybrid_query("旅 船 。")?) == std.json.encode(parse_library_query("旅 船")?)
+    assert parse_hybrid_query("a « b »")?.clauses.len() == 2
+    assert std.json.encode(parse_hybrid_query("a « (b OR c) »")?) == std.json.encode(parse_library_query("a (b OR c)")?)
+    assert (try parse_library_query("a « b »")).is_err()
+    assert parse_hybrid_query("a \"b « c »\"")?.clauses[1].text == "b « c »"
+    for text in ["« »", "« * »", "a « /b", "« \"a", "a « b )", "a « OR", "a « +b", "a « field:b",
+                 "a « (+b)", "a « (-b c)", "a « NOT b", "a « b AND c", "a « (b OR -c)", "a « (b c)^2"] {
+        assert (try parse_hybrid_query(text)).is_err()
+    }
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let oversized = "a${std.text.repeat(" ", 65536)}"
+        assert (try parse_hybrid_query(oversized)) is .Err(.Invalid)
+        let _ = search("", oversized, Encoder {}, false) catch {
+            tallyho.Error.Limit => return,
+            e => fail e,
+        }
+        assert false
+    }
+}
+
+// With [1, 0] as the query, larger second coordinates give lower cosine.
+// The first five hits all come from one collection. Its fifth hit is
+// close to a reply in a different collection.
+priv fn evidence_index(root: str, name: str, encoder: Encoder, move sources: Vec<tallyho.PassageSource>,
+                       distances: Vec<f64>) -> Collection needs { std.sys.Fs } fails { tallyho.Error, std.sys.IoError } {
+    let item = Collection { name: name.clone(), cache: "$root/$name", source: "$root/$name.db", adapter: "$root/adapter" }
+    std.sys.Fs.create_dir(item.cache)?
+    std.sys.Fs.write(item.source, [])?
+    let batch = tallyho.PassageBatch { scope: "local", model: encoder.space.clone(), dimensions: 2,
+                                       storage: encoder.storage, sources: move sources }
+    let .Some(plan) = tallyho.plan_passages("${item.cache}/index", batch)? else { fail tallyho.Error.Invalid }
+    let vectors: Vec<Vec<f64>> = []
+    for input in tallyho.passage_plan(plan).inputs {
+        let i = std.text.parse_u64(input.source) catch { _ => fail tallyho.Error.Invalid }
+        vectors.push([1.0, distances[i + input.ordinal]])
+    }
+    assert vectors.len() == distances.len()
+    let .Some(receipt) = tallyho.publish_passages(move plan, vectors)? else { fail tallyho.Error.Invalid }
+    save("${item.cache}/state.json", State {
+        adapter: digest("return {}"), database: std.sys.Fs.resolve(item.source)?, encoder: encoder.space.clone(),
+        generation: receipt.generation, manifest: manifest(item.cache)?
+    })?
+    move item
+}
+
+test "a close reply needs independent earlier user evidence to displace the last library result" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-corroboration")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/adapter", std.bytes.of_str("return {}"))?
+        let encoder = configured(Profile { port: 1234, model: "test", dimensions: 2 })?
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response {
+            model: "test", data: [Row { index: 0, embedding: [1.0, 0.0] }]
+        }))
+        let notes: Vec<tallyho.PassageSource> = []
+        for i in 0..5 {
+            notes.push(tallyho.PassageSource { id: "$i", messages: [
+                tallyho.PassageMessage { id: "n", role: "note", text: "horaires $i" }
+            ] })
+        }
+        let collection = evidence_index(root, "notes", encoder, move notes, [0.0, 0.2, 0.25, 0.35, 0.45])?
+        // The CLI reopens the ranked generation for corroboration. A
+        // stale generation must be distinguishable from a negative scan.
+        let publications = Map.new<str, Publication>()
+        let closed = Vec.new_linear<Reader>()
+        defer closed.drain_with(close_reader)
+        let visited = false
+        let missing = with_snapshot(collection, closed, true, publications) { _ => visited = true }?
+        assert !missing && !visited
+        let current = std.sys.Fs.stat("${collection.cache}/index/CURRENT")?
+        let generation = saved(collection.cache)?.generation
+        for expected in [generation + 1, generation] {
+            publications.insert(collection.name.clone(), Publication { generation: expected, current })
+            let opened = with_snapshot(collection, closed, true, publications) { _ => visited = true }?
+            assert opened == (expected == generation) && visited == opened
+        }
+        let account = "Départ en couchette, billet vert."
+        let conversations: Vec<tallyho.PassageSource> = [
+            tallyho.PassageSource { id: "0", messages: [
+                tallyho.PassageMessage { id: "off", role: "user", text: "Autre sujet." },
+                tallyho.PassageMessage { id: "mixed", role: "user", text: "Billet ?" },
+                tallyho.PassageMessage { id: "other", role: "assistant", text: "Départ en couchette." },
+                tallyho.PassageMessage { id: "original", role: "user", text: account.clone() },
+                tallyho.PassageMessage { id: "reply", role: "assistant", text: "Départ en couchette. ${std.text.repeat("x ", 750)}" },
+                tallyho.PassageMessage { id: "later", role: "user", text: "Départ en couchette." }
+            ] },
+            tallyho.PassageSource { id: "5", messages: [
+                tallyho.PassageMessage { id: "rival", role: "user", text: "Billet bleu." }
+            ] }
+        ]
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        for supported in [true, false] {
+            // Both the mixed passage and the later user message outrank
+            // the original. Neither can corroborate an earlier account.
+            let rival = if supported { 1.0 } else { 0.52 }
+            let chat = evidence_index(root, "chat-$supported", encoder, conversations.clone(),
+                                      [0.52, 0.5, 0.57, 0.48, 0.49, rival])?
+            let lib = Library { sources: [collection.clone(), chat.clone()] }
+            let query = "overnight train"
+            for explore in [false, true] {
+                let verb = if explore { "explore-hybrid" } else { "find-hybrid" }
+                http.ClientStubCtrl.clear_requests()
+                let found = find_all(lib, query, encoder, false, explore)?
+                assert found.hits.len() == 5 && http.ClientStubCtrl.request_count() == 1
+                let full = SearchContext {}
+                let args: Vec<str> = [verb.clone(), query.clone()]
+                assert answer(lib, mut readers, args, encoder, mut full)? == std.json.encode(found)
+                assert http.ClientStubCtrl.request_count() == 2
+                let last = found.hits[4]
+                for i in 0..4 { assert found.hits[i].library == collection.name && found.hits[i].source == "$i" }
+                if supported {
+                    assert last.library == chat.name && last.passage.parts[0].message_id == "reply"
+                    if explore {
+                        assert last.earlier_user.is_none() && last.before[0].text == account
+                    } else {
+                        let .Some(p) = last.earlier_user else { assert false; return }
+                        assert p.ordinal == 2 && p.text == account && p.parts.len() == 1
+                        assert p.parts[0].message_id == "original" && p.parts[0].end == account.len()
+                        // Raise the competing score. The passage with the
+                        // most words in common now barely beats the rival.
+                        let .Some(v) = full.embedding else { assert false; return }
+                        let leader = Leader { source: last.source.clone(), runner_up: 0.86 }
+                        let at = reader_for(mut readers, chat.cache)?
+                        let prior = semantic_earlier(readers[at].index, last, v, leader, std.u64.MAX)?
+                        assert prior is .Some(u) && u.ordinal == 0
+                        leader.search_ns = SECOND
+                        let budget = std.perf.now_ns() + SEND_NS
+                        assert (try semantic_earlier(readers[at].index, last, v, leader, budget)) is .Err(.Limit)
+                    }
+                } else { assert last.library == collection.name }
+                let short = SearchContext { deadline: std.perf.now_ns() + SEND_NS - 1 }
+                let limited = std.json.decode<Results>(answer(lib, mut readers, args, encoder, mut short)?)?
+                assert limited.hits.len() == 5 && limited.hits[4].library == last.library
+                assert limited.hits[4].source == last.source && limited.hits[4].passage.ordinal == last.passage.ordinal
+                lib.sources.reverse()
+            }
+        }
     }
 }
 
@@ -450,6 +651,12 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
             assert http.ClientStubCtrl.request_count() == 1
             let body = Request { model: PROVIDER, input: ["task: search result | query: bicycle ?"] }
             assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(body) }
+            let punctuated = "« bicycle »"
+            let wrapped = SearchContext {}
+            http.ClientStubCtrl.clear_requests()
+            assert answer(lib, mut readers, [verb.clone(), punctuated.clone()], gemma(1234), mut wrapped)? == raw
+            let unmodified = Request { model: PROVIDER, input: ["task: search result | query: $punctuated"] }
+            assert http.ClientStubCtrl.requests()[0].body == http.ClientBody.Json { data: std.json.encode(unmodified) }
             assert (try find_all(lib, "?!", gemma(1234), false, explore)).ok().is_none()
             assert (try find_all(lib, "/bicycle", gemma(1234), false, explore)).ok().is_none()
             assert http.ClientStubCtrl.request_count() == 1

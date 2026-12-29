@@ -13,14 +13,14 @@ priv struct UpdateHit {
 @derive(std.Json)
 priv struct Updates { hits: Vec<UpdateHit> = [], truncated: bool = false }
 
-priv fn user_fragment(doc: tallyho.TypedDocument, name: str)
+priv fn user_fragment(doc: tallyho.TypedDocument, name: str, whole: bool = false)
     -> Option<UpdateHit> fails { tallyho.Error } {
     let parts = std.json.decode<Vec<tallyho.PassagePart>>(doc.stored) catch { _ => fail tallyho.Error.Corrupt }
     if parts.is_empty() { fail .Corrupt }
     // A user message always starts a passage; a split message may start
     // several. Don't let a reply supply even one missing term.
     let part = parts[0]
-    if part.role != "user" { return .None }
+    if part.role != "user" || (whole && parts.len() != 1) { return .None }
     let source = ""
     let ordinal = std.u64.MAX
     let body = ""
@@ -31,7 +31,7 @@ priv fn user_fragment(doc: tallyho.TypedDocument, name: str)
     }
     if source.is_empty() || ordinal == std.u64.MAX || part.end <= part.start { fail .Corrupt }
     let size = part.end - part.start
-    if size > body.len() || !body.is_char_boundary(size) { fail .Corrupt }
+    if size > body.len() || !body.is_char_boundary(size) || (whole && size != body.len()) { fail .Corrupt }
     let text = body[0..size]
     .Some(UpdateHit {
         library: name.clone(), source: move source,
