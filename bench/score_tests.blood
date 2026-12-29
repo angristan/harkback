@@ -449,11 +449,33 @@ test "rank uses one query vector and keeps literal, semantic and fused positions
         http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(response))
         let index = tallyho.open_index(root)?
         defer tallyho.close(move index)
-        let result = rank_question(index, "\"ferry\" ferry?", encoder)?
+        let result = rank_question(index, "\"ferry\" ferry?", encoder, 100)?
         assert result.keyword == ["0"]
         assert result.vector == ["2", "0"]
         assert result.balanced == ["0", "2"]
         assert result.hybrid == ["0", "2"]
         assert http.ClientStubCtrl.request_count() == 1
+        let input = std.json.decode<Checkpoint>("{\"documents\":[],\"query\":\"train\"}")?
+        assert input.depth == 50
+        let invalid: Option<Ranking> = try rank_question(index, "train", encoder, 51)
+        assert invalid.is_none()
+        assert http.ClientStubCtrl.request_count() == 1
+        let query = tallyho.Embedding { field: "dense", model: encoder.space.clone(), values: [1.0, 0.0] }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response { model: "test", data: [
+            Row { index: 0, embedding: [0.0, 1.0] }, Row { index: 1, embedding: [1.0, 0.0] }
+        ] }))
+        let long = std.text.repeat("train ", 300)
+        assert whole_sessions(encoder, ["Ferry", " ", long.clone()], query)? == ["2", "0"]
+        let doc = Request { model: "test", input: ["Ferry", move long] }
+        assert http.ClientStubCtrl.requests()[1].body == http.ClientBody.Json { data: std.json.encode(doc) }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response { model: "test", data: [
+            Row { index: 0, embedding: [1.0, 0.0] }, Row { index: 1, embedding: [1.0, 0.0] }
+        ] }))
+        let tied = Vec.filled<str>(11, "")
+        tied[2] = "one"
+        tied[10] = "two"
+        assert whole_sessions(encoder, tied, query)? == ["10", "2"]
     }
 }

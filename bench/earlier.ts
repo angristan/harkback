@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto"
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { opencode, withIndex, type Lookup, type Session } from "./capture"
 import { examples, longMemEval } from "./longmemeval"
-import { firstQuestion, locomo } from "./locomo-data"
+import { firstQuestion, locomo, parallelDialogs } from "./locomo-data"
+import { translatedQuestions } from "./translations"
 import { LookupError, readArgs } from "../plugin/lookup"
 import type { Hit as SearchHit } from "../plugin/recall"
 
@@ -90,8 +93,8 @@ export function manualEvidence(hits: Hit[], gold: string[], users = new Set<stri
 const lexical = ["find", "explore-all"] as const
 const commands = ["find", "find-hybrid", "explore-all", "explore-hybrid"] as const
 type Command = typeof commands[number]
-type Measure = "primary" | "enriched" | "enrichedComplete"
-type Outcome = { first: boolean; digest: string } & Pick<ReturnType<typeof manualEvidence>, Measure>
+type Measure = "primary" | "enriched" | "enrichedComplete" | "sourceFirst" | "sourceAny" | "sourceAll"
+type Outcome = { first: boolean; digest: string; order: string } & Record<Measure, number>
 type Run = {
   binary: string
   totals: Record<string, Record<string, number>>
@@ -101,7 +104,7 @@ type Run = {
 
 // Compare the same questions in dataset order. Recovered means the broader
 // command returned evidence on a question lost from the ordinary search.
-export function changes(before: number[], after: number[], explore: number[]) {
+export function changes(before: number[], after: number[], explore: number[], sizes?: number[]) {
   if (before.length !== after.length || after.length !== explore.length) throw Error("Unpaired replay")
   let gains = 0, losses = 0, recovered = 0
   for (const [i, hit] of before.entries()) {
@@ -111,15 +114,32 @@ export function changes(before: number[], after: number[], explore: number[]) {
       recovered += explore[i]
     }
   }
-  return { gains, losses, recovered }
+  if (!sizes) return { gains, losses, recovered }
+  // Many questions share a history. Report each history's net change
+  // so a large gain on one conversation can't hide losses on the rest.
+  let start = 0
+  const byHistory = sizes.map(n => {
+    const end = start + n
+    let net = 0
+    while (start < end) {
+      net += after[start] - before[start]
+      start++
+    }
+    return net
+  })
+  if (start !== before.length) throw Error("Unpaired histories")
+  return { gains, losses, recovered, byHistory }
 }
 
-type Question = { question: string; evidence: string[] }
+type Question = { question: string; evidence: string[]; original?: string; distinctKey?: string }
 type History = { sessions: Session[]; questions: Question[] }
 
-async function dialogs(path: string): Promise<History[]> {
+export async function dialogs(path: string, prompts?: string, histories?: string): Promise<History[]> {
   const data = await locomo(path)
-  return data.slice(2).map(({ conversation, qa }) => {
+  const input = histories ? await parallelDialogs(histories, data) : data.slice(2)
+  const labels = prompts ? await parallelDialogs(prompts, data) : data.slice(2)
+  return input.map(({ conversation }, i) => {
+    const { qa } = labels[i]
     const ids = new Set<string>()
     const sessions = Object.entries(conversation).flatMap(([id, turns]) => {
       if (!Array.isArray(turns)) return []
@@ -132,65 +152,162 @@ async function dialogs(path: string): Promise<History[]> {
       })
       return [{ id, title: "", messages }]
     })
-    const questions = qa.filter(q => q.category !== 5 && q.evidence.length && q.evidence.every(id => ids.has(id)))
+    // Deduplicate by the original wording so a translation cannot split
+    // or merge votes in the distinct-question sensitivity analysis.
+    const questions = qa.flatMap((q, j) => q.category !== 5 && q.evidence.length && q.evidence.every(id => ids.has(id))
+      ? [{ question: q.question, evidence: q.evidence, original: data[i + 2].qa[j].question }] : [])
     return { sessions, questions }
   })
 }
 
-// A separate check on real user/assistant roles. Keep both sides for search,
-// but evaluate only the labeled user turns. IDs encode positions, never labels.
-export function conversation(row: Parameters<typeof examples>[0]): History[] {
+// LoCoMo reuses session and message IDs. To search across histories,
+// qualify the IDs and labels together, leaving all indexed text alone.
+export function pool(histories: History[]): History {
+  const sessions: Session[] = [], questions: Question[] = []
+  for (const [i, history] of histories.entries()) {
+    const key = (id: string) => `${i}:${id}`
+    for (const s of history.sessions) {
+      sessions.push({ ...s, id: key(s.id), messages: s.messages.map(m => ({ ...m, id: key(m.id) })) })
+    }
+    for (const q of history.questions) {
+      // The same wording in another history can have different evidence.
+      questions.push({ ...q, evidence: q.evidence.map(key), distinctKey: key(q.original ?? q.question) })
+    }
+  }
+  return { sessions, questions }
+}
+
+// Index both sides. By default use the same user labels as the user-only
+// ranker. The separate all-roles check includes assistant-only questions.
+// In either case IDs encode positions, never labels.
+export function conversation(row: Parameters<typeof examples>[0], allRoles = false, original?: string): History[] {
   if (row.question_id.includes("_abs")) return []
   const { labels } = examples(row, "turn")
-  if (!labels.length) return []
-  const users: string[] = []
+  if (!allRoles && !labels.length) return []
+  const users: string[] = [], evidence: string[] = []
   const sessions = row.haystack_sessions.map((turns, i) => ({
     id: String(i), title: "",
-    messages: turns.map(({ role, content }, j) => {
+    messages: turns.map(({ role, content, has_answer }, j) => {
       if (role !== "user" && role !== "assistant") throw Error("Unexpected role")
       const id = `${i}-${j}`
       if (role === "user") users.push(id)
+      if (allRoles) {
+        const answer = row.haystack_session_ids[i].includes("answer")
+        if (answer ? typeof has_answer !== "boolean" : has_answer) throw Error("Inconsistent retrieval labels")
+        if (has_answer) evidence.push(id)
+      }
       return { id, user: role === "user", text: content }
     }),
   }))
-  return [{ sessions, questions: [{ question: row.question, evidence: labels.map(i => users[i]) }] }]
+  if (!allRoles) evidence.push(...labels.map(i => users[i]))
+  if (!evidence.length) return []
+  return [{ sessions, questions: [{ question: row.question, evidence, ...original && { original } }] }]
 }
 
 function run(binary: string): Run {
   return { binary, totals: {}, outcomes: {}, times: {} }
 }
 
-async function replay(binary: string, baseline: string | undefined, encoder: string | undefined, data: History[], verify: boolean) {
-  const before = baseline ? run(baseline) : undefined
+export function sourceEvidence(hits: { source: string }[], gold: string[], sources: Map<string, string>) {
+  const target = new Set<string>()
+  for (const id of gold) {
+    const source = sources.get(id)
+    if (!source) throw Error("Missing source label")
+    target.add(source)
+  }
+  if (!target.size) throw Error("Empty label set")
+  const returned = new Set(hits.map(h => h.source))
+  return {
+    sourceFirst: Number(target.has(hits[0]?.source)),
+    sourceAny: Number(hits.some(h => target.has(h.source))),
+    sourceAll: Number([...target].every(id => returned.has(id))),
+  }
+}
+
+// A session's partition is independent of its text, labels and position
+// in this run. Change the seed to test sensitivity to the assignment.
+export function partition(sessions: Session[], count: number, seed = "a") {
+  if (!Number.isInteger(count) || count < 1 || count > 32) throw Error("Expected 1–32 collections")
+  const groups = Array.from({ length: count }, () => [] as Session[])
+  for (const s of sessions) {
+    const id = createHash("sha256").update(`${seed}/${s.id}`).digest().readUInt32LE(0)
+    groups[id % count].push(s)
+  }
+  return groups
+}
+
+// A local rank can give very different matches identical scores. Count
+// only ties at the top of the returned page across two collections.
+export function tiedLeaders(hits: { library: string; score: number }[]) {
+  const [a, b] = hits
+  if (!b) return false
+  if (!Number.isFinite(a.score) || !Number.isFinite(b.score)) throw Error("Missing hybrid score")
+  return a.library !== b.library && a.score === b.score
+}
+
+function indexes(root: string, sessions: Session[], count: number, seed?: string) {
+  if (count === 1) return [opencode(root, sessions)]
+  return partition(sessions, count, seed).flatMap((group, i) => {
+    if (!group.length) return []
+    const name = `c${i}`, dir = join(root, name)
+    mkdirSync(dir)
+    return [{ ...opencode(dir, group), name }]
+  })
+}
+
+type Options = {
+  encoder?: string; weights?: string; baseline?: string; compareOriginal?: boolean; verify?: boolean
+  partitions: number; seed?: string
+}
+
+async function replay(binary: string, data: History[], options: Options) {
+  const { baseline, compareOriginal, encoder, verify, weights, partitions } = options
+  const before = compareOriginal ? run(binary) : baseline ? run(baseline) : undefined
   const after = run(binary)
+  const indexed: Record<number, number> = {}
   for (const [i, { sessions, questions }] of data.entries()) {
     const users = new Set(sessions.flatMap(s => s.messages.filter(m => m.user).map(m => m.id)))
-    // Build the index once. Alternate which release queries it first so
-    // neither version always inherits a warm filesystem or encoder.
+    const sources = new Map(sessions.flatMap(s => s.messages.map(m => [m.id, s.id] as const)))
+    // Alternate versions (or question languages) on the same index.
     const runs = before ? (i % 2 ? [after, before] : [before, after]) : [after]
-    let source: ReturnType<typeof opencode> | undefined
-    await withIndex(step => runs[step].binary, encoder, root => source ??= opencode(root, sessions), async (lookup, step) => {
+    let collections: ReturnType<typeof indexes> | undefined
+    const prepare = (root: string) => {
+      if (!collections) {
+        collections = indexes(root, sessions, partitions, options.seed)
+        indexed[collections.length] = (indexed[collections.length] ?? 0) + questions.length
+      }
+      return { collections, weights }
+    }
+    await withIndex(step => runs[step].binary, encoder, prepare, async (lookup, step) => {
       const { totals, outcomes, times } = runs[step]
       const seen = new Set<string>()
-      for (const { question, evidence } of questions) {
-        const first = firstQuestion(seen, question)
+      for (const { question, evidence, original, distinctKey } of questions) {
+        const first = firstQuestion(seen, distinctKey ?? original ?? question)
+        const prompt = compareOriginal && runs[step] === before ? original : question
+        if (!prompt) throw Error("Missing paired question")
+        const pages = new Map<boolean, string>()
         for (const command of encoder ? commands : lexical) {
           const counts = totals[command] ??= { n: 0, distinct: 0, rejected: 0 }
           counts.n++
           if (first) counts.distinct++
-          let result: (Hit & CitedHit)[]
+          let result: (Hit & CitedHit & { score: number })[]
           try {
             const start = performance.now()
-            result = (await lookup(command, [question])).hits
+            result = (await lookup(command, [prompt])).hits
             const samples = times[command] ??= []
             samples.push(performance.now() - start)
           } catch (error) {
-            // Score query syntax errors as misses. Abort on infrastructure errors.
+            // Count rejected queries as misses. Abort on infrastructure errors.
             if (!(error instanceof LookupError) || error.code !== "invalid_query") throw error
             counts.rejected++
             result = []
           }
-          const scores = manualEvidence(result, evidence, users)
+          const order = JSON.stringify(result.map(h => [h.library, h.source]))
+          const hybrid = command.endsWith("-hybrid")
+          if (hybrid && partitions > 1) counts.tiedLeaders = (counts.tiedLeaders ?? 0) + Number(tiedLeaders(result))
+          if (command.startsWith("find")) pages.set(hybrid, order)
+          else if (pages.get(hybrid) !== order) throw Error("Expansion changed the source order")
+          const scores = { ...manualEvidence(result, evidence, users), ...sourceEvidence(result, evidence, sources) }
           if (verify) {
             const reads = await verifyReads(lookup, result, sessions)
             for (const [k, n] of Object.entries(reads)) counts[k] = (counts[k] ?? 0) + n
@@ -202,7 +319,7 @@ async function replay(binary: string, baseline: string | undefined, encoder: str
             })) counts[name] = (counts[name] ?? 0) + count
           }
           const rows = outcomes[command] ??= []
-          rows.push({ ...scores, first, digest: primaryDigest(result) })
+          rows.push({ ...scores, first, order, digest: primaryDigest(result) })
           for (const [name, count] of Object.entries(scores)) {
             counts[name] = (counts[name] ?? 0) + count
           }
@@ -216,37 +333,64 @@ async function replay(binary: string, baseline: string | undefined, encoder: str
       for (const p of [50, 95]) totals[command][`p${p}Ms`] = samples[Math.ceil(samples.length * p / 100) - 1]
     }
   }
-  return { before, after }
+  return { before, after, indexed }
 }
 
 if (import.meta.main) {
   const { positionals, values } = parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true,
-    options: { encoder: { type: "string" }, baseline: { type: "string" }, "verify-reads": { type: "boolean" } },
+    options: { encoder: { type: "string" }, baseline: { type: "string" }, "verify-reads": { type: "boolean" },
+      questions: { type: "string" }, histories: { type: "string" }, weights: { type: "string" }, original: { type: "boolean" },
+      "compare-original": { type: "boolean" }, "all-roles": { type: "boolean" }, pool: { type: "boolean" },
+      collections: { type: "string" }, "partition-seed": { type: "string" } },
   })
-  const { encoder, baseline } = values
+  const { encoder, baseline, questions, histories, weights } = values
+  const compareOriginal = values["compare-original"]
+  const partitions = Number(values.collections ?? "1")
+  const seed = values["partition-seed"]
   const [binary, dataset, path] = positionals
-  if (positionals.length !== 3 || (dataset !== "locomo" && dataset !== "longmemeval") || baseline === "") {
-    throw Error("Usage: bun bench/earlier.ts /path/to/harkback locomo|longmemeval DATA [--encoder ENCODER] [--baseline CLI] [--verify-reads]")
+  if (positionals.length !== 3 || (dataset !== "locomo" && dataset !== "longmemeval") || baseline === "" ||
+      questions === "" || histories === "" || ((histories || values.pool) && dataset !== "locomo") ||
+      weights === "" || (weights && !encoder) ||
+      !Number.isInteger(partitions) || partitions < 1 || partitions > 32 ||
+      (seed !== undefined && (!seed.trim() || partitions === 1)) ||
+      (compareOriginal && (!questions || baseline || values.original)) ||
+      (values.original && (!questions || dataset !== "longmemeval")) || (values["all-roles"] && dataset !== "longmemeval")) {
+    throw Error("Usage: bun bench/earlier.ts /path/to/harkback locomo|longmemeval DATA [--questions FILE [--original | --compare-original]] [--histories FILE] [--pool] [--all-roles] [--collections N [--partition-seed SEED]] [--encoder ENCODER] [--weights L:V] [--baseline CLI] [--verify-reads]")
   }
-  const data = dataset === "locomo" ? await dialogs(path) : (await longMemEval(path)).flatMap(conversation)
-  const { before, after } = await replay(binary, baseline, encoder, data, !!values["verify-reads"])
+  let data: History[]
+  if (dataset === "locomo") data = await dialogs(path, questions, histories)
+  else {
+    const original = await longMemEval(path)
+    const rows = questions ? await translatedQuestions(original, questions, values.original) : original
+    const prompts = new Map(original.map(r => [r.question_id, r.question]))
+    data = rows.flatMap(row => conversation(row, values["all-roles"], prompts.get(row.question_id)))
+  }
+  const { before, after, indexed } = await replay(binary, values.pool ? [pool(data)] : data, {
+    baseline, encoder, weights, compareOriginal, verify: values["verify-reads"], partitions, seed,
+  })
+  const sizes = dataset === "locomo" ? data.map(d => d.questions.length) : undefined
   const compare = (find: Command, explore: Command) => {
     if (!before) return
     const compareField = (field: Measure, unique = false) => {
       const values = (run: Run, command: Command) => run.outcomes[command]
         .filter(row => !unique || row.first).map(row => row[field])
-      return changes(values(before, find), values(after, find), values(after, explore))
+      return changes(values(before, find), values(after, find), values(after, explore), unique ? undefined : sizes)
     }
     return {
+      sourceFirst: compareField("sourceFirst"), sourceAny: compareField("sourceAny"), sourceAll: compareField("sourceAll"),
       any: compareField("enriched"), all: compareField("enrichedComplete"), primary: compareField("primary"),
       distinct: { any: compareField("enriched", true), all: compareField("enrichedComplete", true) },
     }
   }
   console.log(JSON.stringify({
+    allRoles: values["all-roles"], pooled: values.pool, compareOriginal, questionsByCollections: indexed,
     baseline: before?.totals, current: after.totals,
     changedPrimary: before && Object.fromEntries((encoder ? commands : lexical).map(command => [
       command, before.outcomes[command].filter((r, i) => r.digest !== after.outcomes[command][i].digest).length,
+    ])),
+    changedSources: before && Object.fromEntries((encoder ? commands : lexical).map(command => [
+      command, before.outcomes[command].filter((r, i) => r.order !== after.outcomes[command][i].order).length,
     ])),
     keyword: compare("find", "explore-all"), hybrid: encoder ? compare("find-hybrid", "explore-hybrid") : undefined,
   }, null, 2))

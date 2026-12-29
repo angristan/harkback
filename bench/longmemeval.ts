@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto"
-import { rank } from "./rank"
+import { parseArgs } from "node:util"
+import { controlled, manualSearch } from "./controlled"
+import { translatedQuestions } from "./translations"
+import { rank, type Ranking } from "./rank"
 import { published } from "./published"
 
 type Turn = { role: string; content: string; has_answer?: boolean }
-type Question = { question_id: string; question_type: string; question: string; haystack_session_ids: string[]; haystack_sessions: Turn[][] }
+export type Question = {
+  question_id: string; question_type: string; question: string; answer_session_ids?: string[]
+  haystack_session_ids: string[]; haystack_sessions: Turn[][]
+}
 type Unit = "session" | "turn"
 
 export function examples(row: Question, unit: Unit) {
@@ -55,30 +61,59 @@ export async function longMemEval(path: string): Promise<Question[]> {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-if (import.meta.main) {
-  const args = Bun.argv.slice(2)
-  const external = args[0] === "--published"
-  const [binary, encoder, path, unit, ...files] = external
-    ? ["", "", args[1], "session", ...args.slice(2)] : args
-  if (!path || (unit !== "session" && unit !== "turn") || (external && !files.length) || (unit === "turn" && files.length)) {
-    throw Error("Usage: bun bench/longmemeval.ts /path/to/capture ENCODER DATA session [RANKINGS...] | /path/to/capture ENCODER DATA turn | --published DATA RANKINGS...")
-  }
-  const data = await longMemEval(path)
-  const comparisons = await Promise.all(files.map(file => published(data, file)))
+// Apply an encoder input limit to every method in the paired comparison.
+// Never split a UTF-8 character or send a label to the ranker.
+export function clipSession(text: string, limit: number) {
+  const bytes = Buffer.from(text)
+  let end = Math.min(bytes.length, limit)
+  while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--
+  return bytes.toString("utf8", 0, end)
+}
+
+type Evaluation = {
+  compare?: boolean
+  limit?: number
+  capture?: (documents: string[], question: string) => Promise<Ranking>
+  manual?: (documents: string[], question: string) => ReturnType<typeof manualSearch>
+  comparisons?: Awaited<ReturnType<typeof published>>[]
+}
+
+// Keep labels here. Both rankers receive only the same documents and
+// question, after any clipping and before published rankings are joined.
+export async function evaluate(data: Question[], unit: Unit, options: Evaluation) {
+  const { compare, limit, capture, manual, comparisons = [] } = options
   if (new Set(comparisons.map(p => p.name)).size !== comparisons.length) throw Error("Duplicate comparison")
+  const pairs = () => ({} as Record<string, { gains: number; losses: number }>)
   const totals = {
     unit, scored: 0, abstention: 0, unlabeled: 0, documents: 0, blanks: 0, targets: 0, moreThanFive: 0,
     counts: {} as Record<string, number>, ndcg: {} as Record<string, number>,
-    hybridVs: {} as Record<string, { gains: number; losses: number }>,
+    hybridVs: pairs(), balancedVs: compare ? pairs() : undefined,
+    manualVs: manual ? pairs() : undefined, manualBalancedVs: manual ? pairs() : undefined,
+    rejected: manual ? 0 : undefined,
     byTypeAtFive: {} as Record<string, Record<string, number>>,
+    cap: limit === undefined ? undefined : { bytes: limit, clipped: 0, targets: 0, questions: 0 },
   }
   for (const row of data) {
     if (row.question_id.includes("_abs")) { totals.abstention++; continue }
     const { documents, labels } = examples(row, unit)
     if (!labels.length) { totals.unlabeled++; continue }
+    if (totals.cap) {
+      const before = totals.cap.clipped
+      for (const [i, doc] of documents.entries()) {
+        if (Buffer.byteLength(doc) <= totals.cap.bytes) continue
+        documents[i] = clipSession(doc, totals.cap.bytes)
+        if (doc.trim() && !documents[i].trim()) throw Error("Clipping erased a document")
+        totals.cap.clipped++
+        if (labels.includes(i)) totals.cap.targets++
+      }
+      if (before !== totals.cap.clipped) totals.cap.questions++
+    }
     if (labels.some(i => !documents[i].trim())) throw Error("Empty target")
-    const own = external ? undefined : (await rank(binary, encoder, [{ documents, queries: [row.question] }]))[0]
+    const own = await capture?.(documents, row.question)
     const results: Record<string, number[]> = { ...own }
+    if (compare && own) Object.assign(results, controlled(documents, row.question, own.vector, own.whole))
+    const page = await manual?.(documents, row.question)
+    if (page && !page.manual.length && totals.rejected !== undefined) totals.rejected++
     for (const { name, orders } of comparisons) results[name] = orders.get(row.question_id)!
     totals.scored++
     totals.targets += labels.length
@@ -87,7 +122,8 @@ if (import.meta.main) {
     totals.blanks += documents.filter(d => !d.trim()).length
     for (const k of [1, 3, 5, 10, 30, 50]) {
       // Only the first ten positions of external rankings were aligned.
-      const current = k > 10 ? own : results
+      // A manual page cannot supply a valid score beyond five.
+      const current = k > 10 ? own : k <= 5 && page ? { ...results, ...page } : results
       if (!current) continue
       const values = recalls(current, labels, k)
       for (const [key, count] of Object.entries(values)) totals.counts[key] = (totals.counts[key] ?? 0) + count
@@ -99,17 +135,50 @@ if (import.meta.main) {
       for (const [method, order] of Object.entries(current)) {
         const key = `${method}@${k}`
         totals.ndcg[key] = (totals.ndcg[key] ?? 0) + ndcg(order, labels, k)
-        if (!own || method === "hybrid") continue
-        for (const measure of ["any", "all"]) {
-          const label = `${measure}@${k}`
-          const delta = values[`hybrid/${label}`] - values[`${method}/${label}`]
-          const pair = totals.hybridVs[`${method}/${label}`] ??= { gains: 0, losses: 0 }
-          if (delta > 0) pair.gains++
-          if (delta < 0) pair.losses++
+        if (!own) continue
+        for (const target of ["hybrid", "balanced", "manual", "manualBalanced"] as const) {
+          const paired = totals[`${target}Vs`]
+          if (!paired || method === target || !(target in current)) continue
+          for (const measure of ["any", "all"]) {
+            const label = `${measure}@${k}`
+            const delta = values[`${target}/${label}`] - values[`${method}/${label}`]
+            const pair = paired[`${method}/${label}`] ??= { gains: 0, losses: 0 }
+            if (delta > 0) pair.gains++
+            if (delta < 0) pair.losses++
+          }
         }
       }
     }
   }
   for (const key of Object.keys(totals.ndcg)) totals.ndcg[key] /= totals.scored
+  return totals
+}
+
+if (import.meta.main) {
+  const { positionals: args, values } = parseArgs({
+    args: Bun.argv.slice(2), allowPositionals: true,
+    options: { controlled: { type: "boolean" }, published: { type: "boolean" },
+      questions: { type: "string" }, original: { type: "boolean" }, "whole-bytes": { type: "string" }, manual: { type: "string" } },
+  })
+  const { controlled: compare, published: external, questions, manual } = values
+  const limit = values["whole-bytes"] === undefined ? undefined : Number(values["whole-bytes"])
+  const [binary, encoder, path, unit, ...files] = external
+    ? ["", "", args[0], "session", ...args.slice(1)] : args
+  if (!path || (unit !== "session" && unit !== "turn") || (external && !files.length) || questions === "" ||
+      (values.original && !questions) || ((unit === "turn" || questions) && files.length) ||
+      (limit !== undefined && (!compare || !Number.isSafeInteger(limit) || limit < 1 || files.length)) ||
+      manual === "" || (manual && !compare) || (compare && (external || unit !== "session"))) {
+    throw Error("Usage: bun bench/longmemeval.ts [--controlled [--whole-bytes N] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
+  }
+  const original = await longMemEval(path)
+  const data = questions ? await translatedQuestions(original, questions, values.original) : original
+  const totals = await evaluate(data, unit, {
+    compare, limit, comparisons: await Promise.all(files.map(file => published(data, file))),
+    capture: external ? undefined : async (documents, query) => {
+      const step = { documents, queries: [query], whole: limit === undefined ? undefined : true }
+      return (await rank(binary, encoder, [step], compare ? 100 : 50))[0]
+    },
+    manual: manual ? (documents, query) => manualSearch(manual, encoder, documents, query) : undefined,
+  })
   console.log(JSON.stringify(totals, null, 2))
 }

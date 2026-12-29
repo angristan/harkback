@@ -49,3 +49,32 @@ export async function locomo(path: string): Promise<Conversation[]> {
   if (blob !== "d95b872480b413d935821fdc3c84f8a8f5f29e73") throw Error("Expected the pinned LoCoMo-10 dataset")
   return JSON.parse(new TextDecoder().decode(bytes))
 }
+
+// Use only the aligned evaluation conversations. Three translated speaker
+// assignments in the two development conversations differ from the original.
+export async function parallelDialogs(path: string, original: Conversation[]) {
+  const bytes = await Bun.file(path).bytes()
+  const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+  if (blob !== "20e3bfa3c6e93b0a7bf164e17f71c856e11b79d6") throw Error("Expected the pinned LoCoMo translation")
+  const translated: Conversation[] = JSON.parse(new TextDecoder().decode(bytes))
+  checkDialogs(original.slice(2), translated.slice(2))
+  return translated.slice(2)
+}
+
+export function checkDialogs(original: Conversation[], translated: Conversation[]) {
+  const labels = ({ conversation, qa }: Conversation) => {
+    const { speaker_a: a, speaker_b: b } = conversation
+    if (typeof a !== "string" || typeof b !== "string" || !a || !b || a === b) throw Error("Invalid LoCoMo speakers")
+    return [
+      Object.entries(conversation).flatMap(([id, turns]) => Array.isArray(turns)
+        ? [[id, turns.map(t => {
+          if (t.speaker !== a && t.speaker !== b) throw Error("Unknown LoCoMo speaker")
+          return [t.dia_id, t.speaker === a]
+        })]] : []),
+      qa.map(q => [q.category, q.evidence]),
+    ]
+  }
+  if (JSON.stringify(original.map(labels)) !== JSON.stringify(translated.map(labels))) {
+    throw Error("Misaligned LoCoMo translation")
+  }
+}

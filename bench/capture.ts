@@ -11,7 +11,8 @@ export function privateOutput() {
   }
 }
 
-type Collection = { name: string; source: string; adapter: string; count: number; weights?: string }
+type Collection = { name: string; source: string; adapter: string; count: number }
+type Fixture = (Collection | { collections: Collection[] }) & { weights?: string }
 export type Lookup = ReturnType<typeof createLookup>
 
 // Selection replays score successful lookups, separately from live latency.
@@ -59,20 +60,28 @@ export async function withScratch<T>(name: string, run: (root: string, signal: A
 // Reopen the same cache for each growing prefix. Stop the previous reader
 // before adding files so a watcher can never publish a future checkpoint.
 export async function withIndex(binary: string | ((step: number) => string), encoder: string | undefined,
-  prepare: (root: string, step: number) => Collection,
-  run: (lookup: Lookup, step: number, socket: string) => Promise<void>, steps = 1) {
+  prepare: (root: string, step: number) => Fixture,
+  run: (lookup: Lookup, step: number, socket: string, library: string) => Promise<void>, steps = 1) {
   const flags = encoder === undefined ? [] : ["--embed", replayEncoder(encoder)]
   return withScratch("replay", async (root, signal) => {
     const library = join(root, "library.json")
-    let previous = 0, generation = 0
+    const previous = new Map<string, { count: number; generation: number }>()
     for (let i = 0; i < steps; i++) {
       signal.throwIfAborted()
       const executable = typeof binary === "string" ? binary : binary(i)
       if (!isAbsolute(executable)) throw Error("Expected an absolute CLI path")
-      const { count, weights = "1:8", ...collection } = prepare(root, i)
+      const fixture = prepare(root, i)
+      const collections = "collections" in fixture ? fixture.collections : [fixture]
+      const expected = new Map(collections.map(c => [c.name, c.count]))
+      if (!expected.size || expected.size !== collections.length ||
+          (i && (previous.size !== expected.size || collections.some(c => !previous.has(c.name))))) {
+        throw Error("Inconsistent replay collections")
+      }
       signal.throwIfAborted()
       writeFileSync(library, JSON.stringify({
-        weights, sources: [{ ...collection, cache: join(root, "cache") }],
+        weights: fixture.weights ?? "1:8",
+        sources: collections.map(({ name, source, adapter }, j) =>
+          ({ name, source, adapter, cache: join(root, j ? `cache-${j}` : "cache") })),
       }))
       const socket = join(root, `${i}.sock`)
       const daemon = Bun.spawn([executable, "serve", library, socket, "21600", ...flags], {
@@ -82,23 +91,32 @@ export async function withIndex(binary: string | ((step: number) => string), enc
       const timeout = setTimeout(stop, 180_000)
       signal.addEventListener("abort", stop, { once: true })
       try {
-        // The socket can be ready before the initial sync. Wait for its report.
+        // The socket can be ready before the initial sync. Wait for
+        // every collection and check its generation independently.
         const reader = daemon.stdout.getReader()
         let text = ""
-        while (!text.includes("\n")) {
+        while (expected.size) {
           const { done, value } = await reader.read()
           if (done) throw Error("Harkback stopped before indexing")
           text += Buffer.from(value).toString()
+          const lines = text.split("\n")
+          text = lines.pop()!
+          for (const line of lines) {
+            const { library: name, report } = JSON.parse(line)
+            const count = expected.get(name)
+            const prior = previous.get(name)
+            if (count === undefined || report.discovered !== count ||
+                report.extracted !== count - (prior?.count ?? 0) || report.removed !== 0) throw Error("Incomplete index")
+            const generation = report.index?.generation
+            if (!Number.isSafeInteger(generation) || generation < 0) throw Error("Invalid index generation")
+            if (prior?.count === count && prior.generation !== generation) throw Error("Index changed between releases")
+            expected.delete(name)
+            previous.set(name, { count, generation })
+          }
         }
         reader.releaseLock()
         clearTimeout(timeout)
-        const { library: name, report } = JSON.parse(text.split("\n", 1)[0])
-        if (name !== collection.name || report.discovered !== count ||
-            report.extracted !== count - previous || report.removed !== 0) throw Error("Incomplete index")
-        if (count === previous && generation !== report.index.generation) throw Error("Index changed between releases")
-        previous = count
-        generation = report.index.generation
-        await run(createLookup({ socket, hybridSocket: socket }), i, socket)
+        await run(createLookup({ socket, hybridSocket: socket }), i, socket, library)
       } finally {
         clearTimeout(timeout)
         stop()

@@ -2,12 +2,12 @@ import { isAbsolute, join } from "node:path"
 import { withScratch } from "./capture"
 
 export const methods = ["keyword", "vector", "balanced", "hybrid"] as const
-export type Ranking = Record<(typeof methods)[number], number[]>
-type Step = { documents: string[]; queries: string[] }
+export type Ranking = Record<(typeof methods)[number], number[]> & { whole?: number[] }
+type Step = { documents: string[]; queries: string[]; whole?: boolean }
 
 // Send one question at a time. Never expose a second question or a future
 // document to the ranker before it has committed to the current answer.
-export async function rank(binary: string, encoder: string, steps: Step[]) {
+export async function rank(binary: string, encoder: string, steps: Step[], depth: 50 | 100 = 50) {
   if (!isAbsolute(binary) || !encoder) throw Error("Expected an absolute capture path and encoder")
   return withScratch("rank", async (root, signal) => {
     const child = Bun.spawn([binary, "rank", encoder, join(root, "run")], {
@@ -18,10 +18,14 @@ export async function rank(binary: string, encoder: string, steps: Step[]) {
     try {
       const reader = child.stdout.getReader()
       const lines: string[] = []
-      for (const { documents, queries } of steps) {
+      for (const { documents, queries, whole } of steps) {
         if (!queries.length) throw Error("Empty checkpoint")
+        if (whole && (steps.length !== 1 || queries.length !== 1 || documents.length > depth)) {
+          throw Error("Whole-session comparison requires one complete checkpoint")
+        }
         for (const [i, query] of queries.entries()) {
-          child.stdin.write(JSON.stringify({ documents: i === 0 ? documents : [], query }) + "\n")
+          child.stdin.write(JSON.stringify({ documents: i === 0 ? documents : [], query,
+            depth: depth === 50 ? undefined : depth, whole }) + "\n")
           await child.stdin.flush()
           let line = ""
           while (!line.includes("\n")) {
@@ -36,7 +40,7 @@ export async function rank(binary: string, encoder: string, steps: Step[]) {
       }
       await child.stdin.end()
       if (!(await reader.read()).done || await child.exited !== 0) throw Error("Ranking failed")
-      return rankings(steps, lines.join(""))
+      return rankings(steps, lines.join(""), depth)
     } finally {
       stop()
       await child.exited
@@ -45,7 +49,7 @@ export async function rank(binary: string, encoder: string, steps: Step[]) {
   })
 }
 
-export function rankings(steps: Step[], output: string) {
+export function rankings(steps: Step[], output: string, depth: 50 | 100 = 50) {
   const limits: { end: number; count: number }[] = []
   const indexed: boolean[] = []
   let count = 0
@@ -55,7 +59,7 @@ export function rankings(steps: Step[], output: string) {
       indexed.push(valid)
       if (valid) count++
     }
-    for (const _ of step.queries) limits.push({ end: indexed.length, count: Math.min(count, 50) })
+    for (const _ of step.queries) limits.push({ end: indexed.length, count: Math.min(count, depth) })
   }
   const lines = output.trim().split("\n")
   if (lines.length !== limits.length) throw Error("Missing or unexpected ranking")
@@ -63,7 +67,8 @@ export function rankings(steps: Step[], output: string) {
     const raw = JSON.parse(line)
     const { end, count } = limits[i]
     const result = {} as Ranking
-    for (const method of methods) {
+    const expected = steps[0]?.whole ? [...methods, "whole"] as const : methods
+    for (const method of expected) {
       const row = raw[method]
       if (!Array.isArray(row) || row.length > count || (method !== "keyword" && row.length !== count) ||
           new Set(row).size !== row.length ||

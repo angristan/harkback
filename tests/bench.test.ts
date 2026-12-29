@@ -3,17 +3,114 @@ import { existsSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { candidates, replayEncoder } from "../bench/capture"
+import { candidates, replayEncoder, withIndex } from "../bench/capture"
+import { controlled, firstPage, ftsQuery } from "../bench/controlled"
 import { LookupError } from "../plugin/lookup"
-import { changes, conversation, manualEvidence, primaryDigest, verifyReads } from "../bench/earlier"
-import { verifyCapture } from "../bench/locomo-data"
+import { changes, conversation, manualEvidence, partition, pool, primaryDigest, sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
+import { alignTranslations } from "../bench/translations"
+import { checkDialogs, verifyCapture } from "../bench/locomo-data"
 import { chooseSource, distinctQuestions, selectionChange } from "../bench/compare"
 import { gates, growthOrder } from "../bench/growth"
-import { examples, ndcg, recalls } from "../bench/longmemeval"
+import { clipSession, evaluate, examples, ndcg, recalls } from "../bench/longmemeval"
 import { assess, location, medianFirstRecent, paired, questionOrder, scorePairs, sources, spanMatches } from "../bench/msbench"
 import { align } from "../bench/published"
 import { rank, rankings } from "../bench/rank"
 import { shortlists } from "../bench/shortlist"
+
+test("manual comparisons retain blank positions, reject dropped results and count rejected queries as misses", async () => {
+  const ids = new Set(["0", "2", "3"])
+  const lookup = (...sources: string[]) => async (command: string, args: string[]) => {
+    expect([command, args]).toEqual(["find-hybrid", ["q?"]])
+    return { hits: sources.map(source => ({ source })) }
+  }
+  expect(await firstPage(lookup("3", "0", "2"), "q?", ids)).toEqual([3, 0, 2])
+  for (const bad of [["0", "3"], ["0", "2", "2"], ["0", "1", "3"]]) {
+    await expect(firstPage(lookup(...bad), "q?", ids)).rejects.toThrow("manual ranking")
+  }
+  const all = ["0", "1", "2", "3", "4", "5"]
+  expect(await firstPage(lookup(...all.slice(1)), "q?", new Set(all))).toEqual([1, 2, 3, 4, 5])
+  for (const bad of [all.slice(2), all]) {
+    await expect(firstPage(lookup(...bad), "q?", new Set(all))).rejects.toThrow("manual ranking")
+  }
+  const reject = async () => { throw new LookupError("invalid_query") }
+  expect(await firstPage(reject, "q", ids)).toEqual([])
+  const down = async () => { throw new LookupError("unavailable") }
+  await expect(firstPage(down, "q", ids)).rejects.toThrow("Unavailable")
+})
+
+test("paired session scores cap both rankers, keep rejections and respect the manual page limit", async () => {
+  const docs = ["abcé", "abcde", "a", "b", "c", "d"]
+  const rows = ["ok", "rejected"].map((question, i) => ({
+    question_id: `q${i}`, question, question_type: "test",
+    haystack_session_ids: docs.map((_, j) => j ? String(j) : "answer"),
+    haystack_sessions: docs.map((content, j) => [{ role: "user", content, has_answer: j === 0 }]),
+  }))
+  const check = (texts: string[]) => expect(texts).toEqual(["abc", "abcd", "a", "b", "c", "d"])
+  const order = [0, 1, 2, 3, 4, 5]
+  const totals = await evaluate(rows, "session", {
+    limit: 4, compare: true,
+    capture: async texts => {
+      check(texts)
+      return { keyword: [], vector: order, whole: order, hybrid: order, balanced: order.toReversed() }
+    },
+    manual: async (texts, q) => {
+      check(texts)
+      const page = q === "ok" ? order.slice(0, 5) : []
+      return { manual: page, manualBalanced: page }
+    },
+  })
+  expect(docs[0]).toBe("abcé")
+  expect(totals.cap).toEqual({ bytes: 4, clipped: 4, targets: 2, questions: 2 })
+  expect([totals.scored, totals.rejected, totals.counts["manual/all@5"], totals.ndcg["manual@5"]]).toEqual([2, 1, 1, 0.5])
+  expect(totals.hybridVs["manual/all@5"]).toEqual({ gains: 1, losses: 0 })
+  expect(totals.manualVs!["hybrid/all@5"]).toEqual({ gains: 0, losses: 1 })
+  expect(totals.manualBalancedVs!["balanced/all@5"]).toEqual({ gains: 1, losses: 0 })
+  expect(totals.counts["manual/all@10"]).toBeUndefined()
+  expect(totals.manualVs!["hybrid/any@10"]).toBeUndefined()
+  expect(totals.ndcg["manualBalanced@10"]).toBeUndefined()
+  expect(totals.counts["hybrid/all@10"]).toBe(2)
+})
+
+test("the controlled search uses the same nonblank positions, literal terms and one-based fusion ranks", () => {
+  expect(ftsQuery('a-b*("c")^{a}:+~\\山')).toBe('"a" OR "b" OR "c" OR "a" OR "山"')
+  expect(ftsQuery("é ".repeat(110)).split(" OR ")).toHaveLength(100)
+  expect(ftsQuery("a".repeat(9999) + "é")).toBe('"' + "a".repeat(9999) + '"')
+  const docs = ["tram", " ", "ferry", "boat"]
+  expect(controlled(docs, "ferry", [0, 2, 3])).toEqual({ fts: [2], icmStyle: [2, 0, 3] })
+  expect(controlled(docs, "bus", [3, 0, 2])).toEqual({ fts: [], icmStyle: [3, 0, 2] })
+  expect(controlled(docs, "ferry", [0, 2, 3], [3, 2, 0])).toEqual({
+    fts: [2], icmStyle: [2, 0, 3], icmWhole: [2, 3, 0],
+  })
+  expect(() => controlled(docs, "ferry", [0, 2, 3], [2, 0, 1])).toThrow()
+  expect(controlled(["rail", "rail"], "rail", [1, 0])).toEqual({ fts: [0, 1], icmStyle: [0, 1] })
+  const ten = Array(11).fill("train")
+  expect(controlled(ten, "train", ten.map((_, i) => i)).fts.slice(0, 4)).toEqual([0, 1, 10, 2])
+  for (const ids of [[0, 2], [0, 2, 2], [1, 2, 3], [0, 2, 4]]) {
+    expect(() => controlled(docs, "ferry", ids)).toThrow()
+  }
+  const large = Array(101).fill("train")
+  expect(() => controlled(large, "train", large.map((_, i) => i))).toThrow()
+})
+
+test("the controlled tie-break prefers the better individual rank before the ID", () => {
+  const docs = Array(24).fill("train")
+  // Place the ID sorted later by string at FTS rank three.
+  docs[1] = "train train train"
+  docs[3] = "train train train"
+  docs[8] = "train train"
+  const vector = docs.map((_, i) => i)
+  // Equal RRF: ranks 3 and 24 against two ranks of 12.
+  const { fts } = controlled(docs, "train", vector)
+  const a = fts[2], b = fts[11]
+  expect(String(a) > String(b)).toBe(true)
+  const order = fts.slice().reverse()
+  order.splice(order.indexOf(a), 1)
+  order.splice(order.indexOf(b), 1)
+  order.splice(11, 0, b)
+  order.push(a)
+  const { icmStyle } = controlled(docs, "train", order)
+  expect(icmStyle.indexOf(a)).toBeLessThan(icmStyle.indexOf(b))
+})
 
 test("temporary daemons accept a port or resolve a profile before changing directories", () => {
   for (const n of ["1", "9932", "65535"]) expect(replayEncoder(n)).toBe(n)
@@ -72,7 +169,58 @@ test("manual enrichment counts each message once and excludes replies from earli
 
 test("manual comparisons separate gains, losses and recoveries with broader context", () => {
   expect(changes([0, 1, 1, 1], [1, 0, 0, 1], [1, 1, 0, 1])).toEqual({ gains: 1, losses: 2, recovered: 1 })
+  expect(changes([0, 1, 1, 1], [1, 0, 0, 1], [1, 1, 0, 1], [1, 2, 1]))
+    .toEqual({ gains: 1, losses: 2, recovered: 1, byHistory: [1, -2, 0] })
+  expect(() => changes([0], [1], [1], [])).toThrow("Unpaired histories")
   expect(() => changes([1], [], [])).toThrow()
+})
+
+test("several gold messages can point to the same source, and the source alone earns no message credit", () => {
+  const sources = new Map([["a", "s1"], ["b", "s1"], ["c", "s2"]])
+  const hits = [{ source: "s3" }, { source: "s1" }]
+  expect(sourceEvidence(hits, ["a", "b"], sources)).toEqual({ sourceFirst: 0, sourceAny: 1, sourceAll: 1 })
+  expect(sourceEvidence(hits, ["a", "c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 1, sourceAll: 0 })
+  expect(sourceEvidence([], ["c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 0, sourceAll: 0 })
+  expect(() => sourceEvidence(hits, ["unknown"], sources)).toThrow()
+  expect(() => sourceEvidence(hits, [], sources)).toThrow()
+})
+
+test("translated questions align by id, carry original labels and exclude unchanged controls", () => {
+  const original = ["train", "plane", "boat"].map((question, i) => ({
+    question_id: String(i), question_type: "one", question, answer_session_ids: [`s${i}`],
+    haystack_session_ids: [`s${i}`], haystack_sessions: [[{ role: "user", content: question }]],
+  }))
+  const a = { id: "2", type: "one", question: "船", original: "boat", sessions: ["s2"] }
+  const b = { id: "0", type: "one", question: "列車" }
+  expect(alignTranslations(original, [a, { ...b, id: "1", question: "plane" }, b]))
+    .toEqual([{ ...original[0], question: b.question }, { ...original[2], question: a.question }])
+  expect(original[0].question).toBe("train")
+  expect(alignTranslations(original, [a], true)).toEqual([original[2]])
+  expect(() => alignTranslations([...original, original[2]], [a])).toThrow()
+  for (const wrong of [{ id: "4" }, { type: "other" }, { original: "train" }, { sessions: ["s1"] }, { question: " " }]) {
+    expect(() => alignTranslations(original, [{ ...a, ...wrong }])).toThrow()
+  }
+  expect(() => alignTranslations(original, [b, b])).toThrow()
+})
+
+test("translated dialogs retain session order, speaker roles, question categories and evidence", () => {
+  const one = (id: string, speaker = "A") => ({
+    conversation: { speaker_a: "A", speaker_b: "B", session_1: [{ dia_id: id, speaker, text: "hello" }] },
+    qa: [{ category: 1, question: "When?", evidence: [id] }],
+  })
+  const original = [one("D1:1"), one("D1:2")]
+  const translated = structuredClone(original)
+  translated[0].qa[0].question = "何時？"
+  translated[0].conversation.session_1[0].text = "こんにちは"
+  checkDialogs(original, translated)
+  expect(() => checkDialogs(original, translated.toReversed())).toThrow()
+  expect(() => checkDialogs(original, [one("D1:1", "B"), translated[1]])).toThrow()
+  expect(() => checkDialogs([one("D1:1", "B")], [one("D1:1", "?")])).toThrow("Unknown LoCoMo speaker")
+  translated[0].qa[0].category++
+  expect(() => checkDialogs(original, translated)).toThrow()
+  translated[0].qa[0].category--
+  translated[0].qa[0].evidence = ["D1:2"]
+  expect(() => checkDialogs(original, translated)).toThrow()
 })
 
 test("context verification checks user bytes, page order and the full cited message", async () => {
@@ -171,6 +319,9 @@ test("growth never indexes the swapped control or uses later scores in the initi
 })
 
 test("LongMemEval labels and text follow user turns across session and turn boundaries", () => {
+  expect(clipSession("Aひé", 3)).toBe("A")
+  expect(clipSession("Aひé", 4)).toBe("Aひ")
+  expect(clipSession("Aひé", 6)).toBe("Aひé")
   const user = (content: string, has_answer = false) => ({ content, role: "user", has_answer })
   const assistant = { role: "assistant", content: "a", has_answer: true }
   const row = { question_id: "x", question_type: "test", question: "q", haystack_session_ids: ["x", "answer1", "answer2"], haystack_sessions: [
@@ -179,12 +330,23 @@ test("LongMemEval labels and text follow user turns across session and turn boun
   expect(examples(row, "session")).toEqual({ documents: ["", "b c", "d e"], labels: [1, 2] })
   expect(examples(row, "turn")).toEqual({ documents: ["b", "c", "d", "e"], labels: [1, 2, 3] })
   const [history] = conversation(row)
+  const [translated] = conversation({ ...row, question: "別の言語" }, false, row.question)
+  expect(translated.sessions).toEqual(history.sessions)
+  expect(translated.questions[0]).toEqual({ ...history.questions[0], question: "別の言語", original: row.question })
   expect(history.questions).toEqual([{ question: "q", evidence: ["1-2", "2-0", "2-1"] }])
   expect(history.sessions[1].messages).toEqual([
     { id: "1-0", user: true, text: "b" }, { id: "1-1", user: false, text: "a" }, { id: "1-2", user: true, text: "c" },
   ])
   expect(JSON.stringify(history.sessions)).not.toContain("answer")
   expect(conversation({ ...row, question_id: "x_abs" })).toEqual([])
+  const assistantOnly = { ...row, haystack_session_ids: ["answer1"], haystack_sessions: [[user("b"), assistant]] }
+  expect(conversation(assistantOnly)).toEqual([])
+  expect(conversation(assistantOnly, true)[0].questions).toEqual([{ question: "q", evidence: ["0-1"] }])
+  expect(conversation({ ...assistantOnly, question_id: "x_abs" }, true)).toEqual([])
+  expect(() => conversation(row, true)).toThrow("Inconsistent retrieval labels")
+  const both = { ...row, haystack_sessions: [[{ ...assistant, has_answer: false }], ...row.haystack_sessions.slice(1)] }
+  expect(conversation(both, true)[0].sessions).toEqual(history.sessions)
+  expect(conversation(both, true)[0].questions[0].evidence).toEqual(["1-1", "1-2", "2-0", "2-1"])
   expect(() => examples({ ...row, haystack_session_ids: ["x", "not-labeled", "answer2"] }, "turn")).toThrow()
   const result = { keyword: [], vector: [0, 1, 2], balanced: [1, 2, 0], hybrid: [2, 1, 0] }
   expect(recalls(result, [1, 2], 2)).toEqual({
@@ -252,6 +414,23 @@ done
     await cleaned()
     await expect(rank(binary, "fail", steps)).rejects.toThrow()
     await cleaned()
+    const ids = Array.from({ length: 61 }, (_, i) => String(i))
+    const sessions = [{ documents: ids, queries: ["all"] }]
+    const full = JSON.stringify({ keyword: [], vector: ids, balanced: ids, hybrid: ids })
+    await writeFile(binary, `#!/bin/sh
+IFS= read -r request
+printf '%s\\n' "$request" > "$0.inputs"
+printf '%s\\n' '${full}'
+`)
+    expect((await rank(binary, "test", sessions, 100))[0].vector).toHaveLength(61)
+    expect(JSON.parse(await readFile(binary + ".inputs", "utf8"))).toEqual({ documents: ids, query: "all", depth: 100 })
+    expect(() => rankings(sessions, full)).toThrow()
+    expect(() => rankings(sessions, JSON.stringify({ ...JSON.parse(full), vector: ids.slice(0, 50) }), 100)).toThrow()
+    const whole = [{ ...sessions[0], whole: true }]
+    expect(() => rankings(whole, full, 100)).toThrow()
+    expect(rankings(whole, JSON.stringify({ ...JSON.parse(full), whole: ids }), 100)[0].whole).toHaveLength(61)
+    await expect(rank(binary, "test", whole)).rejects.toThrow("one complete checkpoint")
+    await expect(rank(binary, "test", [...whole, ...sessions], 100)).rejects.toThrow("one complete checkpoint")
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -285,6 +464,78 @@ IFS= read -r rest
     } finally {
       clearTimeout(timer)
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("pooled histories keep repeated IDs distinct without adding anything to the search text", () => {
+  const history = (text: string) => ({
+    sessions: [{ id: "s", title: "", messages: [{ id: "a", user: true, text }] }],
+    questions: [{ question: "q", original: "Q", evidence: ["a"] }],
+  })
+  const first = history("a"), second = history("b")
+  const { sessions, questions } = pool([first, second])
+  expect(sessions.map(s => s.id)).toEqual(["0:s", "1:s"])
+  expect(sessions.map(s => s.messages[0])).toEqual([
+    { id: "0:a", user: true, text: "a" }, { id: "1:a", user: true, text: "b" },
+  ])
+  expect(questions).toEqual([
+    { question: "q", original: "Q", evidence: ["0:a"], distinctKey: "0:Q" },
+    { question: "q", original: "Q", evidence: ["1:a"], distinctKey: "1:Q" },
+  ])
+  const repeated = { ...first, questions: [...first.questions, { ...first.questions[0], question: "different" }] }
+  const combined = pool([repeated, second])
+  expect(new Set(combined.questions.map(q => q.distinctKey)).size).toBe(2)
+  const labels = new Map(sessions.map(s => [s.messages[0].id, s.id]))
+  expect(sourceEvidence([{ source: "0:s" }], questions[1].evidence, labels).sourceAny).toBe(0)
+  expect(first).toEqual(history("a"))
+  expect(second).toEqual(history("b"))
+})
+
+test("hybrid ties require two leading hits with equal scores in different collections", () => {
+  const a = { library: "a", score: 1 / 61 }, b = { library: "b", score: 1 / 61 }
+  expect(tiedLeaders([])).toBe(false)
+  expect(tiedLeaders([a])).toBe(false)
+  expect(tiedLeaders([a, b])).toBe(true)
+  expect(tiedLeaders([a, { ...a }, b])).toBe(false)
+  expect(tiedLeaders([{ ...a, score: 0.9 }, b, a])).toBe(false)
+  expect(() => tiedLeaders([{ ...a, score: NaN }, b])).toThrow("hybrid score")
+})
+
+test("partitions use stable session IDs and each index must finish and keep its generation", async () => {
+  const sessions = Array.from({ length: 20 }, (_, i) => ({ id: String(i), title: "", messages: [] }))
+  const ids = (xs: typeof sessions, seed?: string) => partition(xs, 4, seed).map(group => group.map(s => s.id).sort())
+  expect(ids(sessions).flat().sort()).toEqual(sessions.map(s => s.id).sort())
+  expect(ids(sessions.toReversed().map(s => ({ ...s, title: "other" })))).toEqual(ids(sessions))
+  expect(ids(sessions, "a")).toEqual(ids(sessions))
+  expect(ids(sessions, "b")).not.toEqual(ids(sessions))
+  expect(ids(sessions.toReversed(), "b")).toEqual(ids(sessions, "b"))
+  for (const n of [0, 1.5, 33]) expect(() => partition(sessions, n)).toThrow("collections")
+
+  const dir = await mkdtemp(join(tmpdir(), "harkback-partitions-"))
+  try {
+    const binary = join(dir, "serve")
+    const run = async (second: string, generation = "4") => {
+      await writeFile(binary, `#!/bin/sh
+row() { printf '{"library":"%s","report":{"extracted":%s,"discovered":1,"removed":0,"index":{"generation":%s}}}\\n' "$@"; }
+case "$3" in
+  */0.sock) row b 1 ${generation}; row a 1 2 ;;
+  *) row a 0 2; ${second} ;;
+esac
+`, { mode: 0o700 })
+      const collections = ["a", "b"].map(name => ({ name, count: 1, source: "", adapter: "" }))
+      const steps: number[] = []
+      await withIndex(binary, undefined, () => ({ collections }), async (_, step) => { steps.push(step) }, 2)
+      return steps
+    }
+    expect(await run("row b 0 4")).toEqual([0, 1])
+    for (const n of ["null", "-1", "1.5", "9007199254740992"]) {
+      await expect(run(`row b 0 ${n}`, n)).rejects.toThrow("Invalid index generation")
+    }
+    await expect(run("row b 0 5")).rejects.toThrow("Index changed")
+    await expect(run("row a 0 2")).rejects.toThrow("Incomplete index")
+    await expect(run(":")).rejects.toThrow("before indexing")
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
