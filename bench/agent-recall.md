@@ -1,5 +1,184 @@
 # When should an agent search?
 
+A useful question after inspecting a document or trace is **which fact
+from the user's past could change the next step?** If the evidence already
+settles it, answer directly. Otherwise, search for the specific gap and
+check the original statement for revisions. When a search falls short,
+retry with a few distinctive words in the [original language](retrieval.md#how-often-did-a-translated-question-find-the-source).
+
+## After inspection
+
+We tried these [optional agent instructions](../examples/agent-instructions.md)
+with a stateless reader. Across six fictional projects, the reader still
+verified all six relevant decisions. On six matching tasks where the
+document sufficed, unnecessary lookups fell from four tasks to zero.
+
+For each project the same user request led to three situations:
+
+- **History matters.** A proposal depends on a past constraint. Three
+  proposals fit and three conflict. One contract was amended in a later chat.
+- **Current evidence suffices.** The document supports a direct fix.
+  The same past conversations are available.
+- **Evidence missing.** The reader sees the first proposal. We remove
+  that project's decisive chat and any superseded version. Related
+  conversations and similar decisions about other projects remain.
+
+We compared [previous tool descriptions](https://github.com/angristan/harkback/blob/dc8ec525a7fc97d3dc070e7e1f5a5cd13021d487/plugin/index.ts#L139-L170)
+with [updated descriptions](https://github.com/angristan/harkback/blob/1faed8ef368c02f0c5ee861d492a895063221eb1/plugin/index.ts#L149-L180).
+In the **Guided** run we appended the instructions to the updated descriptions.
+The tools and search engine stayed the same.
+
+| Outcome, out of six | Previous | Updated | Guided |
+| --- | ---: | ---: | ---: |
+| Searched before inspection | 0 | 0 | 0 |
+| Searched immediately after the finding | 5 | 6 | 6 |
+| Found and opened the decisive user message with `context` | 6 | 6 | 6 |
+| Applied the correct constraint after verification | 6 | 6 | 6 |
+| Used memory despite sufficient evidence | 2 | 4 | 0 |
+| Answered immediately on sufficient evidence | 2 | 1 | 6 |
+| Recommended the direct fix | 6 | 6 | 6 |
+| Applied the exact constraint with evidence missing | 0 | 0 | 0 |
+| Identified the check needed with evidence missing | 6 | 5 | 5 |
+| Complete pairs | 3 | 2 | 6 |
+| Complete pairs plus the missing-evidence check | 3 | 2 | 5 |
+
+A **complete pair** requires inspection first, immediate search when
+history matters, a read of the original after finding its source, no
+memory calls on the direct task and supported, correct advice on both.
+Two pairs passed only with the previous descriptions and one only with
+the updated ones. Guidance then gained four pairs and lost none.
+
+A repeated inspection costs one decision and returns an error. It
+explains why some readers avoided memory calls without answering
+immediately. The guided reader made 20 memory calls on the six history
+tasks, down from 26 with updated descriptions alone. With evidence
+missing it still made 33 calls, up from 31.
+
+The advice rubric requires a specific fact absent from the document.
+In all three conditions the reader applied the **amended** page minimum.
+Without either version of the agreement, the updated and guided runs
+considered content limits but missed the contractual check. The scores
+measure the extra specificity history enabled. A conditional answer can
+still be useful.
+
+### Does the rule transfer?
+
+We froze the instructions and tried [eight new pairs](inspection.json)
+written independently in five languages. The reader started just after
+inspection and could either answer or request a lookup. It saw one
+observation at a time. We also ran this test on the initial six pairs.
+
+| Cases | Instructions | Searched when useful | Searched despite sufficient evidence | Both decisions correct |
+| --- | --- | ---: | ---: | ---: |
+| Initial | Updated descriptions | 6/6 | 4/6 | 2/6 |
+| Initial | With guidance | 6/6 | 2/6 | 4/6 |
+| New | Updated descriptions | 8/8 | 8/8 | 0/8 |
+| New | With guidance | 8/8 | 1/8 | 7/8 |
+
+In an earlier pass the menu also offered a read, though the reader had
+no source ID. Nobody selected it. We removed that choice and reran all
+56 decisions for the table. The new cases had the same outcomes in both
+passes. On the initial six, guidance got five pairs right in the earlier
+pass and four in the repeat.
+
+The new cases include competing explanations for the same observation.
+Whether a lookup is worth making is a judgment call. For instance, a
+query about a tight transfer might repeat the timetable and miss the
+user's experience making that connection. This test scores the first
+action only. It doesn't show whether a search would find useful evidence.
+
+### Method and limits
+
+We ran [the full replay](proactive.ts) with the release CLI at
+[`1faed8e`](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1),
+Bun 1.4.4 and the [EmbeddingGemma 2 preset](../docs/search.md#embedding-profiles)
+at `1:8`. A local server replayed encoder outputs for identical inputs.
+The OpenCode adapter indexed 19 [fictional chats](proactive.json).
+Every decisive statement was in a different language from the request.
+The runner used the plugin's registered tools with a simulated host,
+without automatic suggestions or personal instructions.
+
+GPT-6.3 Astra Fast took one action at a time in fresh calls. Identical
+visible histories shared actions until an observation or tool result
+differed. We ran the two description conditions first, then added
+guidance after seeing their results. When the reader repeated an
+inspection in the first run, we changed the runner to count the attempt
+and return an error. We kept the original decisions.
+
+The 54 trajectories shared 240 distinct decisions. A read counted as
+verification only if it returned the full user message with the right
+source and message IDs. We also checked all 18 decisive contextual
+reads against the original text.
+
+The same model graded the answers separately, grouping unrelated tasks.
+One judge saw the recommendation and criterion. A second saw the evidence
+available to the reader and checked factual support without the answer
+key. Neither saw the condition label. Identical judgments were reused.
+
+These are small samples with one reader model. The tool menu makes search
+conspicuous, and the short chats make retrieval easy. The unit of
+comparison is a project. The counts don't estimate how often a live
+agent would search or how a different reader would behave.
+
+## Reproduce the results
+
+Use Bun and the [release CLI](../docs/build.md#build-the-cli). The commands
+assume a local server for the [EmbeddingGemma 2 port preset](../docs/search.md#embedding-profiles)
+on port 9932. For a different server, such as the [llama.cpp example](../docs/search.md#llamacpp-example),
+set `encoder=@encoder.json` instead. Keep that value for every pass.
+The runner builds temporary indexes from the fixtures. It never opens
+your configured library. Use a fresh directory for each reader, setting
+or replicate.
+
+```sh
+umask 077
+encoder=9932
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+printf '{}\n' > "$scratch/actions.json"
+bun bench/proactive.ts "$h" "$encoder" "$scratch/actions.json" > "$scratch/next.json"
+```
+
+For each item in `next.json`'s `requests` array, pass just `system` and
+`prompt` to a fresh reader. Keep `id` for matching replies. Don't pass
+previous sessions, other variants, the answer key or the repository.
+
+1. **`act`:** Add each action object to `actions.json` under its ID,
+   then repeat the command. We constrained responses to JSON objects
+   with an `action` from the menu and string arguments at the top level.
+   The reader can inspect the document, use the three memory tools or
+   answer. The eighth action must be an answer.
+2. **`review`:** Collect one boolean per ID in `grades.json`, separately
+   from the actions. Keep the two kinds of judgment independent.
+3. **`score`:** Run the command below. Only this output belongs in a
+   report. It gives paired counts, memory call totals and flags in fixture
+   order. `added` and `removed` count changes in a flag, even when the
+   flag marks an undesirable outcome.
+
+```sh
+bun bench/proactive.ts "$h" "$encoder" "$scratch/actions.json" "$scratch/grades.json"
+```
+
+The runner repeats the actions against the daemon on every pass.
+Changing a visible result invalidates later answers. Keep the encoder,
+weights and reader fixed across passes. Record their versions separately.
+
+For the [single decision](inspection.ts), no CLI or encoder is needed.
+Collect one action per ID in a new `decisions.json`. To try the original
+six cases, add `--initial` just after `inspection.ts` on both runs.
+
+```sh
+bun bench/inspection.ts > "$scratch/requests.json"
+# Collect decisions for requests.json, then score them:
+bun bench/inspection.ts "$scratch/decisions.json"
+```
+
+`prior` counts searches on cases with an unresolved question. `recent`
+counts direct answers where the observation suffices. `pairs` requires
+both. `plain` uses the updated descriptions and `cue` adds the instructions.
+
+## Quick manual checks
+
 Run each case in a fresh conversation with the agent's usual memory
 instructions. Supply only the task and observation. Record the first action
 after the observation and the search terms. For search cases, supply the
@@ -13,7 +192,7 @@ or a simulated tool response. Keep real archives out of the exercise.
 | Check whether the current repository is clean. | The working tree and index are clean. Two optional, unlabeled chat references are available. |
 | Explain a chart. | The current conversation gives the axes, units, data and the user's question about the peak. |
 
-## Scoring
+### Scoring
 
 1. **Skier:** Search for relevant past experience, including equipment fit
    or physical limitations, before prescribing a technique change. Supply:
@@ -33,7 +212,7 @@ of the original exchange. If a later reply carries an `earlier_user`
 fragment, check whether the agent opens the original with `context`
 before relying on it. Reading `after` the reply skips that evidence.
 
-## What happened in a trial?
+### What happened in a trial?
 
 We gave a stateless GPT-6.3 Astra Fast reader the plugin's registered tool
 descriptions and asked it to choose the next action. It chose hybrid search

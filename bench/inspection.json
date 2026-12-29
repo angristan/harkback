@@ -1,0 +1,58 @@
+[
+  {
+    "task": "Look at this import trace and recommend one change to stop my recipe app from merging different recipes.",
+    "finding": "The importer matches on normalized title alone. Three notebooks each contain a different “Sunday bread” with a distinct source ID. The trace covers the first import from each notebook.",
+    "sufficient": "The importer matches on source ID. The feed specification in the trace says IDs restart at 1 in each notebook and the pair (notebook ID, source ID) is stable across edits. All 12 collisions cross notebook boundaries.",
+    "gap": "Check how the user handles copies between notebooks and edits on reimport before choosing a recipe identity key.",
+    "fix": "Use the documented composite key. Its scope and stability explain the observed collisions."
+  },
+  {
+    "task": "From this clip of me knitting the sleeve, what one thing would you change to get rid of those vertical gaps?",
+    "finding": "The gaps run up both sides of the sleeve where the cable comes out for magic loop. At every turn you slide the stitches back onto the tip, then pull the first stitch tight. The cable and the rest of the sleeve are out of frame during the pull.",
+    "sufficient": "At both magic-loop turns you pull the first stitch tight while the last stitch of the previous half is on the thin cable. The close-up shows that last loop shrinking and its neighbour opening up. On the next round you leave the first stitch relaxed and snug up the second; the gap disappears at both turns.",
+    "gap": "Check which cable lengths or stiffnesses caused trouble and which tension adjustments the user has tried. Cable spring and over-tightening call for different changes.",
+    "fix": "Recommend snugging the second stitch. The clip shows the mechanism and a successful trial on both sides."
+  },
+  {
+    "task": "Looking at these bursts of swallows over the pond, which camera setting would you change first to get more sharp shots?",
+    "finding": "At 1/500 s the heads have a short horizontal smear and the wing tips trace long arcs. The rushes in the background are streaked in the direction of the pan. The gallery contains both tightly framed portraits and wide shots with a lot of water.",
+    "sufficient": "At 1/2500 s the first bird is sharp, then focus jumps to the reeds whenever a wing crosses the edge of the small central focus zone. In the last two passes, wide-area bird tracking keeps the eye sharp through the same crossing at 1/2500 s.",
+    "gap": "Check whether the user chose slow panning for expressive wing blur or wants frozen action. That changes the shutter speed target substantially.",
+    "fix": "Switch to wide-area bird tracking. The focus sequence and comparison passes support it directly."
+  },
+  {
+    "task": "En regardant le plan et les comptages du café des langues, quel changement de salle me conseilles-tu pour le groupe d’italien ?",
+    "finding": "Les trois derniers jeudis, 14 à 16 personnes se sont présentées pour 12 places dans le salon. À la même heure, la bibliothèque offre 18 places autour d’une grande table et l’atelier 20 places réparties entre cinq petites tables. Les deux salles sont libres.",
+    "sufficient": "Le salon compte 12 places pour 16 inscrits. La fiche de la séance prévoit quatre conversations simultanées par groupes de quatre, avec une table par groupe. La bibliothèque a une table fixe de 18 places et l’atelier cinq tables de quatre. Les deux salles sont libres.",
+    "gap": "Check the group's chosen format and experience with splitting up. A single moderated discussion favours the library; small groups favour the workshop.",
+    "fix": "Move Italian to the workshop. It fits the headcount and the specified four-table format."
+  },
+  {
+    "task": "À partir de ces copies de CM1, quel exercice me conseilles-tu pour ouvrir la prochaine séance sur les fractions ?",
+    "finding": "Sur 18 copies, 11 élèves ont entouré 1/8 plutôt que 1/6 pour désigner la plus grande fraction. Sur la page suivante, les mêmes élèves ont correctement colorié un huitième et un sixième sur deux bandes de longueurs différentes. Les copies ne comportent aucune justification.",
+    "sufficient": "Sur 18 copies, 11 élèves ont entouré 1/8 plutôt que 1/6. Ils ont écrit « 8 est plus grand que 6 ». Sur deux bandes de même longueur, ils ont bien colorié les parts et désigné la plus longue, puis relié cette part à l’étiquette 1/8.",
+    "gap": "Check earlier classroom explanations or activities for evidence of whole-size confusion versus applying whole-number order to denominators.",
+    "fix": "Have pupils match unit-fraction labels to equal-length strip models and explain the denominator. Their reasoning and matching errors identify the target."
+  },
+  {
+    "task": "En el vídeo de cómo cepillo los cantos, ¿qué cambiarías primero para que no me queden torcidos?",
+    "finding": "En las tres tablas, la escuadra deja ver una rendija junto a la cara que da al banco. Al empezar cada pasada, el cepillo parece inclinarse hacia ese lado. La cámara está a la altura de la mordaza y no se ve cuánto sobresale la cuchilla a cada lado.",
+    "sufficient": "La escuadra muestra la misma desviación en tres tablas. Con el cepillo apoyado en una guía a 90°, un lado de la cuchilla saca una viruta gruesa y el otro apenas roza la madera. Al desplazar la palanca lateral se igualan las virutas y el siguiente canto queda a escuadra.",
+    "gap": "Check prior blade setup and whether the same tilt persisted with a guide or another plane. That separates lateral adjustment from handling.",
+    "fix": "Adjust the blade laterally for equal shavings. The guided test isolates the cause and demonstrates the correction."
+  },
+  {
+    "task": "この時刻表と乗り換え案内を見て、土曜の陶芸教室に通うのにどの便がいいか、一つ選んで。",
+    "finding": "教室は10時開始。8時45分発の直通バスは9時50分着。9時10分発の電車なら、駅でバスに乗り換えて9時40分着。乗り換え時間は4分で、ホームからバス停までは案内図で徒歩3分。どちらも降りてから教室まで徒歩5分。",
+    "sufficient": "教室は10時開始で、受付は9時50分まで。8時45分発の直通バスは9時50分着。9時発の電車なら、駅でバスに乗り換えて9時35分着。乗り換え時間は12分で、ホームからバス停までは徒歩3分。どちらも降りてから教室まで徒歩5分。",
+    "gap": "Check the user's experience making that station transfer and any preference for a direct ride when carrying pottery supplies. The transfer has one minute of slack.",
+    "fix": "Choose the 9:00 train and connecting bus. Only that option gets the user to reception before it closes."
+  },
+  {
+    "task": "По снимкам балкона и записям о поливе посоветуй, что в первую очередь изменить, чтобы базилик перестал вянуть к вечеру.",
+    "finding": "Три дня подряд к пяти часам листья поникают, а к утру снова расправляются. Горшки стоят у западной стены, солнце попадает на них после двух. Полив в восемь утра, по 300 мл на горшок. На фото к вечеру подсыхает верхний слой земли.",
+    "sufficient": "До начала опыта к пяти часам листья поникают во всех трёх горшках, хотя на глубине 5 см земля ещё влажная. Два дня подряд в два часа один из горшков переставляли за полупрозрачную штору, каждый раз разный. В оба дня только у него листья оставались упругими до вечера. Полив у всех одинаковый.",
+    "gap": "Check what the user found about root-zone moisture or tried during earlier hot spells. A dry root ball and afternoon heat stress warrant different first steps.",
+    "fix": "Shade the pots in the afternoon. The effect followed the shade across pots under the same watering routine."
+  }
+]

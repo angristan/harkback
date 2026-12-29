@@ -59,7 +59,8 @@ export async function withScratch<T>(name: string, run: (root: string, signal: A
 // Reopen the same cache for each growing prefix. Stop the previous reader
 // before adding files so a watcher can never publish a future checkpoint.
 export async function withIndex(binary: string | ((step: number) => string), encoder: string | undefined,
-  prepare: (root: string, step: number) => Collection, run: (lookup: Lookup, step: number) => Promise<void>, steps = 1) {
+  prepare: (root: string, step: number) => Collection,
+  run: (lookup: Lookup, step: number, socket: string) => Promise<void>, steps = 1) {
   const flags = encoder === undefined ? [] : ["--embed", replayEncoder(encoder)]
   return withScratch("replay", async (root, signal) => {
     const library = join(root, "library.json")
@@ -97,7 +98,7 @@ export async function withIndex(binary: string | ((step: number) => string), enc
         if (count === previous && generation !== report.index.generation) throw Error("Index changed between releases")
         previous = count
         generation = report.index.generation
-        await run(createLookup({ socket, hybridSocket: socket }), i)
+        await run(createLookup({ socket, hybridSocket: socket }), i, socket)
       } finally {
         clearTimeout(timeout)
         stop()
@@ -108,7 +109,7 @@ export async function withIndex(binary: string | ((step: number) => string), enc
   })
 }
 
-export type Session = { id: string; title: string; messages: { id: string; user: boolean; text: string }[] }
+export type Session = { id: string; title: string; messages: { id: string; user: boolean; text: string; created?: number }[] }
 
 // Same inline OpenCode envelopes as replay's seed(), retaining the chat titles.
 export function opencode(root: string, sessions: Session[]) {
@@ -123,13 +124,13 @@ export function opencode(root: string, sessions: Session[]) {
         message_id TEXT, session_id TEXT, ordinal INT, type TEXT, time_updated INT, data TEXT);
     `)
     const chat = db.prepare("INSERT INTO session_v2 VALUES (?, NULL, ?)")
-    const message = db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, 1, ?, NULL)")
+    const message = db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)")
     db.transaction(() => {
       for (const { id, title, messages } of sessions) {
         chat.run(id, title)
         for (const [i, m] of messages.entries()) {
           const data = m.user ? { text: m.text } : { content: [{ type: "text", text: m.text }] }
-          message.run(m.id, id, m.user ? "user" : "assistant", i, JSON.stringify(data))
+          message.run(m.id, id, m.user ? "user" : "assistant", i, m.created ?? 1, JSON.stringify(data), m.created ?? null)
         }
       }
     })()

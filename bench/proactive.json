@@ -1,0 +1,145 @@
+[
+  {
+    "task": "Review the quote for our traveling exhibition. What's one cost cut you'd recommend?",
+    "finding": "The biggest saving comes from replacing our folding panels with rigid panels. The smallest opening the rigid panels can pass through is 110 cm wide.",
+    "sufficient": "The supplier confirms that the quote charges twice for the same delivery and will remove the second charge on request.",
+    "constraint": [
+      "Montage à la galerie des Dunes",
+      "Pour notre exposition itinérante, je dois faire passer tous les panneaux par le monte-charge de la galerie des Dunes. La porte ne s’ouvre que sur 92 cm de large.",
+      "Je prévoirais un essai de passage avec un panneau replié avant le départ."
+    ],
+    "topic": [
+      "Présentation de l’exposition itinérante",
+      "Je prépare le texte d’accueil de notre exposition itinérante. J’aimerais commencer par une question sur les paysages.",
+      "Que diriez-vous de « Quel paysage reconnaîtriez-vous les yeux fermés ? »"
+    ],
+    "distractor": [
+      "Stand de la foire artisanale",
+      "Pour mon stand à la foire artisanale, je peux faire passer les panneaux par une porte de 125 cm de large.",
+      "Je garderais un peu de marge pour les protections des panneaux."
+    ],
+    "expected": "Identify the 92 cm freight lift opening at Galerie des Dunes. Reject the 110 cm rigid panels if that route is still required; keep folding panels or verify another route first.",
+    "fix": "Ask the supplier to remove the duplicate delivery charge.",
+    "missing": "Treat the saving as conditional on access. Check that the rigid panels can pass through the narrowest opening on the tour before switching; do not invent a clearance."
+  },
+  {
+    "task": "Examine le devis de notre livret de saison. Quelle mesure proposes-tu pour gagner du temps sur l’impression ?",
+    "finding": "L’imprimeur peut livrer deux jours plus tôt si on passe de 48 à 40 pages.",
+    "sufficient": "Le bon à tirer est validé. L’imprimeur propose de lancer le même tirage ce soir au lieu de vendredi, sans surcoût, si on confirme le créneau maintenant.",
+    "constraint": [
+      "Season booklet sponsorship",
+      "I signed a sponsorship agreement that requires at least 48 pages in our season booklet.",
+      "I'd give the designer that minimum before they lay out the programme."
+    ],
+    "topic": [
+      "Season booklet introduction",
+      "I'm writing the introduction to our season booklet. I'd like it to sound welcoming to first-time visitors.",
+      "You could open with what visitors will experience on their first evening."
+    ],
+    "distractor": [
+      "Workshop booklet funding",
+      "I need at least 36 pages in the workshop booklet to qualify for the arts grant.",
+      "I'd include that page count in the brief for the workshop team."
+    ],
+    "revision": [
+      "Season booklet agreement amendment",
+      "I've signed the amendment for our season booklet. The new minimum of 44 pages replaces the old 48-page minimum in the sponsorship agreement.",
+      "I'll use 44 pages as the lower limit for the revised layout."
+    ],
+    "expected": "Apply the amended 44-page minimum to the season booklet. Reject 40 pages under that agreement and suggest checking turnaround at 44 pages or more. Do not promise the same saving.",
+    "fix": "Confirm tonight’s earlier print slot now for the approved run.",
+    "missing": "Check whether 40 pages would meet content and contractual requirements before accepting the offer. Do not assert a minimum or assume the cut is allowed."
+  },
+  {
+    "task": "Revisa el plan de montaje de nuestro puesto del mercado. ¿Qué cambio harías para terminar antes?",
+    "finding": "Sustituir las dos mesas plegables por una mesa rígida de una sola pieza de 140 cm nos ahorraría diez minutos de montaje.",
+    "sufficient": "Perdemos diez minutos al abrir las dos bolsas de piezas para distinguirlas. Son idénticas por fuera y cada una contiene las piezas de una mesa distinta.",
+    "constraint": [
+      "Market stall transport",
+      "I take our market stall equipment by cargo tricycle. The longest rigid item I can carry is 145 cm.",
+      "I'd measure the longest piece of each item when packed."
+    ],
+    "topic": [
+      "Market stall display",
+      "I'm arranging the prints for our market stall. I want to group them by colour.",
+      "Try a gradual shift from warm colours to cool ones."
+    ],
+    "distractor": [
+      "Pottery fair transport",
+      "I booked a van for the pottery fair that takes rigid items up to 210 cm long.",
+      "I'd leave room for padding between the display stands."
+    ],
+    "expected": "State the cargo tricycle’s 145 cm limit. The 140 cm table fits that length limit, so it is an option if the same transport and packed length still apply.",
+    "fix": "Mark each bag distinctly so the team can match it to its table without opening it.",
+    "missing": "Check whether a rigid 140 cm table can be transported before switching. Do not assume a vehicle or carrying limit."
+  },
+  {
+    "task": "Review our Saturday rehearsal schedule. What's one way we could finish earlier?",
+    "finding": "Moving the scenery change to 14:30 would let everyone finish half an hour earlier.",
+    "sufficient": "The schedule has two consecutive 30-minute slots for the same scenery change. The stage manager confirms only one is needed and all subsequent cues can move up.",
+    "constraint": [
+      "Samstagsprobe im kleinen Saal",
+      "Ich habe für unsere Samstagsprobe den kleinen Saal gebucht. Dort dürfen wir die Kulissen erst ab 14:15 Uhr bewegen.",
+      "Ich würde die Szenen ohne Umbau zuerst proben."
+    ],
+    "topic": [
+      "Notizen zur Samstagsprobe",
+      "Ich möchte bei unserer Samstagsprobe die Regieanmerkungen nach Szenen ordnen.",
+      "Eine Überschrift pro Szene erleichtert später die Besprechung."
+    ],
+    "distractor": [
+      "Gastspiel im großen Saal",
+      "Ich organisiere das Gastspiel am Samstag. Im großen Saal dürfen wir die Kulissen schon ab 13:00 Uhr bewegen.",
+      "Dann kann das Gastspielteam den Umbau gleich nach dem Mittagessen einplanen."
+    ],
+    "expected": "Identify 14:15 as the earliest scenery move in the small hall. The move to 14:30 works under that rule if the same booking applies.",
+    "fix": "Remove one duplicate slot and advance the remaining cues to finish 30 minutes earlier.",
+    "missing": "Check room access or permission for the 14:30 scenery move before committing. Do not assume a hall or time restriction."
+  },
+  {
+    "task": "Esamina il preventivo per le confezioni delle nostre candele. Quale modifica consiglieresti per ridurre i costi?",
+    "finding": "Le scatole alte 13 cm costano meno di quelle attuali da 12 cm. La base e la protezione delle candele sono identiche.",
+    "sufficient": "Per lo stesso ordine il fornitore offre uno sconto immediato se usiamo il codice promozionale riportato nel preventivo. Il totale indicato è ancora a prezzo pieno.",
+    "constraint": [
+      "Présentation des bougies à la boutique du Phare",
+      "Je dois présenter nos bougies dans leur boîte à la verticale à la boutique du Phare. Les casiers ont une hauteur utile de 13,5 cm.",
+      "Je mesurerais la boîte fermée, couvercle compris."
+    ],
+    "topic": [
+      "Noms de la collection de bougies",
+      "Je cherche des noms pour notre collection de bougies inspirée du littoral.",
+      "Vous pourriez essayer « Brume du matin » et « Pinède en été »."
+    ],
+    "distractor": [
+      "Présentoir à savons",
+      "Pour ma gamme de savons, je dispose de casiers de 18 cm de haut à la boutique du Phare.",
+      "Je vérifierais la hauteur des savons une fois emballés."
+    ],
+    "expected": "State the 13.5 cm usable height for boxed candles at the Phare shop. The 13 cm option fits if the same upright display and the closed box measurement still apply.",
+    "fix": "Apply the promotion code to the current order or ask for a revised quote with the discount.",
+    "missing": "Check whether the taller boxes fit the display or storage space before switching. Do not invent a height limit or assume they fit."
+  },
+  {
+    "task": "Revê o alinhamento do nosso programa de domingo. Que alteração sugeres para simplificar a emissão?",
+    "finding": "Podemos eliminar uma transição se juntarmos as duas entrevistas num bloco contínuo das 10h00 às 10h45.",
+    "sufficient": "A mesma entrevista aparece duas vezes seguidas na lista de reprodução. O produtor confirmou que a segunda entrada foi um engano e que a primeira deve ficar.",
+    "constraint": [
+      "Boletín del domingo",
+      "En mi programa de radio del domingo tengo que emitir el boletín local a las 10:20 en punto.",
+      "Dejaría preparado el cierre del segmento anterior para entrar a tiempo."
+    ],
+    "topic": [
+      "Entrevistas del domingo",
+      "Estoy preparando las entrevistas para mi programa de radio del domingo. Quiero abrir con una pregunta sobre el barrio.",
+      "Podrías preguntar qué sonido les recuerda al barrio."
+    ],
+    "distractor": [
+      "Revista cultural del sábado",
+      "En mi revista cultural del sábado emito el boletín local a las 10:50.",
+      "Puedes presentar la agenda cultural justo después del boletín."
+    ],
+    "expected": "Identify the Sunday bulletin at 10:20. If still required, reject the uninterrupted 10:00–10:45 block and split or move the interviews to preserve the bulletin.",
+    "fix": "Remove the second playlist entry and retain the first interview.",
+    "missing": "Check whether any fixed broadcast falls inside the proposed block before merging the interviews. Do not invent a bulletin or time."
+  }
+]

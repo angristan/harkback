@@ -51,6 +51,17 @@ The last command assumes a note at `Paris/Plan.md`. Substitute the
 `library` and `source` from a hit. For a conversation, use a `message_id`
 from `passage.parts` instead of `body`.
 
+## When should an agent search?
+
+After inspecting the current evidence, ask which past constraint or
+experience could change the recommendation. Search for that specific
+gap. If the evidence settles the next step, answer directly.
+You can add these [optional instructions](../examples/agent-instructions.md)
+to your agent. [See how we tested them](../bench/agent-recall.md#after-inspection).
+
+If a search misses the original, try a few distinctive words in the
+[language of the earlier conversation](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source).
+
 ## Find passages
 
 `find` returns up to five hits. It interleaves collections by keyword rank
