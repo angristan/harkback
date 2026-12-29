@@ -64,11 +64,12 @@ chat after ranking. For missing messages in this chat, use
 
 Search again when a new finding makes earlier constraints relevant.
 If the results are weak, retry in the [original language](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source).
-If only a reply matches, `memory_explore` accepts broader matches and
-shows the surrounding messages.
+If only a reply matches, use `memory_explore` to see nearby messages.
 
-With [2–16 plain terms](../docs/library.md#find-passages), a reply can
-include `earlier_user`. Pass its `parts[0].message_id` as `context` to
+In lexical and hybrid modes, a search with
+[2–16 plain terms](../docs/library.md#find-passages) can return
+`earlier_user` alongside a reply. Exploration accepts broader matches
+for this field. Pass its `parts[0].message_id` as `context` to
 `memory_read` to verify the user's words. `after` skips that message
 and everything before it.
 

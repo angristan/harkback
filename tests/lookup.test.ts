@@ -127,6 +127,7 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
       expect(search.description).toContain("source language")
       expect(search.description).toContain("earlier_user.parts[0].message_id as context")
       expect(explore.description).toContain("earlier_user")
+      for (const tool of [search, explore]) expect(tool.description).not.toContain("Semantic mode")
       expect(read.input).toHaveProperty("after")
       const ctx = { signal: new AbortController().signal }
       await search.execute({ query }, ctx)
@@ -524,6 +525,7 @@ echo '{"hits":[]}'
     const { memory_search: search, memory_explore: explore, memory_read: read } = await manual(options)
     expect(search.input.mode).toEqual(["lexical", "semantic", "hybrid", "updates"])
     expect(explore.input.mode).toEqual(["lexical", "semantic", "hybrid"])
+    for (const tool of [search, explore]) expect(tool.description).toContain("Semantic mode skips earlier_user")
     const ctx = { signal: new AbortController().signal }
     await search.execute({ query: "tram", mode: "hybrid" }, ctx)
     const updates = await search.execute({ query: "sleeper refund", mode: "updates" }, ctx)

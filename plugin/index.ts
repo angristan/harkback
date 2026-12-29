@@ -60,6 +60,7 @@ export default Plugin.define({
     const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
       : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
     const preference = hybridSocket !== undefined || encoder !== undefined ? " Prefer hybrid for these follow-ups." : ""
+    const semanticNote = socket === undefined ? " Semantic mode skips earlier_user." : ""
     const hybrid = autoRecall === "hybrid-references" ? autoRecall : autoRecall === "experimental-hybrid"
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
       throw new Error('Harkback autoRecall must be a boolean, "references", "hybrid-references" or "experimental-hybrid".')
@@ -145,8 +146,8 @@ export default Plugin.define({
 
     await ctx.tool.transform((editor) => {
       for (const [name, command, description] of [
-        ["memory_search", "find", `When a new finding could change your advice, search for past constraints or plausible causes beyond the symptom. For vague follow-ups include the topic, alternative and intent.${preference} Compare hits. Retry weak searches in the source language. If only a reply matches, try memory_explore. With 2–16 plain terms a reply can include earlier_user. Pass earlier_user.parts[0].message_id as context to memory_read to verify the original. Mode "updates" finds the user’s words across chats. All terms must match one user fragment. If truncated, a limit was reached or a source changed. Check newer mentions in context for corrections.`],
-        ["memory_explore", "explore-all", "Repeat a search with the same query and mode (except updates) to see neighboring passages and broader earlier_user matches. Check for later corrections before citing a decision."],
+        ["memory_search", "find", `When a new finding could change your advice, search for past constraints or plausible causes beyond the symptom. For vague follow-ups include the topic, alternative and intent.${preference} Compare hits. Retry weak searches in the source language. If only a reply matches, try memory_explore. With 2–16 plain terms a reply can include earlier_user.${semanticNote} Pass earlier_user.parts[0].message_id as context to memory_read to verify the original. Mode "updates" finds the user’s words across chats. All terms must match one user fragment. If truncated, a limit was reached or a source changed. Check newer mentions in context for corrections.`],
+        ["memory_explore", "explore-all", `Repeat a search with the same query and mode (except updates) to see neighboring passages and broader earlier_user matches.${semanticNote} Check for later corrections before citing a decision.`],
       ] as const) {
         editor.add({
           name,

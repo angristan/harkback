@@ -231,11 +231,12 @@ eligible passages between them. No negative did. The selection rules
 had already rejected the other candidates. Four of the 66 calls were
 for duplicate rows. Reranking results count all rows.
 
-We tried each ordering of the first two eligible passages through the
-plugin. Choosing the best order per question could raise the hit count
-from 275 to 288. The worst could lower it to 253. The best complete count
-was 234. These bounds use the labels after selection. The model saw only
-the question and eligible texts.
+For each question, we tried every ordered pair of eligible passages in
+the first two positions. The plugin then selected references as usual.
+Choosing the best order per question could raise the hit count from 275
+to 288. The worst could lower it to 253. The best complete count was 234.
+These bounds use the labels after selection. The model saw only the
+question and eligible texts.
 
 | Recall budget | Replies / 66 | First result changed | Hit / 1,297 | Complete / 1,297 |
 | --- | ---: | ---: | ---: | ---: |
