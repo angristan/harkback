@@ -1,17 +1,24 @@
 # Finding evidence in conversation history
 
-Harkback retrieved **all the required sessions for 378 of 419 questions**
-in its first five hybrid results on LongMemEval-S. Finding the exact user
-turns was harder: **306 of 419**. Both scores use `1:8` keyword-to-vector
-weights. The CLI defaults to `1:1`.
+On LongMemEval-S, manual `find-hybrid` at the default `1:1` retrieved
+**all required sessions on 377 of 419 questions** in its first five
+results, using only the user's messages. The literal-term benchmark
+reached **378** at `1:8`. Ranking each turn separately gave **306**.
 
-A good search doesn't tell an agent when to run it. On MSBench, the
-plugin suggested a reference for 103 of 450 questions that needed history.
-See the [reader evaluation](selection.md#what-the-reader-saw) for what a
-model could answer from the passages it received.
+These measurements answer different questions:
+
+- [Which documents did the ranker find?](#which-documents-did-search-find)
+  gives the ranker literal terms and one document per session or turn.
+- [How does the command compare?](#same-text-and-encoder) sends the raw
+  question to the daemon and compares it with other ranking methods.
+- [Multilingual retrieval](multilingual.md) checks where the source
+  ranked and which evidence a reader could see in **full conversations**.
+- [Automatic suggestions](#when-does-recent-context-suffice) can abstain.
+  The plugin suggested a reference for 103 of 450 MSBench questions
+  that needed history. [Reader tests](agent-recall.md) also measure
+  whether an agent searched, verified the evidence and gave sound advice.
 
 [Languages](#how-often-did-a-translated-question-find-the-source) ·
-[Recent context](#when-does-recent-context-suffice) ·
 [Earlier messages](#does-an-earlier-user-message-help) ·
 [Reproduce](#reproduce)
 
@@ -100,20 +107,93 @@ the same exclusions.
 a higher session all@5: **94.75%** (397/419) with `text-embedding-3-small`
 and 90.45% with its blend. Its [user-only targets](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/bench/data.py#L68-L131)
 and [binary scoring](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/bench/metrics.py#L38-L49)
-match this metric. It orders sessions by date and deduplicates IDs.
-We couldn't rescore its rankings because they aren't public. These
-results don't establish a state-of-the-art score for Harkback.
+match this metric. We couldn't rescore its rankings because they aren't
+public. These results don't establish a state-of-the-art score for Harkback.
+
+Most of the 20-question gap between manual `1:1` and Hotmemory's
+vector run comes from two categories. On multi-session questions,
+Harkback retrieved all the evidence sessions on **102 of 121** and
+Hotmemory reported **114**. On temporal reasoning the counts were
+**108 of 127** and **114**. These compare `byTypeAtFive` with the
+[published rates](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L60-L68).
+They don't tell us which individual questions each system missed.
+
+### Same text and encoder
+
+We also ran [the manual command](controlled.ts) and two controlled
+comparisons on **the same questions, English user text, positions,
+labels and local encoder**. Every number below is session all@5. The
+first three rows have 419 questions each. The last two use the same
+18 questions that have both a Hebrew translation and labeled user text.
+
+| Questions | Literal `1:8` | Whole cosine | FTS5 + passage | FTS5 + whole | Manual `1:1` | Manual `1:8` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | 378 | 376 | 372 | 377 | 377 | 375 |
+| Korean | 356 | 354 | 356 | 355 | 355 | 354 |
+| Chinese | 370 | 365 | 361 | 367 | 360 | 365 |
+| Hebrew | 16 | 16 | 16 | 16 | 16 | 16 |
+| Paired English | 17 | 18 | 18 | 18 | 18 | 17 |
+
+Against FTS5 + passage on English questions, manual `1:1` gained ten
+complete sets and lost five. Against FTS5 + whole it gained seven and
+lost seven. With Chinese questions it lost twelve and gained five
+against FTS5 + whole. The ranking methods trade places across languages.
+
+- **Whole cosine** ranks one vector per joined session, adapting
+  [Hotmemory's cosine search](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/src/hotmemory/hotdata.py#L870-L899).
+  We kept the original positions and repeated IDs. Hotmemory's published
+  run uses a different encoder, a token limit, date order and deduplication.
+- **FTS5 + passage / whole** uses SQLite FTS5 on each session and either
+  the best passage cosine or whole-session cosine. We adapted ICM v2's
+  [query preparation](https://github.com/rtk-ai/icm/blob/b49db9b9bac40e684d12362f17a752c6b2f90330/crates/icm-store/src/store/rows.rs#L145-L206),
+  [text and vector search](https://github.com/rtk-ai/icm/blob/b49db9b9bac40e684d12362f17a752c6b2f90330/crates/icm-store/src/store/ranked.rs#L182-L271)
+  and [rank fusion](https://github.com/rtk-ai/icm/blob/b49db9b9bac40e684d12362f17a752c6b2f90330/crates/icm-core/src/fusion.rs#L73-L152).
+  We used the full candidate lists, at most 100 positions, without
+  dates, topics or metadata. These comparisons isolate ranking choices.
+  We didn't run either full product.
+- **Manual** indexes one joined user message per session through the
+  OpenCode adapter. Both weights use the same index. The daemon parses
+  the original question and applies [manual ranking](../docs/search.md#how-results-are-ordered).
+  It rejected three English, two Korean, one Chinese and zero Hebrew
+  questions. Rejections count as misses; infrastructure failures stop
+  the comparison. The command returns at most five sources.
+
+For this table we capped **every** method at 32,000 UTF-8 bytes per
+session, keeping complete characters. That clipped four distractors
+in four English histories and no targets. We reused cached embeddings
+for identical input strings. The server used chunk averaging. Changing
+the last 256 bytes of synthetic inputs from 1,500 to 32,000 bytes changed
+the vectors; repeating the same input reproduced them. This checks tail
+sensitivity without establishing the server's exact token boundaries.
+
+We also repeated the English comparison with
+[Hotmemory's session ordering](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/bench/data.py#L119-L162).
+Of 419 histories, 199 weren't in chronological order. Sorting by date
+and dropping 58 blank entries and 11 repeated IDs left 19,864 sessions.
+Some rankings changed. On every question, all six methods kept their
+original any@5 and all@5 outcomes. This check kept the same local
+encoder and byte limit.
+
+In a separate **uncapped** run, English manual `1:1` scored 403 any@5,
+377 all@5 and 0.9100 nDCG@5. It tied the published ICM run on all@5,
+with nine gains and nine losses. Against published MemPalace it gained
+40 and lost 21. Manual `1:8` scored 400, 375 and 0.9002; gains and
+losses were 16/18 against ICM and 32/15 against MemPalace. These
+comparisons use the [published rankings](#comparisons-on-the-same-questions)
+with their original encoders.
 
 ### Ranking setup
 
 We used Blood 0.0.26 (`--release --opt 3`) and the [pinned Tallyho library](../docs/build.md#build-the-cli).
-For LongMemEval and MSBench we compared BM25, exact cosine and
-[reciprocal rank fusion](../docs/search.md#hybrid-search) with the default
+The [literal-term ranker](capture.blood) for LongMemEval and MSBench
+compares BM25, exact cosine and reciprocal rank fusion with the default
 `1:1` and a vector-heavy `1:8` weighting. Within each method, the best
 passage determines the document score. Fusion combines the two ranks for
 the same document even when the winning passages differ. A document
 over 1,536 UTF-8 bytes can span several passages. BM25 uses unique
-literal query terms and omits unmatched documents.
+literal query terms and omits unmatched documents. Changes to
+[manual fusion](../docs/search.md#how-results-are-ordered) don't affect
+these rankings.
 
 The [EmbeddingGemma 2 port preset](../docs/search.md#embedding-profiles)
 used 512 indexed dimensions, `i8` storage and the [same encoder](README.md#search-results-25-december-2026)
@@ -123,81 +203,126 @@ reranker, generated summaries or an answer model.
 
 ## How often did a translated question find the source?
 
+If hybrid search finds the right chat but the answer is missing, repeat
+the query with `explore-all` and the same encoder. If none of the hits
+fit, try fewer, more distinctive words. If a natural-language question
+is rejected, [cosine search](multilingual.md#when-does-cosine-alone-help)
+can help. Use the original language when you know it.
+
+On [271 English questions about French EU texts](multilingual.md#french-passages),
+the revised default ranked the right passage first **220 times, up
+from 177**. Top-five hits rose from 221 to 250. Results varied by
+language, encoder and archive. See [the full comparisons](multilingual.md)
+for independent fixtures, longer conversations and missed evidence.
+
+### Development questions
+
 We indexed 20 [fictional chats](recall.json) from two [development sets](fusion.json)
-as one OpenCode collection. The 68 passages are in English and French.
-For each chat we asked a question in the [other language](translated.json)
-and wrote [six more versions](languages.json). The same targets recur
-in each group. These are synthetic paraphrases with no independent
-translation review. Wording and the number of shared terms vary.
+as one OpenCode collection. For each chat we wrote a question in the
+[other language](translated.json) and [six more versions](languages.json).
+The same 20 targets recur in each group. These are synthetic paraphrases
+without independent translation review.
 
-**Manual** counts how often `find` with hybrid search put the right chat
-**first / in the top five**. **Suggested** counts how often the plugin
-included it in automatic hybrid references. Each group has 20 questions.
+**Manual** gives correct sources **first / in the top five** for
+`find-hybrid`. **Suggested** counts questions where automatic hybrid
+references included the right source. Each group has 20 questions.
 
-| Question | Manual 1:1 | Manual 1:8 | Manual 1:100 | Suggested 1:1 | Suggested 1:8 | Suggested 1:100 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| English ↔ French | 0 / 6 | 6 / 13 | 20 / 20 | 1 | 9 | 13 |
-| Spanish | 7 / 10 | 12 / 20 | 20 / 20 | 7 | 16 | 17 |
-| Russian | 20 / 20 | 20 / 20 | 20 / 20 | 13 | 13 | 13 |
-| Arabic | 19 / 20 | 19 / 20 | 19 / 20 | 8 | 8 | 8 |
-| Hindi | 20 / 20 | 20 / 20 | 20 / 20 | 9 | 9 | 9 |
-| Chinese | 19 / 20 | 19 / 20 | 19 / 20 | 12 | 12 | 12 |
-| Japanese | 19 / 20 | 19 / 20 | 19 / 20 | 14 | 14 | 14 |
-| Same language (control) | 18 / 20 | 20 / 20 | 19 / 20 | 16 | 18 | 18 |
-
-With `1:8`, seven of the 20 English–French questions lost the best cosine
-match before the plugin saw it. The chat ranked below the five candidates
-returned by fusion. In all seven cases it was the right chat. A word shared
-with the question can put an unrelated chat ahead.
-
-With `1:100`, the largest keyword vote (`1/61`) is smaller than the gap
-between consecutive vector votes through rank ten. When at least ten
-matches have vectors, the first ten in this single collection follow
-cosine order.
-
-Finding the right chat often left the answer out of view. We checked
-whether the first hit included the literal answer anywhere in the
-returned text. When the source was correct but the answer was missing,
-we repeated the query with `explore-all` in hybrid mode. The table
-counts questions across the seven translated groups, excluding the
-same-language control.
-
-| Weights | Correct first / 140 | Answer in `find` | Extra from `explore-all` | Either |
+| Question | Manual `1:1` | Manual `1:8` | Suggested `1:1` | Suggested `1:8` |
 | --- | ---: | ---: | ---: | ---: |
-| `1:1` | 104 | 56 | 44 / 48 | 100 |
-| `1:8` | 115 | 63 | 48 / 52 | 111 |
-| `1:100` | 137 | 75 | 58 / 62 | 133 |
+| English ↔ French | 14 / 20 | 20 / 20 | 1 | 9 |
+| Spanish | 18 / 20 | 20 / 20 | 7 | 16 |
+| Russian | 20 / 20 | 20 / 20 | 13 | 13 |
+| Arabic | 19 / 20 | 19 / 20 | 8 | 8 |
+| Hindi | 20 / 20 | 20 / 20 | 9 | 9 |
+| Chinese | 19 / 20 | 19 / 20 | 12 | 12 |
+| Japanese | 19 / 20 | 19 / 20 | 14 | 14 |
+| Same language (control) | 18 / 20 | 20 / 20 | 16 | 18 |
 
-`earlier_user` alone added no markers here. The answers are in the
-assistant's replies. Automatic recall included the right chat on 81/140
-questions at `1:8`. The matching passage contained the marker in 53 of
-those cases. None of the three settings suggested a wrong chat on these
-140 positives. The plugin sends IDs by default, so the agent still needs
-to [open the chat](../docs/library.md#read-the-source).
+With the [previous engine](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1)
+at `1:8`, manual hybrid search dropped the strongest cosine match
+from the first five on seven English–French questions. In all seven
+cases it was the right chat. The [new manual ranking](../docs/search.md#how-results-are-ordered)
+kept all seven. Automatic suggestions use a separate candidate list.
 
-**Retrying in the archive's language.** For the 20 English–French
-questions, we also wrote one version of each in the chat's own language
-(`sourceLanguage` in the fixture). At `1:8`, the right chat ranked first
-on **20 instead of six**. `find` showed the answer marker in 12 first
-hits and `explore-all` exposed the remaining eight. The plugin suggested
-the right source on 18 questions, up from nine. This control assumes
-the agent knows the original language and can rephrase the question.
-Harkback doesn't translate it automatically. See [one trial with a reader](agent-recall.md#what-happened-in-a-trial).
+We checked for the literal answer in the **first** result, including
+any earlier user message. We expanded only correct first hits missing
+the answer. We used the same `1:1` and `1:8` tests with
+[a second encoder](multilingual.md#encoders).
 
-On the [150-prompt development replay](selection.md#evidence-retrieval),
-which includes the 20 English–French questions, switching from `1:8` to
-`1:100` raised automatic hits from 87 to 99 of 120. Both settings fired
-on eight of 30 negatives and suggested the right source for all 16
-identifiers. In manual hybrid search, two of those identifiers fell from
-first to second. On [LongMemEval-S](#which-documents-did-search-find)
-`1:8` retrieved more complete sets at five than cosine alone.
+| Encoder | Weights | First / top five before | First / top five now | Answer in first hit now | Extra from exploration |
+| --- | --- | ---: | ---: | ---: | ---: |
+| EmbeddingGemma 2 | `1:1` | 104 / 116 | 129 / 140 | 70 | 55 of 59 |
+| EmbeddingGemma 2 | `1:8` | 115 / 133 | 137 / 140 | 75 | 58 of 62 |
+| Qwen3 | `1:1` | 91 / 110 | 113 / 134 | 68 | 43 of 45 |
+| Qwen3 | `1:8` | 101 / 126 | 120 / 135 | 73 | 45 of 47 |
 
-In each of the seven translated groups, we asked four questions about
-familiar topics with missing answers and four about unrelated topics.
-At `1:8` and `1:100`, automatic recall fired on 20/28 questions with
-missing answers and 0/28 unrelated questions. At `1:1` those counts
-were 16 and zero. These controls reuse the same eight intents. A
-suggestion can be on topic even if the answer is absent.
+Both encoders kept all 16 identifier controls first at both weights.
+Across all 100 [answerable controls](selector.ts) outside the translation
+group, including those identifiers, top-five hits at `1:1` rose from
+85 to 98 with EmbeddingGemma 2 and from 83 to 97 with Qwen3. One and
+two previous hits respectively fell off the page. At `1:8` both
+encoders found all 100, up from 94 and 91. These controls reuse the
+same chats.
+
+EmbeddingGemma 2 at `1:100` also put 137 translations first, but two
+identifiers fell to second place. At `1:8` the plugin suggested the
+right chat on 81/140 translations. In 53 cases the matching passage
+contained the marker. Default references send IDs only, so the agent
+still needs to [open the chat](../docs/library.md#read-the-source).
+
+Each translated group also has four familiar topics with missing
+answers and four unrelated topics. Automatic recall fired on 20/28
+missing-answer cases at `1:8` and `1:100`, and 16/28 at `1:1`. It
+stayed silent on all 28 unrelated questions at each weight. These
+controls reuse eight intents. At each fixed weight, the keyword-only
+and automatic totals stayed the same between engine versions. The 150
+automatic candidate responses in `selector.ts` matched byte for byte
+between versions at each weight.
+
+After the [one-clause](multilingual.md#when-the-whole-question-is-one-clause)
+and [replacement](multilingual.md#replacing-a-hidden-result) changes,
+we [compared the two engines](automatic.ts) with the same plugin.
+We used 316 distinct queries, both encoders, `1:1` and `1:8`, and
+either one collection or eight [partitions](earlier.ts) of the same
+chats. The candidate responses and selected excerpts matched in
+all **2,528** paired comparisons at fixed settings.
+
+With EmbeddingGemma 2 at `1:8`, splitting the chats reduced suggestions
+that included the right source from 177 to 166 of 260. Triggers on
+negative controls fell from 20 to 13 of 56. Our [Qwen3 profile](multilingual.md#encoders)
+had no `recall` thresholds, so the plugin
+[required lexical evidence](../docs/search.md#candidates-for-automatic-recall).
+It triggered only on the 16 identifiers in each run. These figures
+don't compare the models' ability to select semantic references.
+
+### Should the agent translate a weak query?
+
+We gave a stateless reader the question and excerpts from up to five
+hits. It had to choose an action and independently propose two queries:
+a shorter one and one in the likely source language. It saw no source
+IDs, language labels, reference answers or alternative questions.
+We then [ran both proposals](reformulate.ts) at `1:8`.
+
+| English ↔ French, out of 20 | Previous first / top five | Current first / top five |
+| --- | ---: | ---: |
+| Original | 6 / 13 | 20 / 20 |
+| Shorter, same language | 10 / 19 | 19 / 20 |
+| Inferred source language | 13 / 13 | 20 / 20 |
+| Known source language, fixture control | 20 / 20 | 20 / 20 |
+
+The shorter queries recovered six of the seven missing chats on the
+previous engine. Inferring the source language recovered none. With
+the new engine, the original question exposed the answer on 13 pages,
+exploration on 20 and the reader's chosen action on 17. These count
+markers anywhere in the right chat on the returned page. A reader can
+still miss a visible answer or choose the wrong hit.
+
+Each run had 60 positives (the 20 above, Spanish and same-language
+controls) plus eight negative controls. No proposed query for a positive
+contained its answer marker. The reader chose to stop on all four
+unrelated questions in both runs. These are small, reused fixtures.
+Harkback leaves reformulation to the agent. See [the reader experiment](agent-recall.md)
+for actual advice and search costs.
 
 ## When does recent context suffice?
 
@@ -318,6 +443,12 @@ The dialogues are adapted from [PersonaMem-v2](https://huggingface.co/datasets/b
 
 ## Does an earlier user message help?
 
+This experiment isolates the change from
+[`eb9dc3e`](https://github.com/angristan/harkback/commit/eb9dc3e947527d23f980a9dc90f75a3439f0cb64)
+to [`1faed8e`](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1).
+For the newer ranking and semantic citations, see
+[full-conversation results](multilingual.md).
+
 We indexed both sides of each conversation through the OpenCode adapter
 and replayed manual searches. Each session became a separate conversation,
 without titles, dates, speaker prefixes or image captions. On LongMemEval
@@ -329,14 +460,13 @@ evidence from the user side.
 The first three score columns count questions with **any / all** labeled
 messages. The first includes all ordinary results: the winning passages,
 any neighbors, alternate passage and second match. The next two add
-`earlier_user` under the [previous rule](https://github.com/angristan/harkback/commit/eb9dc3e947527d23f980a9dc90f75a3439f0cb64)
-or the [current rule](../docs/library.md#find-passages). The remaining
+`earlier_user` under the earlier or revised keyword rule. The remaining
 columns count attached fragments and their extra UTF-8 bytes after
-`JSON.stringify`. Arrows run from previous to current. We used the
+`JSON.stringify`. Arrows run from previous to revised. We used the
 [daemon commands](../docs/daemon.md#serve-a-library-over-a-unix-socket)
 with `1:8` for hybrid searches.
 
-| Dataset | Daemon command | Ordinary | Previous | Current | Fragments | Extra bytes |
+| Dataset | Daemon command | Ordinary | Previous | Revised | Fragments | Extra bytes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | LoCoMo | `find` | 701 / 556 | 722 / 572 | 723 / 572 | 2,605 → 1,618 | 756,148 → 465,225 |
 | LoCoMo | `find-hybrid` | 709 / 556 | 716 / 565 | 720 / 570 | 1,367 → 764 | 397,482 → 220,267 |
@@ -357,12 +487,12 @@ On LoCoMo, `find-hybrid` gained four hits and five complete sets without
 losing any, while sending 44% fewer earlier fragments. Of the 764 it
 sent, 16 carried labeled message IDs. On the 699 questions with user
 evidence, hits on a labeled **user** message went from 369 without the
-field to 376 with the previous rule and 380 with the current one.
+field to 376 with the previous rule and 380 with the revised one.
 Keyword search gained two hits and lost one. Exploration recovered it.
 
 [Removing duplicate questions](selection.md#repeated-questions) left the
 gains and losses unchanged for both `find` modes. On the 1,286 distinct
-questions, current keyword search reached 715 hits and 571 complete sets.
+questions, revised keyword search reached 715 hits and 571 complete sets.
 Hybrid reached 712 and 568. Keyword search rejected four queries and
 hybrid rejected six, counted as misses.
 
@@ -379,7 +509,7 @@ Use exploration when a promising hit needs more context.
 
 A message ID can match even when the relevant words are elsewhere in
 the message. We [opened](../docs/library.md#read-the-source) every
-`earlier_user` citation returned by the four current commands on both
+`earlier_user` citation returned by the four revised commands on both
 datasets. We checked each byte range against the source, then called
 `read --context` and followed every `next` cursor. All **6,776 citations**
 matched the source and yielded the full user message across 6,780 pages.
@@ -424,20 +554,59 @@ These examples use the [EmbeddingGemma 2 port preset](../docs/search.md#embeddin
 Every driver that takes an encoder also accepts `@profile.json` in place
 of `9932`. Changing the encoder can change every result.
 
-For the manual comparison, add `--baseline /absolute/path/to/previous/harkback`
-to `earlier.ts`, using the [previous release](https://github.com/angristan/harkback/commit/eb9dc3e947527d23f980a9dc90f75a3439f0cb64).
-Both binaries must understand the same index. Omit `--encoder 9932`
-for keyword search alone. Keep `selector.ts` output in the private
-scratch directory. It contains questions and passages. The other
-commands print aggregates only.
-
-To check citations in all four modes against the source, run:
+To check whether a release changes automatic recall, run the
+[previous engine](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1)
+and the [current one](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
+against the same index with the current plugin. `changedCandidates`
+counts changes to the serialized candidate response, including scores,
+metadata and field order. `changedSelections` compares the ordered
+source IDs, excerpts and optional quotes. `sourceHit` credits any
+selection containing the target conversation, even if the answer
+is missing. Repeating this loop with the [Qwen3 profile](multilingual.md#encoders)
+completes the 2,528 comparisons.
 
 ```sh
-bun bench/earlier.ts "$h" locomo /path/to/locomo10.json --encoder 9932 --verify-reads
-bun bench/earlier.ts "$h" longmemeval "$long" --encoder 9932 --verify-reads
+old=/path/to/previous/harkback
+encoder=9932
+for w in 1:1 1:8; do
+  for n in 1 8; do
+    bun bench/automatic.ts "$h" "$encoder" --baseline "$old" \
+      --weights "$w" --collections "$n"
+  done
+done
 ```
 
+For the [controlled session comparisons](#same-text-and-encoder), use a
+server that accepts whole documents including the prefix. `--controlled`
+asks for 100 candidates instead of 50. `--whole-bytes` adds the separate
+whole-session vector ranking and caps every method. `--manual` runs
+the daemon at both weights. To change only the question language, add
+`--questions FILE` from the [aligned translations](multilingual.md#datasets).
+Add `--original` to repeat exactly that subset in English.
+
+```sh
+bun bench/longmemeval.ts --controlled --whole-bytes 32000 --manual "$h" \
+  "$capture" 9932 "$long" session
+```
+
+For the session-order check, use the same command with a local copy
+of the driver. After `longMemEval` verifies the file, pair each session
+with its ID and parsed `haystack_dates` timestamp. Sort each history
+oldest first, keeping file order for ties. Skip sessions without
+nonblank user text, then keep the first occurrence of each ID. Pass
+the aligned sessions and IDs to `evaluate`. Keep the dates out of the
+indexed text. Check that all 794 labels remain. To spot changes that
+cancel out in the totals, save each method's any@5 and all@5 from
+`recalls` in both runs and compare them by question ID.
+
+For the [earlier-message comparison](#does-an-earlier-user-message-help),
+use the `1faed8e` binary as the first argument of `earlier.ts` and add
+`--baseline /path/to/eb9dc3e --verify-reads`. Both binaries must read the same
+index. Omit `--encoder 9932` for keyword search alone. See
+[multilingual replays](multilingual.md#reproduce) for the current commands.
+
+Keep the output of `selector.ts` private. It contains questions and
+passages. The scoring commands print aggregates only.
 The suggestion drivers retry a timeout once on the same reader and
 report each retry on stderr. A second failure stops the replay.
 
@@ -454,5 +623,25 @@ gh api repos/rtk-ai/icm/git/blobs/1f4fe85e936877e433052f0286a27e8e64f0fec8 \
 gh api repos/MemPalace/mempalace/git/blobs/805c2542693d6e2dd0d10b3b9e497b2026781ce1 \
   --jq .content | base64 -d > "$raw"
 bun bench/longmemeval.ts --published "$long" "$icm" "$raw"
-bun bench/longmemeval.ts "$capture" 9932 "$long" session "$icm" "$raw"
+bun bench/longmemeval.ts --controlled --manual "$h" \
+  "$capture" 9932 "$long" session "$icm" "$raw"
 ```
+
+### Blind reformulations
+
+Use the [same reader setup](agent-recall.md#reproduce-the-results) for
+both versions. This driver uses `1:8`. Run it in the private scratch
+environment above and keep the requests and replies there:
+
+```sh
+bun bench/reformulate.ts "$h" 9932 > "$scratch/requests.json"
+# Collect one decision per request, keyed by id, in decisions.json.
+bun bench/reformulate.ts "$h" 9932 "$scratch/decisions.json"
+```
+
+Send each request's `system` and `prompt` to a fresh reader. We used
+GPT-6.3 Astra Fast. Require `action` (`done`, `explore`, `retry` or
+`stop`), `match` (one-based result or zero), `short` and `rewrite`
+(strings). A `retry` uses `rewrite` in the `chosen` column. A `stop`
+keeps the initial page for the visibility check. Identical requests can
+reuse a decision. A change to the excerpts requires a new decision.

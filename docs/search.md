@@ -79,6 +79,11 @@ matches. Both accept up to 4,096 UTF-8 bytes per query. Check the cited text:
 a proposed option can outrank the final decision, and both modes can return
 unrelated results when no answer exists.
 
+If a natural-language question fails to parse, try
+[`--semantic`](../bench/multilingual.md#when-does-cosine-alone-help)
+on a vector library. It passes the question directly to the encoder
+and ignores search operators.
+
 ### llama.cpp example
 
 With a local EmbeddingGemma 2 Q8_0 GGUF file, start `llama-server`:
@@ -141,13 +146,17 @@ scales its scores from 0 to 1 before weighting and adding them. A tied
 list gives each hit full weight. Compounds such as hyphenated codes
 keep reciprocal rank fusion.
 
-With either method, a multi-clause query can surface a source that
-ranked first by cosine but had no keyword match. Harkback checks up to
-20 candidates. If the first two vector ranks are present and the winner
-has a positive, untied score, it moves to the front. When the vector
-runner-up also leads on keywords, Harkback only brings the vector winner
-onto the page if it was missing. Quoted phrases, operators and
-keyword-heavy searches skip this step.
+In a single collection, both fusion methods can miss a strong cosine
+match that has no keyword support. For plain multi-clause queries,
+including unquoted compounds, Harkback checks up to 20 candidates.
+If both top vector matches are present and the first has a positive,
+untied score and no keyword match, it moves to the front. When the
+runner-up also leads on keywords, Harkback only brings the vector
+winner onto the page if it was missing. This check also requires at
+least as much vector as keyword weight.
+
+Use the returned order. Moving a match leaves its score unchanged,
+so the scores can be out of order. They aren't probabilities.
 
 For manual searches across two or more vector collections, a weak match
 can rank first in a small collection. To compare match strength across
@@ -161,16 +170,7 @@ weight is at least the keyword weight:
    ranks in the collection's first three keyword matches. A source without
    vector evidence gets −1. The bonus can take the score above 1.
 3. Break ties by the original fusion score (`local_score`), then
-   collection name and source ID. Keep the first four results.
-4. For 2–16 plain terms, if a collection appears twice in the first
-   five, consider one assistant-only passage from an unrepresented
-   collection. Its gap below fifth place must be no larger than the
-   gap from first to fifth. It can take fifth place only if its source
-   leads its collection by cosine and a separate, earlier
-   [user passage supports the match](library.md#find-passages).
-
-Use the returned order. Scores describe the underlying matches, so they
-can be out of order after these checks. They aren't probabilities.
+   collection name and source ID. Keep the first five results in `hits`.
 
 A question without spaces can parse as **one clause**. For a single
 unquoted term or compound, Harkback checks the first five hits from
@@ -195,6 +195,30 @@ exploration is still the runner-up from the primary method. Passages may
 overlap with the neighbors; deduplicate by collection, source and ordinal.
 See [the fusion benchmark](../bench/README.md#hybrid-weights-and-passages)
 for the tradeoff between evidence coverage and extra text.
+
+### Filtering a page
+
+When `find` or `explore-all` compares cosines across collections in
+hybrid mode, it can return one extra hit in `reserve`. A client that hides a
+source, such as the active chat, can append the reserve if it passes
+the same filter. Leave the ranked `hits` unchanged on a full page.
+If you forward results to a model, send only the hits you keep.
+
+The default reserve is the next source in the retained candidates.
+For 2–16 distinct plain terms, Harkback also checks one reply from
+a collection missing from the first five. Within that collection,
+its source must have a positive cosine score and beat the runner-up.
+The gap below fifth place can be at most the gap from first to fifth.
+Harkback prefers this reply only if a separate, earlier
+[user passage supports it](library.md#find-passages).
+
+The five ranked hits get priority for citations. The extra check
+shares the [daemon's three-second budget](daemon.md#concurrency-and-deadlines).
+The CLI applies the same budget to this check, including time spent
+searching. A scan already underway can finish late. If time runs
+short or the original snapshot is unavailable, the next candidate
+still qualifies. Harkback omits the reserve if the response would
+exceed 1 MiB. No extra embedding request is needed.
 
 ## Hybrid conversations and keyword-only notes
 

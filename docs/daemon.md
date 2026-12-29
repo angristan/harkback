@@ -104,6 +104,9 @@ The daemon reads the encoder profile once at startup. With
 `--embed`, the daemon indexes vectors and accepts `["find-hybrid",query]`
 and `["explore-hybrid",query]`. Both use the library's `weights` and the
 manual queue deadline of three seconds. Exploration adds adjacent passages.
+Both return up to five ranked `hits`. Across vector collections they
+can also return a [reserve](search.md#filtering-a-page) for a client
+that filters a hit. `suggest-hybrid` uses its own candidate list.
 
 The legacy `["suggest-hybrid",query]` request has a 200 ms deadline.
 Its reply can include `lexical` and `vector` evidence for different passage ordinals.

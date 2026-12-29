@@ -3,6 +3,7 @@
 [Build Harkback](../docs/build.md#build-the-cli) and the replay tool from the checkout:
 
 ```sh
+out=$(nix-build --no-out-link)
 bench=$(nix-build --no-out-link nix/bench.nix)
 ```
 
@@ -15,7 +16,7 @@ on port 9932.
 [Archive snapshots](#testing-against-an-archive-snapshot) · [Plugin suggestions](#what-the-plugin-suggested)
 · [Agent search decisions](agent-recall.md) · [Automatic selection and reader evaluation](selection.md)
 · [Source selection, document retrieval and earlier messages](retrieval.md)
-· [Cross-language searches](retrieval.md#how-often-did-a-translated-question-find-the-source)
+· [Cross-language searches](multilingual.md) · [Query reformulation](retrieval.md#should-the-agent-translate-a-weak-query)
 
 ## Keyword, semantic and hybrid search
 

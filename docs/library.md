@@ -65,13 +65,16 @@ if you know it.
 
 ## Find passages
 
-`find` returns up to five hits. It interleaves collections by keyword rank
-and uses the local score to break ties. `explore-all` also shows neighboring
-passages and a second match when available. For [vector indexes](search.md),
-use `--semantic ENCODER` to compare cosines or `--hybrid ENCODER` to combine both
-rankings. Both modes encode the query once. `ENCODER` is an
+`find` returns up to five ranked results in `hits`. Keyword search
+interleaves collections by rank and uses the local score to break ties.
+`explore-all` also shows neighboring passages and a second match when
+available. For [vector indexes](search.md), use `--semantic ENCODER`
+to compare cosines or `--hybrid ENCODER` to combine both rankings.
+Both modes encode the query once. `ENCODER` is an
 [embedding profile](search.md#embedding-profiles) such as `@encoder.json`
-or a port number for the EmbeddingGemma 2 preset.
+or a port number for the EmbeddingGemma 2 preset. Hybrid results can
+include a separate [reserve](search.md#filtering-a-page) for clients
+that filter out a source after ranking.
 
 For a simple keyword or hybrid query with 2–16 terms, a hit containing
 an assistant reply can include `earlier_user`. This fragment comes from
@@ -90,21 +93,18 @@ preceding passage among those checked.
 Distinctiveness depends on the other passages in that collection, so a
 common word in a less represented language can still qualify.
 
-In [hybrid search](search.md#how-results-are-ordered), the strongest
-vector match can be an assistant reply in another language. If all
-collections have vectors and the vector weight is at least the keyword
-weight, Harkback can reuse the query vector to look for earlier evidence.
-It does this when the winning passage contains only the assistant's
-words and no earlier keyword match qualifies.
+In [hybrid search](search.md#how-results-are-ordered), a collection's
+strongest vector match can be an assistant reply in another language.
+If the winning passage contains only the assistant's words and no
+earlier keyword match qualifies, Harkback can reuse the query vector
+to look for earlier evidence. This requires vectors in every collection
+and at least as much vector as keyword weight.
 
 The earlier passage must contain only the user's words and beat the
-next source by cosine. Among strong matches, words shared with the reply
-help select the fragment. The same check can qualify a reply for the
-fifth slot across collections. A fragment already visible elsewhere in
-the hit isn't repeated in `earlier_user`.
-
-The daemon can skip optional citations near its deadline. If a check
-needed for ranking can't finish, the search fails.
+next source in that collection by cosine. Among strong matches,
+words shared with the reply help select the fragment. A fragment
+already visible elsewhere in the hit isn't repeated in `earlier_user`.
+The daemon can skip optional citations near its deadline.
 
 If the first search found a reply but missed the original question,
 [try the same query](../bench/retrieval.md#does-an-earlier-user-message-help)
@@ -113,9 +113,13 @@ with `explore-all`. It also accepts common matches.
 In keyword mode, if the parser rejects an unquoted query such as `/train`,
 both commands retry once with literal keywords and set `literal: true`.
 The limit is 4,096 bytes and 256 distinct terms. A valid query with no
-hits stays empty. In hybrid mode, a rejected plain query can be retried
-without standalone Unicode punctuation such as `«` and `»`. This only
-changes keyword parsing. The encoder receives the original text.
+hits stays empty.
+
+In hybrid mode, Harkback can retry a rejected plain query without
+standalone Unicode punctuation such as `«` and `»`. This only changes
+keyword parsing. The encoder receives the original text. For a
+natural-language question that still fails, try
+[semantic search](../bench/multilingual.md#when-does-cosine-alone-help).
 
 ## Read the source
 

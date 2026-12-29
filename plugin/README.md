@@ -58,15 +58,17 @@ directory. The indexes update independently.
 | `memory_explore` | Repeat a search with the same query and mode to see nearby passages. `updates` is search-only. |
 | `memory_read` | Open a hit by `library` and `source`. Pass a `message_id` as `context` to see the message, replies and next exchange. |
 
-Search defaults to keywords. Search and exploration filter out the current
-chat after ranking. For missing messages in this chat, use
+Search defaults to keywords. Search and exploration filter out the
+current chat after ranking. In hybrid mode the plugin can fill one
+vacated slot from a [reserve](../docs/search.md#filtering-a-page),
+keeping the other hits in order. The active chat ID stays in the plugin.
+For missing messages in this chat, use
 `opencode.session.read` or the [message API](https://opencode.ai/docs/build/api).
 
 Search again when a new finding makes earlier constraints relevant.
-If none of the hits fit, try fewer, more distinctive words. Use the
-[original language](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source)
-if you know it.
-If only a reply matches, use `memory_explore` to see nearby messages.
+If none of the hits fit, try [fewer, more distinctive words](../bench/retrieval.md#should-the-agent-translate-a-weak-query).
+Use the original language if you know it. If only a reply matches,
+use `memory_explore` to see nearby messages.
 
 In lexical and hybrid modes, a search with
 [2–16 plain terms](../docs/library.md#find-passages) can return
