@@ -61,6 +61,14 @@ rankings. Both modes encode the query once. `ENCODER` is an
 [embedding profile](search.md#embedding-profiles) such as `@encoder.json`
 or a port number for the EmbeddingGemma 2 preset.
 
+For a simple keyword or hybrid query with 2–16 terms, a hit containing
+an assistant reply can include `earlier_user`. This is a fragment from
+the same conversation, with its own `parts` and `ordinal`. Harkback
+checks up to 64 earlier matches and prefers the user fragment with the
+most distinct query terms (at least two). Words in replies don't count.
+A hit can still miss the original constraint, or it may have changed.
+Read the cited message with `--context` and [check for later decisions](#check-for-later-decisions).
+
 If the keyword parser rejects an unquoted query such as `/train`, both
 commands retry once with literal keywords and set `literal: true`. The limit
 is 4,096 bytes and 256 distinct terms. A valid query with no hits stays empty.

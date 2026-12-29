@@ -3,13 +3,14 @@ import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
 import type { Metric } from "./metrics"
 import type { Reference, Suggestion } from "./activity"
-import { aliases, identifier, keywords, letters, numbered, subject, topic, words,
+import type { RecallPolicy } from "./policy"
+import { aliases, continuousSubject, identifier, keywords, letters, numbered, subject, topic, words,
   type Alias, type Corpus, type Subject } from "./terms"
 import { LookupError, recallBudgetMs, validID } from "./lookup"
 
 export { recallBudgetMs, validID }
 
-type Part = { message_id: string; role: string; start: number; end: number }
+type Part = { message_id: string; role: string; start: number; end: number; continues?: boolean }
 type Passage = { text: string; ordinal: number; parts: readonly Part[] }
 type Evidence = { ordinal: number; score: number; rank: number }
 export type Hit = {
@@ -25,6 +26,7 @@ export type Hit = {
   lexical?: Evidence
 }
 
+type Present = (text: string) => boolean
 type Results = { hits: readonly Hit[]; corpus?: Corpus }
 
 type Candidate = {
@@ -191,7 +193,7 @@ function titleMatch(hit: Hit, term: string, extra: Alias[], whole: boolean) {
 }
 
 function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: string, recent: Set<string>,
-  referencesOnly: boolean, bare: boolean, check: () => void, coverage?: (matched: string[]) => boolean) {
+  referencesOnly: boolean, bare: boolean, check: () => void, coverage?: (matched: string[]) => boolean, present?: Present) {
   const ranked: Candidate[] = []
   const fallback: Candidate[] = []
   const covers = coverage ?? partialCoverage(hits.filter(h => h.source !== session), terms, extra, check)
@@ -221,6 +223,11 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
   ranked.sort((a, b) => b.strength - a.strength || Number(b.note) - Number(a.note) ||
     // For incomplete matches keep the engine's relevance order.
     (a.strength === 2 ? 0 : (b.hit.updated ?? 0) - (a.hit.updated ?? 0)))
+  if (present) {
+    // A duplicate winner is a reason to abstain, not to surface a weaker hit.
+    const first = ranked.find(item => !recent.has(key(item.hit)))
+    if (first && present(first.text)) ranked.length = 0
+  }
   const unique = ranked.filter(c => c.strength === 3).length === 1
   const lines: string[] = []
   const suggestions: Suggestion[] = []
@@ -232,7 +239,7 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
       // Only a full match can justify a second reference.
       if (sources.size && strength !== 3) break
       const id = key(hit)
-      if (sources.has(id) || recent.has(id) || (diverse && kinds.has(note))) continue
+      if (sources.has(id) || recent.has(id) || (diverse && kinds.has(note)) || present?.(text)) continue
       // The Desktop RPC accepts only JSON values, including in optional fields.
       const ref: Reference = { library: hit.library, source: hit.source }
       if (anchor) ref[anchor.role === "user" || anchor.role === "assistant" ? "context" : "message"] = anchor.message_id
@@ -259,7 +266,7 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
 // Skip obvious credential-bearing prompts before splitting punctuation
 // or passing terms to local archive readers. This is not a secret scanner.
-const credential = /\b(?:bearer\s+|(?:password|passwd|secret|token|api[ _-]?key)\s*[:=]|(?:gh[pousr]_|github_pat_|sk-|AKIA)[\w-]{12,}|[\w-]{32,})|-----BEGIN [\w ]*PRIVATE KEY-----|:\/\/[^\s/@]+:[^\s/@]+@/i
+const credential = /\b(?:bearer\s+|(?:password|passwd|secret|token|api[ _-]?key)["']?\s*[:=]|(?:gh[pousr]_|github_pat_|sk-|AKIA)[\w-]{12,}|[\w-]{32,})|-----BEGIN [\w ]*PRIVATE KEY-----|:\/\/[^\s/@]+:[^\s/@]+@/i
 
 type Turn = {
   session: string
@@ -280,7 +287,7 @@ function safeTitle(value?: string) {
     ? Array.from(title).slice(0, 128).join("") : ""
 }
 
-// Keep the winning text out of the model's reference, even in retries.
+// Keep the full Desktop preview separate from the model request.
 function preview(ref: Reference, title: string | undefined, text: string, role: string): Suggestion {
   // Hermes appends a local image path whose hash can trip the long-token
   // check. Hide the path and still screen the rest of the passage.
@@ -308,7 +315,8 @@ const presetLead = 0.04
 // Compare cosine across collections, never raw BM25 scores. Keep the
 // lexical and vector evidence attached to their own passage ordinals.
 function hybridCandidates(hits: readonly Hit[], query: string, session: string, check: () => void,
-  previous?: string, prompts: string[] = [], querySubject?: Subject) {
+  previous?: string, prompts: string[] = [], querySubject?: Subject,
+  gate?: RecallPolicy["gate"], documents?: number) {
   const { focus, covers, numeric } = querySubject ?? {}
   const tokens = words(query)
   const echoes = new Set([tokens.join(" "), ...prompts.map(text => words(text).join(" "))])
@@ -347,10 +355,11 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
       const calibrated = hit.profileVector === undefined
         ? repeat || cosine >= 0.8 || (lead && cosine >= 0.75)
         : hit.profileVector.eligible && hit.profileVector.ordinal === p.ordinal
-      const semantic = tokens.some(letters) && calibrated
+      const semantic = tokens.some(letters) && calibrated && (!gate || gate(cosine, documents))
       if (!code && !semantic && !(exact && tokens.length >= 2)) continue
       // Similar questions often share wording across unrelated topics.
       // Require evidence in this passage, never in another hit or its title.
+      let support = 0
       let full = true
       let tie: Evidence | undefined
       if (focus && !code) {
@@ -362,6 +371,7 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
         // proximity and speaker boundaries even for a high vector score.
         if (userOnly && (!full || (!lexical && !verbatim))) continue
         const anchored = matched.some(letters) && (covers ? covers(matched) : matched.length * 2 >= focus.length)
+        support = querySubject?.coverage?.(matched) ?? 0
         const corroborated = anchored && (lexical || !!strength)
         const clearWinner = lead && leaders[0] === hit &&
           (!leaders[1] || cosine - leaders[1].vector!.score >= presetLead)
@@ -369,7 +379,8 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
         if (!corroborated && (!translation || userOnly || new Set(body).size < 2)) continue
         if (!userOnly && lexical && anchored && semantic && !hit.profileVector) tie = hit.vector
       }
-      const value = code ? 2 : (hit.profileVector && !calibrated ? 0 : cosine) + (exact ? 0.05 : 0)
+      const base = hit.profileVector && !calibrated ? 0 : cosine
+      const value = code ? 2 : base + (exact ? 0.05 : 0) + presetLead * support
       if (value <= score) continue
       score = value
       pointer = { library: hit.library, source: hit.source, title: hit.title, passage: p, full, tie }
@@ -384,7 +395,41 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
   return ranked.sort((a, b) => b.score - a.score).map(x => x.pointer)
 }
 
-function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Set<string>, idsOnly: boolean) {
+const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" })
+
+// Only quote a complete sentence from one authored span. Don't attribute
+// an answer to a user whose question shares the same passage.
+function snippet(pointer: Pointer, subject: Subject) {
+  const { passage } = pointer
+  if (!subject.distinct || credential.test(passage.text) || /[\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(passage.text)) return
+  const buffer = Buffer.from(passage.text)
+  let offset = 0
+  let best: { role: string; quote: string; message: string; matches: number } | undefined
+  for (const part of passage.parts) {
+    const end = offset + part.end - part.start
+    if (part.start < 0 || end <= offset || end > buffer.length || (offset && buffer[offset - 1] !== 10)) return
+    const text = buffer.toString("utf8", offset, end)
+    offset = end + 1
+    if (part.role !== "user" && part.role !== "note") continue
+    if (text.includes("\uFFFD") || /@image:|@pasted-/i.test(text)) continue
+    for (const { segment, index } of sentences.segment(text)) {
+      if ((part.start && index === 0) || (part.continues && index + segment.length === text.length)) continue
+      const quote = segment.trim()
+      if (!quote || Buffer.byteLength(quote) > 144 || /\p{C}/u.test(quote) || !/^[\p{L}\p{N}]/u.test(quote)) continue
+      const tokens = words(quote)
+      const matched = subject.focus.filter(w => tokens.includes(w))
+      if (!matched.some(letters) || (matched.length < 2 && !matched.some(identifier))) continue
+      if (subject.focus.some(w => numbered(w) && !matched.includes(w)) || !subject.covers?.(matched)) continue
+      if (!best || matched.length > best.matches) {
+        best = { role: part.role, quote, message: part.message_id, matches: matched.length }
+      }
+    }
+  }
+  if (offset === buffer.length + 1) return best
+}
+
+function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Set<string>, idsOnly: boolean,
+  quoteSubject?: Subject, present?: Present) {
   const sources = new Set<string>()
   const suggestions: Suggestion[] = []
   // Only promote the prior winner if this query also retrieved it. Keep
@@ -407,6 +452,19 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
     suggestions.push(preview(ref, title, passage.text, passage.parts.length === 1 ? passage.parts[0].role : ""))
     sources.add(id)
     if (suggestions.length === 2) break
+  }
+  if (first && quoteSubject && suggestions.length === 1) {
+    const excerpt = snippet(first, quoteSubject)
+    if (excerpt && !present?.(excerpt.quote)) {
+      const { role, quote, message } = excerpt
+      const ref = { ...suggestions[0].ref }
+      if (role === "user" && !ref.message) ref.context = message
+      const line = JSON.stringify({ ...ref, role, quote })
+      if (Buffer.byteLength(block([line])) <= budget) {
+        lines[0] = line
+        suggestions[0].ref = ref
+      }
+    }
   }
   // Reserve both references before spending the remaining bytes on labels.
   let labels = suggestions.filter(s => s.title).length
@@ -458,6 +516,55 @@ function previousText(message: Message, prior: Turn, current: string) {
   return text
 }
 
+// Look only at visible text in this model request. Ignore tool output,
+// reasoning, skills and unverified user turns. No context leaves this hook.
+function recentEvidence(messages: readonly Message[], index: number, turns: Map<string, Turn>, session: string) {
+  const clean = (s: string) => s.normalize("NFC").replace(/\s+/gu, " ").trim()
+  const text: string[] = []
+  let remaining = 16_384
+  for (let i = index - 1; i >= Math.max(0, index - 16) && remaining > 0; i--) {
+    const message = messages[i]
+    if (message.role === "user") {
+      const turn = message.id && turns.get(message.id)
+      if (!turn || turn.denied || turn.session !== session) break
+      const value = boundText(message, turn)
+      if (!value) break
+      text.push(clean(value.slice(-remaining)))
+      remaining -= value.length
+    } else if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (let j = message.content.length - 1; j >= 0 && remaining > 0; j--) {
+        const part = message.content[j]
+        if (part?.type !== "text" || typeof part.text !== "string") continue
+        text.push(clean(part.text.slice(-remaining)))
+        remaining -= part.text.length
+      }
+    }
+  }
+  if (!text.length) return
+  return (passage: string) => {
+    const value = clean(passage)
+    return !!value && text.some(t => ` ${t} `.includes(` ${value} `))
+  }
+}
+
+// Only reorder already admissible passages. Keep the preset ranking as a
+// stable tiebreaker and as the fallback for any transport or model failure.
+async function refine(ranked: Pointer[], recent: Set<string>, present: Present | undefined,
+  rerank: RecallPolicy["rerank"], query: string, signal: AbortSignal, abortAt: number) {
+  const choices = ranked.filter(p => !recent.has(key(p)))
+  if (!choices.length || present?.(choices[0].passage.text)) return []
+  const fresh = present ? choices.filter(p => !present(p.passage.text)) : choices
+  if (!rerank || fresh.length < 2 || credential.test(query) || words(query).some(identifier)) return fresh
+  const head = fresh.slice(0, 32)
+  const documents = head.map(p => p.passage.text)
+  if (documents.some(text => credential.test(text))) return fresh
+  const scores = await rerank(query, documents, signal, abortAt)
+  if (!scores) return fresh
+  const ordered = head.map((p, i) => ({ p, score: scores[i] }))
+    .sort((a, b) => b.score - a.score).map(row => row.p)
+  return ordered.concat(fresh.slice(head.length))
+}
+
 // Leave room for decoding, ranking and returning control to OpenCode.
 // Timers can run late on a busy event loop, so check elapsed time too.
 async function timedRecall(
@@ -501,6 +608,7 @@ export function recall(
   followupRecall = false,
   record?: (event: Metric) => void,
   budgetMs = recallBudgetMs,
+  policy: RecallPolicy = {},
 ) {
   const expand = aliases(pairs)
   const hybridReferences = hybrid === "hybrid-references"
@@ -616,7 +724,10 @@ export function recall(
         }
         check()
         const { hits, corpus } = "hits" in response ? response : { hits: response, corpus: undefined }
-        const querySubject = subject(terms, extra, experimental ? undefined : corpus)
+        const querySubject = useHybrid && policy.continuous && terms.length > 1
+          ? continuousSubject(terms, corpus)
+          : subject(terms, extra, experimental ? undefined : corpus)
+        const present = policy.deduplicate ? recentEvidence(messages, index, turns, sessionID) : undefined
         const { focus, covers, distinct } = querySubject
         turn.topic = digest(focus.join(" "))
         const recent = new Set<string>()
@@ -635,11 +746,15 @@ export function recall(
         const bare = terms.length === 1 && !identifier(terms[0])
         const ranked = useHybrid && eligible && !(hybridReferences && bare)
           ? hybridCandidates(hits, query.trim(), sessionID, check, previous, context ? [context, current] : undefined,
-            hybridReferences ? querySubject : undefined)
+            hybridReferences ? querySubject : undefined, policy.gate, corpus?.documents)
           : undefined
-        const result = ranked ? hybridBlock(ranked, previous, recent, hybridReferences)
+        const ordered = ranked && (present || policy.rerank)
+          ? await refine(ranked, recent, present, policy.rerank, query.trim(), signal, abortAt)
+          : ranked
+        const result = ordered ? hybridBlock(ordered, previous, recent, hybridReferences,
+          policy.snippets && hybridReferences ? querySubject : undefined, present)
           : select(eligible ? hits : [], focus, extra, sessionID, recent,
-            referencesOnly || hybridReferences || !!context || !distinct, bare, check, covers)
+            referencesOnly || hybridReferences || !!context || !distinct, bare, check, covers, present)
         check()
         if (ranked && result.suggestions.length) turn.best = key(result.suggestions[0].ref)
         turn.sources = result.sources

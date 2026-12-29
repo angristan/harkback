@@ -13,7 +13,7 @@ on port 9932.
 [Search quality](#keyword-semantic-and-hybrid-search) · [Recall](#selective-recall) ·
 [Hybrid weights](#hybrid-weights-and-passages) · [Passage selection](#passage-selection-and-embedding-precision) ·
 [Archive snapshots](#testing-against-an-archive-snapshot) · [Plugin suggestions](#what-the-plugin-suggested)
-· [Agent search decisions](agent-recall.md)
+· [Agent search decisions](agent-recall.md) · [Automatic selection and reader evaluation](selection.md)
 
 ## Keyword, semantic and hybrid search
 

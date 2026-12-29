@@ -62,6 +62,10 @@ Search defaults to keywords. Search and exploration filter out the current
 chat after ranking. For missing messages in this chat, use
 `opencode.session.read` or the [message API](https://opencode.ai/docs/build/api).
 
+When a later reply matches, `earlier_user` can show an earlier user
+fragment from the same chat. Pass its `message_id` as `context` to verify
+what the user said. `after` skips that message and everything before it.
+
 `memory_read` accepts one of `message`, `turn`, `context` or `after`.
 Repeat the filter with `next` as `cursor` for another page.
 See [read filters](../docs/library.md#read-the-source) and
@@ -73,9 +77,11 @@ By default the agent decides when to search. Set `autoRecall` in `options`
 to send matching history to the model provider automatically:
 
 - `"references"` sends IDs only. A note ID includes its relative path.
-- `"hybrid-references"` sends IDs only. It uses the local encoder on
+- `"hybrid-references"` sends IDs by default. It uses the local encoder on
   `hybridSocket` and can [fall back to keywords](../docs/recall.md#hybrid-references)
-  on `socket` if the vector service fails.
+  on `socket` if the vector service fails. Set `recallPolicy.snippets` to
+  `true` to let the model provider see [one short quote](../docs/recall.md#optional-selection-rules)
+  with a matching reference.
 - `true` also allows short quotes, titles and dates.
 
 Automatic recall has a **200 ms budget** by default, including the session

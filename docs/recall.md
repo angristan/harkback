@@ -179,7 +179,7 @@ two) or an exact code.
 With the preset, the top two vector hits in a collection can also qualify
 within 0.01 cosine of each other if both passages have keyword support,
 share a subject word with the prompt and include more than user text.
-Titles and excerpts stay local until read.
+By default, titles and excerpts stay local until read.
 
 Omit `port`, `embeddingProfile` and `recallAliases`.
 
@@ -189,6 +189,69 @@ busy, disconnected or times out, the plugin tries keywords on `socket`
 within the original deadline. The same keyword rules apply.
 A successful search with weak or empty results ends the lookup.
 Manual tools keep their existing routing and timeouts.
+
+### Optional selection rules
+
+With `autoRecall: "hybrid-references"`, add `recallPolicy` to `options`.
+Each setting is independent and off by default. For example:
+
+```json
+{
+  "recallPolicy": {
+    "snippets": true,
+    "context": "deduplicate"
+  }
+}
+```
+
+**`snippets` sends text to the model provider.** If the plugin selects
+one reference, it can include a verbatim sentence of up to 144 UTF-8 bytes
+with `role: "user"` or `role: "note"`. A sentence must match enough of a
+distinctive topic on its own, including at least two terms or an identifier.
+The plugin checks message boundaries, skips obvious credentials and keeps
+the whole request addition within 300 bytes. It can still expose private
+text. Treat the quote as a clue and verify the source. Two references,
+single-word title matches and keyword fallback still send IDs alone.
+
+**`context: "deduplicate"`** suppresses a winning passage already present
+in recent text and skips a repeated quote. It looks locally at up to 16
+preceding messages and 16,384 UTF-16 code units of visible assistant text
+and verified prompts. It normalizes whitespace and Unicode and can miss
+paraphrases. It doesn't send that history to the encoder or reranker.
+
+**`weighting: "continuous"`** uses squared inverse document frequency
+for every observed term in a multi-term query. Covering half the weight
+supports a match; greater coverage helps break close ties. A standalone
+number also needs a subject word. See the [replay results](../bench/selection.md)
+before changing the weighting.
+
+**`calibration`** adds a threshold for semantic matches. Use unrelated,
+non-sensitive prompts representative of the languages and topics you expect
+when no history applies. Put one unique prompt per line and run:
+
+```sh
+bun bench/calibrate.ts /run/harkback-vectors/query.sock negatives.txt > calibration.json
+```
+
+Set `recallPolicy.calibration` to the resulting object. It contains the
+passage count, each prompt's highest returned cosine and `risk` (default
+0.05). Use 19–8,192 samples at that default, preferably hundreds. For `n`
+samples the smallest measurable tail probability is `1/(n+1)`. The plugin
+counts ties against the candidate and tightens the threshold for a growing
+archive by treating growth as independent draws. This approximation gives
+no guarantee on the false suggestion rate. Recalibrate after changing
+the model, index or query mix. Profile thresholds still apply. Exact
+keyword phrases and identifiers can qualify independently.
+
+**`reranker`** sends the query and up to 32 eligible passages to a trusted
+local HTTP service. Set `recallPolicy.reranker` to an object such as
+`{"port": 9933, "path": "/v1/rerank"}`. Only `port` is required. The
+plugin posts `query`, `documents`, `top_n`, `return_documents: false`
+and optional `model` to `127.0.0.1`. The service must return one `index`
+and finite `relevance_score` per document in `results`. Higher scores
+rank first. Identifiers bypass reranking. The plugin keeps the original
+order on service errors, missing scores or insufficient time. The overall
+recall deadline still applies.
 
 ## Experimental hybrid recall
 

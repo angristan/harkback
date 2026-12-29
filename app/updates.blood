@@ -13,7 +13,7 @@ priv struct UpdateHit {
 @derive(std.Json)
 priv struct Updates { hits: Vec<UpdateHit> = [], truncated: bool = false }
 
-priv fn user_match(doc: tallyho.TypedDocument, words: Set<str>, name: str)
+priv fn user_fragment(doc: tallyho.TypedDocument, name: str)
     -> Option<UpdateHit> fails { tallyho.Error } {
     let parts = std.json.decode<Vec<tallyho.PassagePart>>(doc.stored) catch { _ => fail tallyho.Error.Corrupt }
     if parts.is_empty() { fail .Corrupt }
@@ -33,7 +33,6 @@ priv fn user_match(doc: tallyho.TypedDocument, words: Set<str>, name: str)
     let size = part.end - part.start
     if size > body.len() || !body.is_char_boundary(size) { fail .Corrupt }
     let text = body[0..size]
-    if overlap(words, text)? != words.len() { return .None }
     .Some(UpdateHit {
         library: name.clone(), source: move source,
         passage: tallyho.PassageChunk { ordinal, text: text.clone(), parts: [part.clone()] }
@@ -139,7 +138,8 @@ priv fn updates(lib: Library, text: str, mut readers: Vec<Reader>, reuse: bool, 
         let positions = Map.new<str, u64>()
         for hit in page.hits {
             let doc = tallyho.get_typed(readers[at].index, hit.id)?
-            let .Some(candidate) = user_match(doc, words, item.name)? else { continue }
+            let .Some(candidate) = user_fragment(doc, item.name)? else { continue }
+            if overlap(words, candidate.passage.text)? != words.len() { continue }
             let pos = positions.ensure_str(candidate.source, hits.len())
             if pos == hits.len() { hits.push(move candidate) }
             else if hits[pos].passage.ordinal < candidate.passage.ordinal {

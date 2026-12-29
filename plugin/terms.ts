@@ -85,6 +85,18 @@ export type Subject = {
   distinct: boolean
   numeric?: boolean
   covers?: (matched: string[]) => boolean
+  coverage?: (matched: string[]) => number
+}
+
+function frequencies(corpus: Corpus) {
+  // Statistics describe the runs actually indexed by Tallyho. Apply a
+  // run's frequency to its ICU segments too. When a segment occurs in
+  // several runs, keep the strongest evidence that it is common.
+  const counts = new Map<string, number>()
+  for (const { term, documents } of corpus.terms) {
+    for (const w of words(term)) counts.set(w, Math.max(documents, counts.get(w) ?? 0))
+  }
+  return counts
 }
 
 // Smoothed IDF on live passage documents. The midpoint between a ubiquitous
@@ -93,13 +105,7 @@ export type Subject = {
 // that a word is rare. Retain it as a constraint, never as a rarity boost.
 export function subject(terms: string[], extra: Alias[], corpus?: Corpus): Subject {
   if (!corpus?.documents) return { focus: terms, distinct: false }
-  // Statistics describe the runs actually indexed by Tallyho. Apply a
-  // run's frequency to its ICU segments too. When a segment occurs in
-  // several runs, keep the strongest evidence that it is common.
-  const counts = new Map<string, number>()
-  for (const { term, documents } of corpus.terms) {
-    for (const w of words(term)) counts.set(w, Math.max(documents, counts.get(w) ?? 0))
-  }
+  const counts = frequencies(corpus)
   const n = corpus.documents
   const idf = (count: number) => Math.log((n + 1) / (count + 1))
   const midpoint = idf(1) / 2
@@ -142,4 +148,36 @@ export function subject(terms: string[], extra: Alias[], corpus?: Corpus): Subje
     return evidence.length * 2 >= observed.length && evidence.reduce((sum, w) => sum + w, 0) >= peak
   }
   return { focus, covers, distinct, numeric }
+}
+
+// Hybrid-only experiment. Give every observed term a continuous vote.
+// A common term can support a rare one, but a pile of ubiquitous terms
+// should not create a subject. Test the RMS information of the query,
+// not a cutoff that moves with the size of the archive.
+export function continuousSubject(terms: string[], corpus?: Corpus): Subject {
+  if (!corpus?.documents) return { focus: terms, distinct: false }
+  const counts = frequencies(corpus)
+  const weights = new Map<string, number>()
+  let total = 0
+  for (const w of terms) {
+    const df = counts.get(w)
+    if (!df) continue
+    const weight = Math.log((corpus.documents + 1) / (df + 1)) ** 2
+    weights.set(w, weight)
+    total += weight
+  }
+  const distinct = total > 0 && total >= weights.size * Math.LN2 ** 2
+  const focus = distinct || terms.some(identifier) || !weights.size ? terms : []
+  const coverage = (matched: string[]) => total
+    ? matched.reduce((sum, w) => sum + (weights.get(w) ?? 0), 0) / total
+    : 0
+  const missing = focus.filter(w => !counts.has(w))
+  const numeric = terms.some(numbered) && !terms.some(identifier)
+  // A rare number can carry nearly all the weight. Require a word that
+  // identifies its subject too, even if the whole subject is common.
+  const subjects = numeric ? focus.filter(w => letters(w) && !numbered(w)) : []
+  const least = Math.min(...subjects.map(w => counts.get(w) ?? 0))
+  const covers = (matched: string[]) => missing.every(w => matched.includes(w)) && coverage(matched) >= 0.5 &&
+    (!numeric || subjects.some(w => (counts.get(w) ?? 0) === least && matched.includes(w)))
+  return { focus, distinct, covers, coverage, numeric }
 }

@@ -8,7 +8,10 @@ priv struct Link {
 @derive(std.Json)
 priv struct Catalog { sources: Vec<Link> }
 @derive(std.Json)
-priv struct Result { library: str, source: str, passage: Passage, after: Vec<Passage> = [] }
+priv struct Result {
+    library: str, source: str, passage: Passage, after: Vec<Passage> = []
+    earlier_user: Option<Passage> = .None
+}
 @derive(std.Json)
 priv struct Results { hits: Vec<Result>, corpus: Option<Corpus> = .None }
 @derive(std.Json)
@@ -617,5 +620,64 @@ test "suggest preserves unspaced runs in the index and query statistics" {
         let result = std.json.decode<Results>(suggestions(config, std.bytes.of_str(text), 0)?)?
         assert result.hits.len() == 1 && result.hits[0].passage.text == "topic\n$text"
         assert result.corpus is .Some(c) && c.terms == [TermFrequency { term: text.clone(), documents: 1 }]
+    }
+}
+
+test "look behind a later reply for the original user evidence in the same chat" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-user")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('u1','a','user',4,1,'{"text":"Le billet violet est déjà payé."}',100),
+              ('a1','a','assistant',5,1,'{"content":[{"type":"text","text":"Réponse privée."}]}',110),
+              ('u2','a','user',6,1,'{"text":"Billet"}',120),
+              ('a2','a','assistant',7,1,'{"content":[{"type":"text","text":"Violet?"}]}',130),
+              ('u3','a','user',8,1,'{"text":"Encore?"}',140),
+              ('a3','a','assistant',9,1,'{"content":[{"type":"text","text":"Train express train express billet violet."}]}',150),
+              ('u4','b','user',4,1,'{"text":"Billet violet train."}',200);
+        """)?
+        let _ = invoke(["sync-all", catalog.clone()], 0)?
+        let query = "train express billet violet"
+        let page = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+        assert page.hits.len() == 2
+        for hit in page.hits {
+            if hit.source == "b" { assert hit.earlier_user.is_none(); continue }
+            assert hit.passage.text.contains("Train express")
+            let .Some(prior) = hit.earlier_user else { assert false; return }
+            assert prior.parts.len() == 1 && prior.parts[0].message_id == "u1"
+            assert prior.text == "Le billet violet est déjà payé."
+        }
+        let phrase = invoke(["find", catalog.clone(), "\"train express\" billet violet"], 0)?
+        assert !phrase.contains("earlier_user")
+        for filtered in ["train express billet violet ordinal:[3 TO 9]", "train^2 express billet violet"] {
+            let hits = invoke(["find", catalog.clone(), filtered.clone()], 0)?
+            assert hits.contains("Train express") && !hits.contains("earlier_user")
+        }
+        let other = opencode("other-library")?
+        let second = seed(other)?
+        defer bsqlite.Database.close(move second)
+        write(catalog, std.json.encode(Catalog { sources: [link(other, "other")?, link(f, "chat")?] }))?
+        let _ = invoke(["sync-all", catalog.clone()], 0)?
+        let multi = invoke(["find", catalog.clone(), query.clone()], 0)?
+        assert multi.contains("earlier_user") && multi.contains("déjà payé")
+        let suggestions = invoke_stdin(["suggest", catalog.clone()], query, 0)?
+        assert !suggestions.contains("earlier_user")
+
+        let socket = std.sys.Fs.resolve("${f.root}/s")?
+        let cmd = std.sys.command("./harkback")
+        cmd.args = ["serve", catalog.clone(), socket.clone(), "300"]
+        std.sys.timeout(mut cmd, 40_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let pending = std.bytes.Bytes.new()
+        let _ = next_report(mut child, mut pending)?
+        let _ = next_report(mut child, mut pending)?
+        let warm = query_both(socket, query)?
+        assert warm[0].hits[0].earlier_user is .Some(prior) && prior.parts[0].message_id == "u1"
+        assert warm[1].hits[0].earlier_user.is_none()
     }
 }
