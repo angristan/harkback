@@ -5,7 +5,7 @@ export type RecallPolicy = {
   continuous?: boolean
   gate?: Gate
   deduplicate?: boolean
-  snippets?: boolean
+  snippets?: boolean | "per-reference"
   rerank?: Reranker
 }
 
@@ -18,9 +18,11 @@ export function recallPolicy(input: unknown, mode: unknown): RecallPolicy {
   const { weighting, calibration, context, reranker, snippets } = input as Record<string, unknown>
   if (weighting !== undefined && weighting !== "continuous") throw Error("Unknown recall weighting.")
   if (context !== undefined && context !== "deduplicate") throw Error("Unknown recall context policy.")
-  if (snippets !== undefined && typeof snippets !== "boolean") throw Error("Set recallPolicy.snippets to true or false.")
+  if (snippets !== undefined && typeof snippets !== "boolean" && snippets !== "per-reference") {
+    throw Error('Set recallPolicy.snippets to true, false or "per-reference".')
+  }
   return {
-    snippets: snippets === true,
+    snippets: snippets ?? false,
     continuous: weighting === "continuous",
     gate: calibration === undefined ? undefined : calibrate(calibration),
     deduplicate: context === "deduplicate",

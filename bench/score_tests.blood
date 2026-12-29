@@ -396,3 +396,64 @@ test "archive lexical control keeps distinct sources beyond the first hundred pa
         for i in 0..101 { assert ranked[i].at == i }
     }
 }
+
+test "ranking accepts only a complete question without labels or another request" {
+    let line = std.json.encode(Checkpoint { documents: ["été\n川", ""], query: "gare?" })
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("$line\n")
+        let .Some(step) = next_question()? else { assert false; return }
+        assert step.query == "gare?"
+        assert step.documents == ["été\n川", ""]
+        assert next_question()?.is_none()
+    }
+    for input in [line.clone(), "$line\n$line\n", "{\"documents\":[],\"query\":\"q\",\"label\":true}\n"] {
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text(input)
+            let rejected = try {
+                let _ = next_question()?
+                false
+            } catch {
+                tallyho.Error.Invalid => true,
+                std.json.Bad { .. } => true,
+                _ => ?,
+            }
+            assert rejected
+        }
+    }
+}
+
+test "rank uses one query vector and keeps literal, semantic and fused positions separate" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-positions")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = "${std.r#test.TempDir.path(dir)}/index"
+        let encoder = configured(Profile { port: 1234, model: "test", dimensions: 2 })?
+        let batch = tallyho.PassageBatch {
+            scope: "local", model: encoder.space.clone(), dimensions: encoder.width, storage: encoder.storage,
+            sources: [
+                tallyho.PassageSource { id: "0", messages: [
+                    tallyho.PassageMessage { id: "body", role: "user", text: "Ferry" }
+                ] },
+                tallyho.PassageSource { id: "2", messages: [
+                    tallyho.PassageMessage { id: "body", role: "user", text: "Bateau" }
+                ] }
+            ]
+        }
+        let .Some(plan) = tallyho.plan_passages(root, batch)? else { assert false; return }
+        let vectors: Vec<Vec<f64>> = []
+        for doc in tallyho.passage_plan(plan).inputs {
+            vectors.push(if doc.source == "2" { [1.0, 0.0] } else { [0.0, 1.0] })
+        }
+        assert tallyho.publish_passages(move plan, vectors)?.is_some()
+        let response = Response { model: "test", data: [Row { index: 0, embedding: [1.0, 0.0] }] }
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(response))
+        let index = tallyho.open_index(root)?
+        defer tallyho.close(move index)
+        let result = rank_question(index, "\"ferry\" ferry?", encoder)?
+        assert result.keyword == ["0"]
+        assert result.vector == ["2", "0"]
+        assert result.balanced == ["0", "2"]
+        assert result.hybrid == ["0", "2"]
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

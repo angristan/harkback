@@ -1,0 +1,282 @@
+[
+  {
+    "source": "ferry-foot",
+    "sourceLanguage": "Where should we wait if we board on foot?",
+    "es": "¿Dónde hay que esperar si se embarca a pie?",
+    "ru": "Где нужно ждать, если садишься на борт пешком?",
+    "ar": "أين ننتظر إذا كنا سنصعد على متن السفينة مشيًا؟",
+    "hi": "अगर हम पैदल सवार हो रहे हैं तो हमें कहाँ इंतज़ार करना चाहिए?",
+    "zh": "如果步行登船，应该在哪里等候？",
+    "ja": "徒歩で乗船する場合はどこで待てばいいですか？"
+  },
+  {
+    "source": "ferry-car",
+    "sourceLanguage": "Where do I queue with the car before boarding the boat?",
+    "es": "¿Dónde hago cola con el coche antes de subir al barco?",
+    "ru": "Где встать в очередь на машине перед погрузкой на судно?",
+    "ar": "أين أقف بسيارتي في الطابور قبل الصعود إلى السفينة؟",
+    "hi": "नाव पर चढ़ने से पहले गाड़ी लेकर कहाँ कतार में लगना है?",
+    "zh": "开车上船前要在哪里排队？",
+    "ja": "車で乗船する前はどこに並べばいいですか？"
+  },
+  {
+    "source": "archive-slides",
+    "sourceLanguage": "How should I name the scanned slides?",
+    "es": "¿Cómo nombramos las diapositivas digitalizadas?",
+    "ru": "Как называть оцифрованные слайды?",
+    "ar": "كيف نسمّي الشرائح بعد رقمنتها؟",
+    "hi": "डिजिटल बनाई गई स्लाइडों के नाम कैसे रखें?",
+    "zh": "数字化的幻灯片怎么命名？",
+    "ja": "デジタル化したスライドにはどう名前を付けますか？"
+  },
+  {
+    "source": "archive-negatives",
+    "sourceLanguage": "Which numbers go in the file names for the negatives?",
+    "es": "¿Qué números ponemos en los nombres de los archivos de los negativos?",
+    "ru": "Какие номера указывать в именах файлов с негативами?",
+    "ar": "ما الأرقام التي نضعها في أسماء ملفات الصور السالبة؟",
+    "hi": "नेगेटिव की फ़ाइलों के नाम में कौन से नंबर डालें?",
+    "zh": "底片的文件名里要用哪些编号？",
+    "ja": "ネガのファイル名にはどの番号を入れますか？"
+  },
+  {
+    "source": "studio-choir",
+    "sourceLanguage": "When does the choir record at the town hall?",
+    "es": "¿Cuándo graba el coro en el ayuntamiento?",
+    "ru": "Когда хор записывается в ратуше?",
+    "ar": "متى تسجّل الجوقة في مبنى البلدية؟",
+    "hi": "नगर भवन में गायक मंडली की रिकॉर्डिंग कब है?",
+    "zh": "合唱团什么时候在市政厅录音？",
+    "ja": "合唱団が市庁舎で録音するのはいつですか？"
+  },
+  {
+    "source": "studio-quartet",
+    "sourceLanguage": "Which time slot did we book for the four musicians?",
+    "es": "¿Qué franja horaria se reservó para los cuatro instrumentistas?",
+    "ru": "На какое время сделана бронь для четырёх музыкантов-инструменталистов?",
+    "ar": "ما الفترة الزمنية المحجوزة للعازفين الأربعة؟",
+    "hi": "चारों वादकों के लिए कौन सा समय बुक किया गया है?",
+    "zh": "给四位演奏者预订了哪个时段？",
+    "ja": "四人の演奏者のために予約した時間帯はいつですか？"
+  },
+  {
+    "source": "race-short",
+    "sourceLanguage": "Where is the turnaround on the short race route?",
+    "es": "¿Dónde se da la vuelta en el recorrido corto de la carrera?",
+    "ru": "Где разворот на короткой дистанции забега?",
+    "ar": "أين يعود العدّاؤون أدراجهم في المسار القصير للسباق؟",
+    "hi": "दौड़ के छोटे रास्ते पर कहाँ से वापस मुड़ना है?",
+    "zh": "短程赛的折返点在哪里？",
+    "ja": "ランニング大会の短いコースの折り返し地点はどこですか？"
+  },
+  {
+    "source": "race-long",
+    "sourceLanguage": "Where do runners turn back on the long loop?",
+    "es": "¿Dónde dan la vuelta los corredores del circuito largo?",
+    "ru": "Где поворачивают обратно бегуны на большом круге?",
+    "ar": "أين يستدير العدّاؤون للعودة في المسار الدائري الطويل؟",
+    "hi": "लंबे चक्कर वाले रास्ते पर धावक कहाँ से वापस मुड़ेंगे?",
+    "zh": "跑大圈的选手在哪里折返？",
+    "ja": "大回りのコースを走る選手はどこで折り返しますか？"
+  },
+  {
+    "source": "marche-fleurs",
+    "sourceLanguage": "Par quelle porte les fleuristes passent-ils pour les livraisons maintenant ?",
+    "es": "¿Qué puerta usan ahora los floristas para las entregas?",
+    "ru": "Какими воротами теперь пользуются продавцы цветов для доставки?",
+    "ar": "أي بوابة يستخدمها بائعو الزهور الآن للتوصيل؟",
+    "hi": "फूलवाले अब डिलीवरी के लिए किस फाटक का इस्तेमाल करते हैं?",
+    "zh": "花商现在从哪个门送货？",
+    "ja": "花屋が納品するとき、今はどの門を使いますか？"
+  },
+  {
+    "source": "marche-fruits",
+    "sourceLanguage": "Quelle entrée les vendeurs de fruits doivent-ils utiliser au marché ?",
+    "es": "¿Qué entrada deben usar los vendedores de fruta en el mercado?",
+    "ru": "Каким входом на рынок должны пользоваться продавцы фруктов?",
+    "ar": "أي مدخل للسوق ينبغي أن يستخدمه باعة الفاكهة؟",
+    "hi": "फल बेचने वाले बाज़ार के किस प्रवेश द्वार से जाएँ?",
+    "zh": "水果商贩应该走市场的哪个入口？",
+    "ja": "果物屋は市場のどの入口を使えばいいですか？"
+  },
+  {
+    "source": "atelier-lin",
+    "sourceLanguage": "Comment faire la finition des bords des écharpes en lin ?",
+    "es": "¿Cómo rematamos los bordes de las bufandas de lino?",
+    "ru": "Как обработать края льняных шарфов?",
+    "ar": "كيف ننهي حواف الأوشحة المصنوعة من الكتان؟",
+    "hi": "लिनन के स्कार्फ़ के किनारों को कैसे फ़िनिश करें?",
+    "zh": "亚麻围巾的边缘应该怎么收边？",
+    "ja": "麻のマフラーの端はどう仕上げますか？"
+  },
+  {
+    "source": "atelier-laine",
+    "sourceLanguage": "Comment finit-on les extrémités des écharpes en laine ?",
+    "es": "¿Cómo rematamos los extremos de las bufandas de lana?",
+    "ru": "Как отделать концы шерстяных шарфов?",
+    "ar": "كيف ننهي أطراف الأوشحة الصوفية؟",
+    "hi": "ऊनी स्कार्फ़ के सिरों को कैसे फ़िनिश करें?",
+    "zh": "羊毛围巾的两端怎么收边？",
+    "ja": "ウールのマフラーの両端はどう仕上げますか？"
+  },
+  {
+    "source": "garden-cinema",
+    "sourceLanguage": "How can we keep the outdoor cinema screen from blowing away?",
+    "es": "¿Cómo evitamos que el viento se lleve la pantalla del cine al aire libre?",
+    "ru": "Как закрепить экран кинотеатра под открытым небом, чтобы его не сдуло ветром?",
+    "ar": "كيف نمنع الرياح من أن تطيّر شاشة السينما في الهواء الطلق؟",
+    "hi": "खुले में फ़िल्म दिखाते समय पर्दे को हवा में उड़ने से कैसे रोकें?",
+    "zh": "怎么防止露天电影的银幕被风吹跑？",
+    "ja": "屋外上映のスクリーンが風で飛ばされないようにするには？"
+  },
+  {
+    "source": "star-party",
+    "sourceLanguage": "Which telescope is the club lending us for the stargazing evening?",
+    "es": "¿Qué telescopio nos presta el club para la noche de observación?",
+    "ru": "Какой телескоп клуб одолжит нам для наблюдения за звёздами?",
+    "ar": "أي تلسكوب سيعيرنا النادي لليلة رصد النجوم؟",
+    "hi": "तारे देखने वाली रात के लिए क्लब हमें कौन सी दूरबीन उधार देगा?",
+    "zh": "观星之夜俱乐部会借给我们哪种望远镜？",
+    "ja": "天体観測会にクラブが貸してくれる望遠鏡はどれですか？"
+  },
+  {
+    "source": "pottery-studio",
+    "sourceLanguage": "When should I mark my mug so I can tell which one is mine after firing?",
+    "es": "¿Cuándo debo marcar mi taza para reconocerla después de la cocción?",
+    "ru": "Когда поставить метку на кружке, чтобы узнать её после обжига?",
+    "ar": "متى أضع علامة على كوبي لأعرفه بعد حرقه في الفرن؟",
+    "hi": "मिट्टी के कप पर कब निशान लगाऊँ ताकि पकने के बाद पहचान सकूँ?",
+    "zh": "什么时候该给自己的杯子做记号，烧好后才能认出来？",
+    "ja": "窯で焼いた後に自分のカップだと分かるように、いつ印を付けますか？"
+  },
+  {
+    "source": "bread-workshop",
+    "sourceLanguage": "What did we buy to check the temperature of the bread oven?",
+    "es": "¿Qué compramos para comprobar la temperatura del horno de pan?",
+    "ru": "Что мы купили для проверки температуры в печи для хлеба?",
+    "ar": "ماذا اشترينا للتحقق من درجة حرارة فرن الخبز؟",
+    "hi": "ब्रेड के ओवन का तापमान जाँचने के लिए हमने क्या खरीदा था?",
+    "zh": "我们买了什么来检查烤面包的烤箱温度？",
+    "ja": "パンを焼くオーブンの温度を確認するために何を買いましたか？"
+  },
+  {
+    "source": "bike-hire",
+    "sourceLanguage": "How long should I leave between tire pressure checks on the rented bike?",
+    "es": "¿Cuánto tiempo hay que dejar entre dos mediciones de presión de los neumáticos de una bici de alquiler?",
+    "ru": "С каким интервалом проверять давление в шинах прокатного велосипеда?",
+    "ar": "كم ننتظر بين قياسين لضغط إطارات دراجة مستأجرة؟",
+    "hi": "किराये की साइकिल के टायर का दबाव कितने अंतराल पर दोबारा जाँचें?",
+    "zh": "租来的自行车两次测胎压要间隔多久？",
+    "ja": "レンタサイクルのタイヤの空気圧を測ってから次に測るまでどのくらい待ちますか？"
+  },
+  {
+    "source": "kayak-hire",
+    "sourceLanguage": "What color is the two-seater boat for paddling together?",
+    "es": "¿De qué color es el barco de dos plazas para remar juntos?",
+    "ru": "Какого цвета двухместная лодка, в которой можно грести вдвоём?",
+    "ar": "ما لون القارب ذي المقعدين الذي يمكننا التجديف فيه معًا؟",
+    "hi": "साथ चप्पू चलाने के लिए दो सीटों वाली नाव किस रंग की है?",
+    "zh": "可供两个人一起划的双人船是什么颜色的？",
+    "ja": "二人で一緒にこげる二人乗りのボートは何色ですか？"
+  },
+  {
+    "source": "costumes",
+    "sourceLanguage": "Comment raccourcir provisoirement la tenue de scène qu’on m’a prêtée ?",
+    "es": "¿Cómo puedo acortar temporalmente el traje de teatro prestado?",
+    "ru": "Как временно укоротить взятый напрокат сценический костюм?",
+    "ar": "كيف أقصّر زي المسرح المستعار مؤقتًا؟",
+    "hi": "उधार ली हुई मंच की पोशाक को अस्थायी रूप से छोटा कैसे करूँ?",
+    "zh": "借来的演出服怎么临时改短？",
+    "ja": "借りた舞台衣装を一時的に短くするには？"
+  },
+  {
+    "source": "violons",
+    "sourceLanguage": "Quelle est la référence du violon quart qu’on nous a prêté ?",
+    "es": "¿Cuál es la referencia del violín de un cuarto que se presta?",
+    "ru": "Какой артикул у скрипки размера в четверть, которую выдают напрокат?",
+    "ar": "ما رمز الكمان مقاس ربع المتاح للإعارة؟",
+    "hi": "उधार मिलने वाले चौथाई आकार के वायलिन का रेफ़रेंस कोड क्या है?",
+    "zh": "外借的四分之一尺寸小提琴的编号是什么？",
+    "ja": "貸し出し用の四分の一サイズのバイオリンの品番は何ですか？"
+  },
+  {
+    "kind": "absent",
+    "cross": "À quelle heure ouvre l’auditorium de la bibliothèque pour la projection s’il pleut ?",
+    "es": "¿A qué hora abre el auditorio de la biblioteca para la proyección si llueve?",
+    "ru": "Во сколько в случае дождя откроют зал библиотеки для кинопоказа?",
+    "ar": "في أي ساعة تفتح قاعة المكتبة لعرض الفيلم إذا هطل المطر؟",
+    "hi": "अगर बारिश हो तो फ़िल्म दिखाने के लिए पुस्तकालय का सभागार कितने बजे खुलेगा?",
+    "zh": "下雨的话，图书馆礼堂几点开放放电影？",
+    "ja": "雨の場合、上映会のために図書館のホールが開くのは何時ですか？"
+  },
+  {
+    "kind": "absent",
+    "cross": "Combien doit peser chaque tasse avant de la mettre au four de cuisson ?",
+    "es": "¿Cuánto debe pesar cada taza antes de meterla en el horno?",
+    "ru": "Сколько должна весить кружка перед обжигом в печи?",
+    "ar": "كم يجب أن يزن كل كوب قبل وضعه في فرن الخزف؟",
+    "hi": "भट्ठी में रखने से पहले हर कप का वज़न कितना होना चाहिए?",
+    "zh": "每个杯子入窑前应该有多重？",
+    "ja": "窯に入れる前のマグカップは一個何グラムにすればいいですか？"
+  },
+  {
+    "kind": "absent",
+    "cross": "Quel est le code du coffre bleu pour les clés des vélos ?",
+    "es": "¿Qué combinación abre la caja azul para las llaves de las bicis?",
+    "ru": "Какой код открывает синий ящик для велосипедных ключей?",
+    "ar": "ما الرمز الذي يفتح الصندوق الأزرق المخصص لمفاتيح الدراجات؟",
+    "hi": "साइकिल की चाबियों वाला नीला बॉक्स किस कोड से खुलता है?",
+    "zh": "放自行车钥匙的蓝色密码箱用什么密码打开？",
+    "ja": "自転車の鍵を入れる青いボックスを開ける暗証番号は何ですか？"
+  },
+  {
+    "kind": "absent",
+    "cross": "How many days can I keep the borrowed violin?",
+    "es": "¿Cuántos días puedo quedarme con el violín prestado?",
+    "ru": "На сколько дней можно взять скрипку напрокат?",
+    "ar": "كم يومًا يمكنني الاحتفاظ بالكمان المستعار؟",
+    "hi": "उधार लिया हुआ वायलिन कितने दिन रख सकते हैं?",
+    "zh": "借来的小提琴可以保留多少天？",
+    "ja": "借りたバイオリンは何日間手元に置けますか？"
+  },
+  {
+    "kind": "unrelated",
+    "cross": "Which train from Glasgow has a dining car?",
+    "es": "¿Qué tren de Glasgow tiene coche restaurante?",
+    "ru": "В каком поезде из Глазго есть вагон-ресторан?",
+    "ar": "أي قطار ينطلق من غلاسكو فيه عربة مطعم؟",
+    "hi": "ग्लासगो से चलने वाली किस ट्रेन में भोजन यान है?",
+    "zh": "从格拉斯哥出发的哪趟列车有餐车？",
+    "ja": "グラスゴー発のどの列車に食堂車がありますか？"
+  },
+  {
+    "kind": "unrelated",
+    "cross": "Quelle est la durée de validité d’un passeport canadien ?",
+    "es": "¿Cuánto tiempo es válido un pasaporte canadiense?",
+    "ru": "Какой срок действия канадского паспорта?",
+    "ar": "ما مدة صلاحية جواز السفر الكندي؟",
+    "hi": "कनाडा का पासपोर्ट कितने समय तक वैध रहता है?",
+    "zh": "加拿大护照的有效期是多久？",
+    "ja": "カナダのパスポートの有効期間はどれくらいですか？"
+  },
+  {
+    "kind": "unrelated",
+    "cross": "What's the capital of Mongolia?",
+    "es": "¿Cuál es la capital de Mongolia?",
+    "ru": "Какая столица Монголии?",
+    "ar": "ما عاصمة منغوليا؟",
+    "hi": "मंगोलिया की राजधानी क्या है?",
+    "zh": "蒙古国的首都在哪里？",
+    "ja": "モンゴルの首都はどこですか？"
+  },
+  {
+    "kind": "unrelated",
+    "cross": "Pourquoi les oignons font-ils pleurer ?",
+    "es": "¿Por qué lloramos al cortar cebolla?",
+    "ru": "Почему при нарезке лука слезятся глаза?",
+    "ar": "لماذا تدمع أعيننا عند تقطيع البصل؟",
+    "hi": "प्याज़ काटते समय आँखों में आँसू क्यों आते हैं?",
+    "zh": "切洋葱时为什么会流泪？",
+    "ja": "玉ねぎを切るとなぜ涙が出るのですか？"
+  }
+]

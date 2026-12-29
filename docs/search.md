@@ -122,6 +122,11 @@ semantic search. Each must be an integer from 1 to 100. The default is
 to 100 sources per method and sums
 `weight / (60 + rank)` for each method that found the source. Changing
 the ratio can change both the source order and the excerpt shown first.
+Higher vector weights helped [cross-language searches](../bench/retrieval.md#how-often-did-a-translated-question-find-the-source)
+in a small test but moved some exact identifiers down the list. If the
+results are weak, try the original language. When you find the right
+conversation but miss the answer, use `explore-all` with the same query
+to see nearby messages and a second match.
 
 For manual searches across two or more vector collections, a weak match
 can rank first in a small collection. To compare match strength across

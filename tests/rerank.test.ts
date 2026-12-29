@@ -27,6 +27,8 @@ const valid = JSON.stringify({ results: [{ index: 1, relevance_score: 2.5 }, { i
 
 test("reranking requires explicit local configuration", () => {
   expect(createReranker(undefined)).toBeUndefined()
+  for (const ms of [0, NaN, Infinity, 15_001]) expect(() => createReranker({ port: 80 }, ms)).toThrow()
+  expect(() => createReranker({ port: 80, maxWaitMs: 15_000 })).toThrow()
   for (const option of [null, true, [], {}, "http://localhost", { port: 80, host: "localhost" },
     { port: 80, headers: {} }, ...[0, 65536, 1.5, "80", NaN].map(port => ({ port })),
     ...[null, "", " ", "name\n", "a".repeat(129)].map(model => ({ port: 80, model })),
@@ -114,6 +116,18 @@ test("rejects oversized, aborted and out-of-budget requests before sending", asy
   expect(sent).toBe(0)
 })
 
+test("the reranker caps its own wait even when the caller has time left", async () => {
+  await serve((_, res) => {
+    const timer = setTimeout(() => res.end(valid), 150)
+    res.on("close", () => clearTimeout(timer))
+  }, async port => {
+    const short = createReranker({ port }, 50)!
+    const long = createReranker({ port }, 15_000)!
+    expect(await short(query, documents, signal, deadline())).toBeUndefined()
+    expect(await long(query, documents, signal, deadline())).toEqual([-3, 2.5])
+  })
+})
+
 test("abort and deadline both stop an unfinished response; an offline server is optional", async () => {
   const controller = new AbortController()
   let calls = 0
@@ -126,9 +140,11 @@ test("abort and deadline both stop an unfinished response; an offline server is 
     const rank = createReranker({ port })!
     const start = performance.now()
     expect(await rank(query, documents, controller.signal, deadline())).toBeUndefined()
-    expect(await rank(query, documents, signal, performance.now() + 100)).toBeUndefined()
+    for (const rerank of [rank, createReranker({ port }, 15_000)!]) {
+      expect(await rerank(query, documents, signal, performance.now() + 100)).toBeUndefined()
+    }
     expect(performance.now() - start).toBeLessThan(500)
   })
-  expect(calls).toBe(2)
+  expect(calls).toBe(3)
   expect(await createReranker({ port: offline })!(query, documents, signal, deadline())).toBeUndefined()
 })

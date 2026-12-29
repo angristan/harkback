@@ -396,15 +396,16 @@ function hybridCandidates(hits: readonly Hit[], query: string, session: string, 
 }
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" })
+const cleanEvidence = (s: string) => s.normalize("NFC").replace(/\s+/gu, " ").trim()
 
 // Only quote a complete sentence from one authored span. Don't attribute
 // an answer to a user whose question shares the same passage.
-function snippet(pointer: Pointer, subject: Subject) {
+function snippet(pointer: Pointer, subject: Subject, citation: Reference, limit: number, present?: Present) {
   const { passage } = pointer
   if (!subject.distinct || credential.test(passage.text) || /[\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(passage.text)) return
   const buffer = Buffer.from(passage.text)
   let offset = 0
-  let best: { role: string; quote: string; message: string; matches: number } | undefined
+  let best: { ref: Reference; line: string; quote: string; matches: number } | undefined
   for (const part of passage.parts) {
     const end = offset + part.end - part.start
     if (part.start < 0 || end <= offset || end > buffer.length || (offset && buffer[offset - 1] !== 10)) return
@@ -420,16 +421,20 @@ function snippet(pointer: Pointer, subject: Subject) {
       const matched = subject.focus.filter(w => tokens.includes(w))
       if (!matched.some(letters) || (matched.length < 2 && !matched.some(identifier))) continue
       if (subject.focus.some(w => numbered(w) && !matched.includes(w)) || !subject.covers?.(matched)) continue
-      if (!best || matched.length > best.matches) {
-        best = { role: part.role, quote, message: part.message_id, matches: matched.length }
-      }
+      if ((best && matched.length <= best.matches) || present?.(quote)) continue
+      // Check the actual attribution and JSON escaping before choosing a
+      // sentence. A later one may fit the budget even if this one doesn't.
+      const ref = { ...citation }
+      if (part.role === "user" && !ref.message) ref.context = part.message_id
+      const line = JSON.stringify({ ...ref, role: part.role, quote })
+      if (Buffer.byteLength(line) <= limit) best = { ref, line, quote, matches: matched.length }
     }
   }
   if (offset === buffer.length + 1) return best
 }
 
 function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Set<string>, idsOnly: boolean,
-  quoteSubject?: Subject, present?: Present) {
+  quoteSubject?: Subject, present?: Present, perReference = false) {
   const sources = new Set<string>()
   const suggestions: Suggestion[] = []
   // Only promote the prior winner if this query also retrieved it. Keep
@@ -437,8 +442,9 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
   const prior = previous && ranked.find(p => key(p) === previous)
   const ordered = prior ? [ranked[0], prior, ...ranked.slice(1)] : ranked
   const lines: string[] = []
-  let first: Pointer | undefined
+  const chosen: Pointer[] = []
   for (const pointer of ordered) {
+    const first = chosen[0]
     if (first && !pointer.full && !nearTie(first, pointer)) continue
     const { library, source, message, title, passage } = pointer
     const ref: Reference = { library, source }
@@ -447,23 +453,25 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
     if (message) ref.message = message
     const line = JSON.stringify(ref)
     if (Buffer.byteLength(block([...lines, line])) > budget) continue
-    first ??= pointer
+    chosen.push(pointer)
     lines.push(line)
     suggestions.push(preview(ref, title, passage.text, passage.parts.length === 1 ? passage.parts[0].role : ""))
     sources.add(id)
     if (suggestions.length === 2) break
   }
-  if (first && quoteSubject && suggestions.length === 1) {
-    const excerpt = snippet(first, quoteSubject)
-    if (excerpt && !present?.(excerpt.quote)) {
-      const { role, quote, message } = excerpt
-      const ref = { ...suggestions[0].ref }
-      if (role === "user" && !ref.message) ref.context = message
-      const line = JSON.stringify({ ...ref, role, quote })
-      if (Buffer.byteLength(block([line])) <= budget) {
-        lines[0] = line
-        suggestions[0].ref = ref
-      }
+  // Reserve every ID before considering text. Keep the published boolean
+  // option limited to a single source. Per-reference quotes spend the
+  // remaining bytes in rank order without dropping either citation.
+  if (quoteSubject && (chosen.length === 1 || perReference)) {
+    const quoted = new Set<string>()
+    const repeated = (quote: string) => quoted.has(cleanEvidence(quote)) || !!present?.(quote)
+    for (const [i, pointer] of chosen.entries()) {
+      const limit = budget - Buffer.byteLength(block(lines)) + Buffer.byteLength(lines[i])
+      const excerpt = snippet(pointer, quoteSubject, suggestions[i].ref, limit, repeated)
+      if (!excerpt) continue
+      quoted.add(cleanEvidence(excerpt.quote))
+      lines[i] = excerpt.line
+      suggestions[i].ref = excerpt.ref
     }
   }
   // Reserve both references before spending the remaining bytes on labels.
@@ -516,11 +524,30 @@ function previousText(message: Message, prior: Turn, current: string) {
   return text
 }
 
+// Sentences need not have spaces between them. Compute their boundaries
+// once per visible part, only when a literal match needs that check.
+function visibleText(part: string): Present {
+  const text = cleanEvidence(part)
+  let boundaries: Set<number> | undefined
+  function boundary(at: number) {
+    boundaries ??= new Set(Array.from(sentences.segment(text), s => s.index))
+    return boundaries.has(at)
+  }
+  return value => {
+    if (!value) return false
+    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) {
+      const end = i + value.length
+      if ((i === 0 || text[i - 1] === " " || boundary(i)) &&
+          (end === text.length || text[end] === " " || boundary(end))) return true
+    }
+    return false
+  }
+}
+
 // Look only at visible text in this model request. Ignore tool output,
 // reasoning, skills and unverified user turns. No context leaves this hook.
 function recentEvidence(messages: readonly Message[], index: number, turns: Map<string, Turn>, session: string) {
-  const clean = (s: string) => s.normalize("NFC").replace(/\s+/gu, " ").trim()
-  const text: string[] = []
+  const visible: Present[] = []
   let remaining = 16_384
   for (let i = index - 1; i >= Math.max(0, index - 16) && remaining > 0; i--) {
     const message = messages[i]
@@ -529,21 +556,21 @@ function recentEvidence(messages: readonly Message[], index: number, turns: Map<
       if (!turn || turn.denied || turn.session !== session) break
       const value = boundText(message, turn)
       if (!value) break
-      text.push(clean(value.slice(-remaining)))
+      visible.push(visibleText(value.slice(-remaining)))
       remaining -= value.length
     } else if (message.role === "assistant" && Array.isArray(message.content)) {
       for (let j = message.content.length - 1; j >= 0 && remaining > 0; j--) {
         const part = message.content[j]
         if (part?.type !== "text" || typeof part.text !== "string") continue
-        text.push(clean(part.text.slice(-remaining)))
+        visible.push(visibleText(part.text.slice(-remaining)))
         remaining -= part.text.length
       }
     }
   }
-  if (!text.length) return
+  if (!visible.length) return
   return (passage: string) => {
-    const value = clean(passage)
-    return !!value && text.some(t => ` ${t} `.includes(` ${value} `))
+    const value = cleanEvidence(passage)
+    return visible.some(contains => contains(value))
   }
 }
 
@@ -752,7 +779,7 @@ export function recall(
           ? await refine(ranked, recent, present, policy.rerank, query.trim(), signal, abortAt)
           : ranked
         const result = ordered ? hybridBlock(ordered, previous, recent, hybridReferences,
-          policy.snippets && hybridReferences ? querySubject : undefined, present)
+          policy.snippets && hybridReferences ? querySubject : undefined, present, policy.snippets === "per-reference")
           : select(eligible ? hits : [], focus, extra, sessionID, recent,
             referencesOnly || hybridReferences || !!context || !distinct, bare, check, covers, present)
         check()

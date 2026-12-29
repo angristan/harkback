@@ -1,6 +1,4 @@
-import { Database } from "bun:sqlite"
-import { join } from "node:path"
-import { privateOutput, withIndex } from "./capture"
+import { candidates, opencode, privateOutput, withIndex } from "./capture"
 import type { Hit } from "../plugin/recall"
 import type { Corpus } from "../plugin/terms"
 import dialogue from "./dialogue.json"
@@ -28,45 +26,32 @@ export function cases(): Omit<Row, "result">[] {
   ].map(({ text, kind, source, answer }) => ({ query: text, kind, source, answer }))
 }
 
-// Same inline OpenCode envelopes as replay's seed(), retaining the chat titles.
-function seed(path: string) {
-  const db = new Database(path)
-  try {
-    db.exec(`
-      CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, title TEXT);
-      CREATE TABLE session_message(
-        id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INT, time_updated INT, data TEXT, time_created INT);
-      CREATE TABLE session_part(
-        message_id TEXT, session_id TEXT, ordinal INT, type TEXT, time_updated INT, data TEXT);
-    `)
-    const chat = db.prepare("INSERT INTO session_v2 VALUES (?, NULL, ?)")
-    const message = db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, 1, ?, NULL)")
-    db.transaction(() => {
-      for (const { id, title, turns } of [...recall.sources, ...fusion.sources]) {
-        chat.run(id, title)
-        for (const [i, { question, answer }] of turns.entries()) {
-          message.run(`${id}-q${i}`, id, "user", 2 * i, JSON.stringify({ text: question }))
-          message.run(`${id}-a${i}`, id, "assistant", 2 * i + 1,
-            JSON.stringify({ content: [{ type: "text", text: answer }] }))
-        }
-      }
-    })()
-  } finally {
-    db.close()
-  }
+// A replay interrupted after a complete line is still valid JSONL.
+export function verifyDevelopment(rows: Omit<Row, "result">[]) {
+  const expected = cases()
+  if (rows.length !== expected.length || rows.some(({ query, kind, source, answer }, i) => {
+    const label = expected[i]
+    return query !== label.query || kind !== label.kind || source !== label.source || answer !== label.answer
+  })) throw Error("Incomplete or mismatched development capture")
+}
+
+export function fictionalSessions() {
+  return [...recall.sources, ...fusion.sources].map(({ id, title, turns }) => ({
+    id, title, messages: turns.flatMap(({ question, answer }, i) => [
+      { id: `${id}-q${i}`, user: true, text: question },
+      { id: `${id}-a${i}`, user: false, text: answer },
+    ]),
+  }))
 }
 
 if (import.meta.main) {
-  const [binary, port] = Bun.argv.slice(2)
-  if (Bun.argv.length !== 4) throw Error("Usage: bun bench/selector.ts /path/to/harkback PORT > private.jsonl")
+  const [binary, encoder, weights] = Bun.argv.slice(2)
+  if (Bun.argv.length < 4 || Bun.argv.length > 5) throw Error("Usage: bun bench/selector.ts /path/to/harkback ENCODER [L:V] > private.jsonl")
   privateOutput()
-  await withIndex(binary, port, root => {
-    const source = join(root, "source.db")
-    seed(source)
-    return { name: "opencode", source, adapter: join(import.meta.dir, "../adapters/opencode.lua"), count: 20 }
-  }, async lookup => {
+  const sessions = fictionalSessions()
+  await withIndex(binary, encoder, root => ({ ...opencode(root, sessions), weights }), async lookup => {
     for (const label of cases()) {
-      const result = await lookup("suggest-hybrid", [label.query], undefined, performance.now() + 1000)
+      const result = await candidates(lookup, label.query)
       if (result.corpus?.documents !== 68) throw Error("Expected 68 indexed passages")
       console.log(JSON.stringify({ ...label, result }))
     }

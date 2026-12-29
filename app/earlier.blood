@@ -1,0 +1,165 @@
+namespace harkback
+
+// Compare matched terms with the rest of the collection. Removing the
+// candidate cancels the +1 in its smoothed document frequency. Also
+// exclude the winner before applying the plugin's IDF midpoint.
+priv fn distinctive(documents: u64, count: u64, in_winner: bool) -> bool {
+    let other = if in_winner { count.to_f64() - 1.0 } else { count.to_f64() }
+    other * other <= 2.0 * (documents.to_f64() - 1.0)
+}
+
+priv struct Lookback {
+    frequencies: Map<str, u64> = Map.new()
+    documents: u64
+    strongest: f64 = 1.0
+    explore: bool
+    combinations: Map<u64, u64> = Map.new()
+}
+
+priv fn information(documents: u64, count: u64) -> f64 {
+    (documents.to_f64() + 1.0) / (count.to_f64() + 1.0)
+}
+
+// Each term contributes one division and one multiplication. Keep an
+// equality at the information threshold even when the products round
+// differently from the single ratio on the other side.
+priv fn enough_information(score: f64, strongest: f64, matched: u64) -> bool {
+    strongest - score <= strongest * std.f64.EPSILON * (matched + 1).to_f64()
+}
+
+// Individually common terms can identify a topic together. Check only
+// the best such fragment per hit and reuse counts across winners. Each
+// bit represents one of at most 16 terms, in query order.
+priv fn distinctive_combination(index: tallyho.Index, mut terms: Lookback, matched: Set<str>, winner: Set<str>)
+    -> bool fails { tallyho.Error } {
+    let mask: u64 = 0
+    let shared = true
+    let query = tallyho.Query {}
+    for word in terms.frequencies.keys_view() {
+        mask *= 2
+        if !matched.contains(word) { continue }
+        mask += 1
+        if !winner.contains(word) { shared = false }
+        query.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: word.clone(), occur: "must" })
+    }
+    let count = if terms.combinations.lookup(mask) is .Some(n) { n } else {
+        let n = tallyho.count(index, query) catch {
+            tallyho.Error.Limit => return false,
+            e => fail e,
+        }
+        terms.combinations.insert(mask, n)
+        n
+    }
+    distinctive(terms.documents, count, shared)
+}
+
+priv fn earlier_score(terms: Lookback, winner: Set<str>, text: str)
+    -> (f64, bool, Set<str>) fails { tallyho.Error } {
+    let matched = Set.new<str>()
+    let distinct = false
+    let score = 1.0
+    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
+        let .Some(count) = terms.frequencies.lookup(token.text) else { continue }
+        if !matched.insert_str_view(token.text) { continue }
+        if distinctive(terms.documents, count, winner.contains(token.text)) { distinct = true }
+        // Maximizing this product maximizes the sum of smoothed IDFs.
+        score *= information(terms.documents, count)
+    }
+    (score, distinct, move matched)
+}
+
+// A later reply can outrank the original constraint. For simple manual
+// searches, look back within that source on the same reader. Never borrow
+// matching words from an assistant in the same passage.
+priv fn earlier_user(index: tallyho.Index, hit: Match, mut terms: Lookback, deadline: u64)
+    -> Option<tallyho.PassageChunk> fails { tallyho.Error } {
+    let end = hit.passage.ordinal
+    let query = tallyho.Query {
+        limit: 64,
+        tags: [tallyho.Field { name: "scope", value: "local" },
+               tallyho.Field { name: "source", value: hit.source.clone() }],
+        ranges: [tallyho.Range { name: "ordinal", low: 0, high: end.to_i64() - 1 }]
+    }
+    for word in terms.frequencies.keys_view() {
+        query.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: word.clone() })
+    }
+    let page = tallyho.search(index, query)?
+    let best: Option<tallyho.PassageChunk> = .None
+    let winner = Set.new<str>()
+    let focused = false
+    for token in tallyho.tokenize(hit.passage.text, tallyho.Tokenizer {})? {
+        let .Some(count) = terms.frequencies.lookup(token.text) else { continue }
+        if !winner.insert_str_view(token.text) { continue }
+        // Exclude just this passage when judging the winning topic.
+        if count.to_f64() * count.to_f64() <= 2.0 * terms.documents.to_f64() { focused = true }
+    }
+    let previous: Option<tallyho.PassageChunk> = .None
+    let highest = 0.0
+    let anchored = false
+    let overlap = Set.new<str>()
+    for row in page.hits {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { break }
+        let doc = tallyho.get_typed(index, row.id)?
+        let .Some(user) = user_fragment(doc, hit.library)? else { continue }
+        if user.source != hit.source || user.passage.ordinal >= end { fail .Corrupt }
+        let ordinal = user.passage.ordinal
+        if hit.other_passage is .Some(other) && other.ordinal == ordinal { continue }
+        if hit.second_match is .Some(other) && other.passage.ordinal == ordinal { continue }
+        if (hit.before.any { other => other.ordinal == ordinal }) { continue }
+        let (score, distinct, matched) = earlier_score(terms, winner, user.passage.text)?
+        if matched.len() < 2 { continue }
+        let direct = terms.explore || distinct
+        // A specific reply can supply the topic for the immediately
+        // preceding user passage. Keep it as a last resort only.
+        if !direct && focused && ordinal + 1 == end { previous = .Some(user.passage.clone()) }
+        // Prefer a distinctive word. For a combination, require at least
+        // as much information as the rarest term in the original query.
+        if !direct && (anchored || !enough_information(score, terms.strongest, matched.len())) { continue }
+        if anchored == direct && score <= highest { continue }
+        anchored = direct
+        highest = score
+        overlap = move matched
+        best = .Some(move user.passage)
+        if overlap.len() == terms.frequencies.len() { break }
+    }
+    if best.is_none() { return move previous }
+    if !anchored {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { return move previous }
+        if !distinctive_combination(index, mut terms, overlap, winner)? { return move previous }
+    }
+    move best
+}
+
+priv fn has_reply(hit: Match) -> bool {
+    hit.passage.ordinal > 0 && hit.passage.parts.any { part => part.role == "assistant" }
+}
+
+// Leave the daemon's send budget available for the primary results.
+priv fn lookback_deadline(deadline: u64) -> u64 {
+    if deadline == std.u64.MAX { return deadline }
+    if deadline <= SEND_NS { return 0 }
+    deadline - SEND_NS
+}
+
+priv fn add_earlier(index: tallyho.Index, mut results: Results, name: str, words: Set<str>, explore: bool, deadline: u64)
+    fails { tallyho.Error } {
+    let terms = Lookback { documents: tallyho.field_stats(index, "body")?.documents, explore }
+    for word in words.items_view() {
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { return }
+        let stats = tallyho.term_stats(index, "body", word) catch {
+            tallyho.Error.Limit => return,
+            e => fail e,
+        }
+        terms.strongest = std.num.max(terms.strongest, information(terms.documents, stats.documents))
+        if stats.documents > 0 { terms.frequencies.insert_str_view(word, stats.documents) }
+    }
+    if terms.frequencies.len() < 2 { return }
+    for hit in mut results.hits {
+        if hit.library != name || !has_reply(hit) { continue }
+        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { return }
+        hit.earlier_user = earlier_user(index, hit, mut terms, deadline) catch {
+            tallyho.Error.Limit => .None,
+            e => fail e,
+        }
+    }
+}

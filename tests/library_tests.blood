@@ -681,3 +681,191 @@ test "look behind a later reply for the original user evidence in the same chat"
         assert warm[1].hits[0].earlier_user.is_none()
     }
 }
+
+test "find requires distinctive user evidence while explore accepts common pairs" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-terms")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('common','a','user',4,1,'{"text":"Ligne zone trajet"}',10),
+              ('rare','a','user',5,1,'{"text":"Trajet cuivre"}',20),
+              ('single','a','user',6,1,'{"text":"Cuivre cuivre"}',30),
+              ('middle','a','user',7,1,'{"text":"Encore?"}',40),
+              ('detour','a','assistant',8,1,'{"content":[{"type":"text","text":"Terminus"}]}',50),
+              ('end','a','user',9,1,'{"text":"Résumé?"}',60),
+              ('winner','a','assistant',10,1,'{"content":[{"type":"text","text":"Terminus terminus ligne zone trajet cuivre."}]}',70);
+        """)?
+        for i in 1..=16 {
+            let _ = db.exec("""
+                INSERT INTO session_message VALUES
+                  ('other$i','b','user',${i + 2},1,'{"text":"Ligne zone trajet $i"}',80);
+            """)?
+        }
+        let _ = sync(f)?
+        let query = "terminus ligne zone trajet"
+        let found = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+        assert found.hits[0].passage.text.contains("Terminus terminus")
+        assert found.hits[0].earlier_user.is_none()
+        let broad = std.json.decode<Results>(invoke(["explore-all", catalog.clone(), query.clone()], 0)?)?
+        assert broad.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "common"
+        // A shorter, informative match outranks three ubiquitous words.
+        // Repeating a rare word still supplies only one term.
+        for mode in ["find", "explore-all"] {
+            let result = std.json.decode<Results>(invoke([mode.clone(), catalog.clone(), "$query cuivre"], 0)?)?
+            assert result.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "rare"
+        }
+    }
+}
+
+test "find keeps an adjacent user pair only as a fallback for a specific winning topic" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-adjacent")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('older','a','user',4,1,'{"text":"Le billet est bleu."}',10),
+              ('near','a','user',5,1,'{"text":"La ligne de bus."}',20),
+              ('again','a','user',6,1,'{"text":"Suite?"}',30),
+              ('winner','a','assistant',7,1,'{"content":[{"type":"text","text":"Terminus terminus ligne ligne bus bus billet bleu."}]}',40);
+        """)?
+        for i in 1..=16 {
+            let _ = db.exec("""
+                INSERT INTO session_message VALUES
+                  ('other$i','b','user',${i + 2},1,'{"text":"Ligne bus $i vers la gare centrale et le marché."}',50);
+            """)?
+        }
+        let _ = sync(f)?
+        for query in ["ligne bus", "terminus ligne"] {
+            let weak = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+            assert (weak.hits.any { h => h.source == "a" && h.passage.text.contains("Terminus") && h.earlier_user.is_none() })
+        }
+        let fallback = std.json.decode<Results>(invoke(["find", catalog.clone(), "terminus ligne bus"], 0)?)?
+        assert fallback.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "near"
+        let direct = std.json.decode<Results>(invoke(["find", catalog.clone(), "terminus ligne bus billet bleu"], 0)?)?
+        assert direct.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "older"
+    }
+}
+
+test "a two-passage archive can still surface the original question" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-small")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            DELETE FROM session_message WHERE session_id='b';
+            INSERT INTO session_message VALUES
+              ('again','a','user',4,1,'{"text":"Encore?"}',10),
+              ('final','a','assistant',5,1,'{"content":[{"type":"text","text":"Où est le café maintenant?"}]}',20);
+        """)?
+        let _ = sync(f)?
+        let raw = invoke(["find", catalog.clone(), "café où maintenant"], 0)?
+        let result = std.json.decode<Results>(raw)?
+        assert result.hits.len() == 1
+        assert result.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "m1"
+    }
+}
+
+test "lookback can distinguish a combination of individually common terms" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-combination")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('both','a','user',4,1,'{"text":"Ligne rouge près de la gare."}',10),
+              ('again','a','user',5,1,'{"text":"Suite?"}',20),
+              ('final','a','assistant',6,1,'{"content":[{"type":"text","text":"Ligne rouge ligne rouge gare gare."}]}',30);
+        """)?
+        for i in 1..=24 {
+            let word = if i <= 12 { "Ligne" } else { "Rouge" }
+            let _ = db.exec("""
+                INSERT INTO session_message VALUES
+                  ('other$i','b','user',${i + 2},1,'{"text":"$word gare direct $i"}',40);
+            """)?
+        }
+        let _ = sync(f)?
+        for query in ["ligne rouge", "ligne rouge direct"] {
+            let found = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+            assert (found.hits.any { h => h.source == "a" &&
+                h.earlier_user is .Some(p) && p.parts[0].message_id == "both" })
+        }
+        for query in ["ligne gare", "ligne rouge inconnu"] {
+            let common = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+            assert common.hits[0].source == "a" && common.hits[0].earlier_user.is_none()
+        }
+    }
+}
+
+test "lookback subtracts the winner only when it contains the word or the full combination" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-threshold")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        // Five of nine passages contain "ligne", and five contain both
+        // "tram" and "gare". Only winner A contributes to either count.
+        // In B, a gap isolates the frequency check from adjacency.
+        let tail = std.text.repeat("suite ", 150)
+        let _ = db.exec("""
+            DELETE FROM session_message;
+            DELETE FROM session_part;
+            INSERT INTO session_v2 VALUES ('c',NULL,NULL);
+            INSERT INTO session_message VALUES
+              ('a1','a','user',1,1,'{"text":"Tram gare ligne $tail"}',10),
+              ('a2','a','user',2,1,'{"text":"?"}',20),
+              ('a3','a','assistant',3,1,'{"content":[{"type":"text","text":"Tram gare ligne terminus."}]}',30),
+              ('b1','b','user',1,1,'{"text":"Tram gare ligne $tail"}',10),
+              ('gap','b','user',2,1,'{"text":"Tram."}',15),
+              ('b2','b','user',3,1,'{"text":"?"}',20),
+              ('b3','b','assistant',4,1,'{"content":[{"type":"text","text":"Gare gare gare gare terminus."}]}',30),
+              ('c1','c','user',1,1,'{"text":"Tram gare ligne."}',40),
+              ('c2','c','user',2,1,'{"text":"Ligne tram gare."}',50),
+              ('c4','c','user',4,1,'{"text":"Tram."}',70),
+              ('c5','c','user',5,1,'{"text":"Gare."}',80);
+        """)?
+        let _ = sync(f)?
+        for query in ["ligne gare terminus", "tram gare"] {
+            let found = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+            assert found.hits.len() == 3
+            assert (found.hits.any { h => h.source == "a" && h.passage.text.contains("terminus") &&
+                h.earlier_user is .Some(p) && p.parts[0].message_id == "a1" })
+            assert (found.hits.any { h => h.source == "b" && h.passage.text.contains("terminus") &&
+                h.earlier_user.is_none() })
+        }
+    }
+}
+
+test "exploration skips the visible user fragment before choosing the next one" {
+    provide { std.sys.Host } {
+        let f = opencode("earlier-visible")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let catalog = "${f.root}/library.json"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let _ = db.exec("""
+            INSERT INTO session_message VALUES
+              ('original','a','user',4,1,'{"text":"La ligne rouge part de la gare."}',10),
+              ('nearby','a','user',5,1,'{"text":"Ligne rouge cuivre."}',20),
+              ('again','a','user',6,1,'{"text":"Suite?"}',30),
+              ('final','a','assistant',7,1,'{"content":[{"type":"text","text":"Ligne rouge cuivre terminus terminus."}]}',40);
+        """)?
+        let _ = sync(f)?
+        let query = "ligne rouge cuivre terminus"
+        let found = std.json.decode<Results>(invoke(["find", catalog.clone(), query.clone()], 0)?)?
+        assert found.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "nearby"
+        let broader = std.json.decode<Results>(invoke(["explore-all", catalog.clone(), query.clone()], 0)?)?
+        assert broader.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "original"
+    }
+}

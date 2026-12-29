@@ -123,6 +123,10 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
       expect(search.input.mode).toEqual(["lexical", "hybrid", "updates"])
       expect(explore.input.mode).toEqual(["lexical", "hybrid"])
       expect(search.description).toContain("Prefer hybrid")
+      expect(search.description).toContain("2–16 plain terms")
+      expect(search.description).toContain("source language")
+      expect(search.description).toContain("earlier_user.parts[0].message_id as context")
+      expect(explore.description).toContain("earlier_user")
       expect(read.input).toHaveProperty("after")
       const ctx = { signal: new AbortController().signal }
       await search.execute({ query }, ctx)
@@ -287,6 +291,55 @@ test("hybrid references keep titles local and fall back only on transient failur
       } finally {
         clock.mockRestore()
       }
+    })
+  })
+})
+
+test("per-reference quotes preserve a second chat and link the first user's words to a contextual read", async () => {
+  const text = "guide vélo"
+  const quote = "Guide vélo : départ à la gare à midi !"
+  const reply = "Guide vélo : 14 h."
+  const library = "opencode"
+  const context = "u".repeat(30)
+  const refs = ["a", "b"].map(id => ({ library, source: id.repeat(30) }))
+  const corpus = { documents: 200, terms: text.split(" ").map(term => ({ term, documents: 2 })) }
+  const hits = refs.map((ref, i) => {
+    const user = i ? "Guide vélo à jour." : quote
+    return {
+      ...ref, passage: { ordinal: 1, text: `${user}\n${reply}`, parts: [
+        { role: "user", message_id: i ? "v".repeat(30) : context, start: 0, end: Buffer.byteLength(user) },
+        { role: "assistant", message_id: `reply${i}`, start: 0, end: Buffer.byteLength(reply) },
+      ] },
+      vector: { ordinal: 1, rank: i + 1, score: 0.96 - i / 100 },
+      lexical: { ordinal: 1, rank: i + 1, score: 2 },
+    }
+  })
+  const reads: string[][] = []
+  await daemon((peer, request) => {
+    reads.push(JSON.parse(request))
+    peer.end(JSON.stringify({ ...refs[0], messages: [{ id: context, role: "user", text: quote }] }) + "\n")
+  }, async socket => {
+    await daemon(peer => peer.end(JSON.stringify({ hits, corpus }) + "\n"), async hybridSocket => {
+      const hooks: Record<string, Function[]> = { prompt: [], context: [] }
+      const rpc: Record<string, Function> = {}
+      const tools = await manual({ socket, hybridSocket, autoRecall: "hybrid-references",
+        recallPolicy: { snippets: "per-reference" } }, hooks, undefined, rpc)
+      const sessionID = "current", messageID = "q"
+      const messages = [{ role: "user", id: messageID, content: [{ type: "text", text }] }]
+      for (const prompt of hooks.prompt) await prompt({ sessionID, messageID, prompt: { text } })
+      for (const hook of hooks.context) await hook({ sessionID, tools, messages })
+      const block = messages[0].content[0].text
+      expect(Buffer.byteLength(block)).toBe(300)
+      const [first, second] = block.trim().split("\n").slice(1).map(s => JSON.parse(s))
+      expect(first).toEqual({ ...refs[0], context, role: "user", quote })
+      expect(second).toEqual(refs[1])
+      const activity = await rpc.activity({ sessionID })
+      expect(JSON.stringify(activity)).not.toContain(quote)
+      expect(activity[0].suggested).toEqual([{ ...refs[0], context }, refs[1]])
+      const result = await tools.memory_read.execute({ library, source: first.source, context: first.context },
+        { sessionID, signal: new AbortController().signal })
+      expect(reads).toEqual([["v2", "read", library, refs[0].source, "--context", context]])
+      expect(JSON.parse(result.content).messages[0].text).toBe(quote)
     })
   })
 })

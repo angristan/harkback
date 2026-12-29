@@ -145,8 +145,8 @@ export default Plugin.define({
 
     await ctx.tool.transform((editor) => {
       for (const [name, command, description] of [
-        ["memory_search", "find", `Find past passages. Rephrase vague follow-ups with just the topic, specific alternative and current intent from this chat.${preference} Compare plausible hits. Check earlier_user for original constraints and verify with memory_read. To find the user’s own words and later corrections, try mode "updates" with a distinctive pair of words in the source language. All must match one user fragment. If truncated, a limit was reached or a source changed. Read newer mentions in context before treating them as corrections.`],
-        ["memory_explore", "explore-all", "Repeat a regular search with the same query and mode to compare neighboring passages. Check for later corrections before citing a decision."],
+        ["memory_search", "find", `When a new finding could change your advice, search for past constraints or plausible causes beyond the symptom. For vague follow-ups include the topic, alternative and intent.${preference} Compare hits. Retry weak searches in the source language. If only a reply matches, try memory_explore. With 2–16 plain terms a reply can include earlier_user. Pass earlier_user.parts[0].message_id as context to memory_read to verify the original. Mode "updates" finds the user’s words across chats. All terms must match one user fragment. If truncated, a limit was reached or a source changed. Check newer mentions in context for corrections.`],
+        ["memory_explore", "explore-all", "Repeat a search with the same query and mode (except updates) to see neighboring passages and broader earlier_user matches. Check for later corrections before citing a decision."],
       ] as const) {
         editor.add({
           name,

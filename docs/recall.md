@@ -204,20 +204,33 @@ Each setting is independent and off by default. For example:
 }
 ```
 
-**`snippets` sends text to the model provider.** If the plugin selects
-one reference, it can include a verbatim sentence of up to 144 UTF-8 bytes
-with `role: "user"` or `role: "note"`. A sentence must match enough of a
-distinctive topic on its own, including at least two terms or an identifier.
-The plugin checks message boundaries, skips obvious credentials and keeps
-the whole request addition within 300 bytes. It can still expose private
-text. Treat the quote as a clue and verify the source. Two references,
-single-word title matches and keyword fallback still send IDs alone.
+**`snippets` sends text to the model provider.** Choose how much:
+
+- `false` (default): send IDs only.
+- `true`: allow a quote when there's just one reference.
+- `"per-reference"`: allow a quote with each reference. The plugin fits
+  both IDs first, then tries each quote in rank order. A long ID or a
+  longer first quote can leave room for only one quote or none.
+  A mixed-speaker passage also needs room for a `context` ID. If the
+  same sentence qualifies twice, the plugin quotes it only once.
+
+A quote is a verbatim user or note sentence of up to 144 UTF-8 bytes.
+It must match enough of a distinctive topic on its own, including at
+least two terms or an identifier. The plugin checks message boundaries,
+skips obvious credentials and keeps the entire addition within 300 bytes.
+A quote can still expose private text. Verify the source before relying
+on it. Single-word title matches and keyword fallback send IDs alone.
+[Reader probes](../bench/selection.md#what-the-reader-saw) found little
+change in which sources the model opened.
 
 **`context: "deduplicate"`** suppresses a winning passage already present
 in recent text and skips a repeated quote. It looks locally at up to 16
 preceding messages and 16,384 UTF-16 code units of visible assistant text
-and verified prompts. It normalizes whitespace and Unicode and can miss
-paraphrases. It doesn't send that history to the encoder or reranker.
+and verified prompts. It normalizes whitespace and Unicode and recognizes
+sentence boundaries without spaces. It can miss paraphrases.
+The check [had little effect on MSBench](../bench/retrieval.md#does-the-plugin-suggest-a-reference),
+where few messages repeated verbatim. It doesn't send visible history
+to the encoder or reranker.
 
 **`weighting: "continuous"`** uses squared inverse document frequency
 for every observed term in a multi-term query. Covering half the weight
@@ -238,10 +251,12 @@ passage count, each prompt's highest returned cosine and `risk` (default
 0.05). Use 19–8,192 samples at that default, preferably hundreds. For `n`
 samples the smallest measurable tail probability is `1/(n+1)`. The plugin
 counts ties against the candidate and tightens the threshold for a growing
-archive by treating growth as independent draws. This approximation gives
-no guarantee on the false suggestion rate. Recalibrate after changing
-the model, index or query mix. Profile thresholds still apply. Exact
-keyword phrases and identifiers can qualify independently.
+archive by treating growth as independent draws. With just 19 samples
+at the default risk, any growth makes the threshold impossible to meet.
+This approximation gives no guarantee on the false suggestion rate.
+[Recalibrate as the archive grows](../bench/selection.md#what-changes-as-the-archive-grows)
+and after changing the model, weights or query mix. Profile thresholds
+still apply. Exact keyword phrases and identifiers can qualify independently.
 
 **`reranker`** sends the query and up to 32 eligible passages to a trusted
 local HTTP service. Set `recallPolicy.reranker` to an object such as
@@ -251,7 +266,8 @@ and optional `model` to `127.0.0.1`. The service must return one `index`
 and finite `relevance_score` per document in `results`. Higher scores
 rank first. Identifiers bypass reranking. The plugin keeps the original
 order on service errors, missing scores or insufficient time. The overall
-recall deadline still applies.
+recall deadline still applies. [Measure response times and gains](../bench/selection.md#what-can-a-reranker-change)
+before enabling this option.
 
 ## Experimental hybrid recall
 

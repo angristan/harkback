@@ -220,10 +220,100 @@ priv fn capture_run(args: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.P
     snapshot(mut rec, groups, headings, labels, "long", 3072)?
 }
 
+// Each run starts with an empty index. Append only the new messages at
+// each checkpoint. The caller keeps labels, roles and source IDs outside
+// the ranker and maps its returned positions back to the original records.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Checkpoint { documents: Vec<str>, query: str }
+@derive(std.Json)
+priv struct Ranking { keyword: Vec<str>, vector: Vec<str>, balanced: Vec<str>, hybrid: Vec<str> }
+
+priv fn positions(index: tallyho.Index, request: tallyho.PassageQuery) -> Vec<str> fails { tallyho.Error } {
+    let result: Vec<str> = []
+    for hit in tallyho.search_passages(index, request)?.hits { result.push(hit.source.clone()) }
+    move result
+}
+
+priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder) -> Ranking
+    needs { http.Client } fails { tallyho.Error, EncoderError } {
+    let request = tallyho.PassageQuery { scope: "local", k: 50, context: 0 }
+    let terms = Set.new<str>()
+    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
+        if !terms.insert_str_view(token.text) { continue }
+        request.lexical.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: token.text.clone() })
+        if terms.len() == 256 { break }
+    }
+    let keyword = positions(index, request)?
+    request.embedding = .Some(query_embedding(encoder, text)?)
+    let balanced = positions(index, request)?
+    request.vector_weight = 8.0
+    let hybrid = positions(index, request)?
+    request.lexical = tallyho.Query {}
+    let vector = positions(index, request)?
+    Ranking { keyword: move keyword, vector: move vector, balanced: move balanced, hybrid: move hybrid }
+}
+
+// The driver waits for one ranking before it sends another question.
+// Reject extra input in the same read and truncated final requests.
+priv fn next_question() -> Option<Checkpoint> needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, tallyho.Error } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let start = line.len()
+        if std.sys.Stdio.read_in(mut line)? == 0 {
+            if start == 0 { return .None }
+            fail tallyho.Error.Invalid
+        }
+        if line.len() > 16_777_216 { fail tallyho.Error.Limit }
+        let end = std.bytes.find_byte(line.view_of(), start, line.len(), '\n')
+        if end == line.len() { continue }
+        if end + 1 != line.len() { fail tallyho.Error.Invalid }
+        return .Some(std.json.decode_bytes<Checkpoint>(line.view_of()[0..end])?)
+    }
+}
+
+priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { std.sys.IoError, std.json.Bad, tallyho.Error, EncoderError } {
+    let encoder = encoder_arg(args[1])?
+    std.sys.Fs.create_dir_mode(args[2], 448)?
+    let root = "${args[2]}/index"
+    let offset: u64 = 0
+    loop {
+        let .Some(step) = next_question()? else { break }
+        let batch = tallyho.PassageBatch {
+            scope: "local", model: encoder.space.clone(), dimensions: encoder.width, storage: encoder.storage
+        }
+        for text in step.documents {
+            let id = "$offset"
+            offset += 1
+            if text.trim().is_empty() { continue }
+            batch.sources.push(tallyho.PassageSource { id: move id,
+                messages: [tallyho.PassageMessage { id: "body", role: "user", text: text.clone() }] })
+        }
+        if !batch.sources.is_empty() {
+            let .Some(plan) = tallyho.plan_passages(root, batch)? else { fail tallyho.Error.Uncertain }
+            let vectors = documents(encoder, tallyho.passage_plan(plan))?
+            if tallyho.publish_passages(move plan, vectors)?.is_none() { fail tallyho.Error.Uncertain }
+        }
+        let index = tallyho.open_index(root)?
+        defer tallyho.close(move index)
+        let ranking = rank_question(index, step.query, encoder)?
+        std.sys.Stdio.write_out("${std.json.encode(ranking)}\n")?
+    }
+}
+
 pub fn main() -> u8 {
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
         let args = std.os.args()
+        if args.len() == 3 && args[0] == "rank" {
+            rank_run(args) catch {
+                EncoderError { reason, .. } => { std.sys.Stdio.eprintln("rank: encoder: $reason"); return 1 },
+                _ => { std.sys.Stdio.eprintln("rank: invalid input or I/O error"); return 1 },
+            }
+            return 0
+        }
         if !args.is_empty() && args[0] == "archive" {
             archive_run(args) catch {
                 EncoderError { reason, .. } => { std.sys.Stdio.eprintln("archive: encoder: $reason"); return 1 },

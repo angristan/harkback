@@ -1,0 +1,77 @@
+import { isAbsolute, join } from "node:path"
+import { withScratch } from "./capture"
+
+export const methods = ["keyword", "vector", "balanced", "hybrid"] as const
+export type Ranking = Record<(typeof methods)[number], number[]>
+type Step = { documents: string[]; queries: string[] }
+
+// Send one question at a time. Never expose a second question or a future
+// document to the ranker before it has committed to the current answer.
+export async function rank(binary: string, encoder: string, steps: Step[]) {
+  if (!isAbsolute(binary) || !encoder) throw Error("Expected an absolute capture path and encoder")
+  return withScratch("rank", async (root, signal) => {
+    const child = Bun.spawn([binary, "rank", encoder, join(root, "run")], {
+      env: { LANG: "C.UTF-8" }, stdin: "pipe", stdout: "pipe", stderr: "inherit",
+    })
+    const stop = () => child.kill("SIGKILL")
+    signal.addEventListener("abort", stop, { once: true })
+    try {
+      const reader = child.stdout.getReader()
+      const lines: string[] = []
+      for (const { documents, queries } of steps) {
+        if (!queries.length) throw Error("Empty checkpoint")
+        for (const [i, query] of queries.entries()) {
+          child.stdin.write(JSON.stringify({ documents: i === 0 ? documents : [], query }) + "\n")
+          await child.stdin.flush()
+          let line = ""
+          while (!line.includes("\n")) {
+            const { done, value } = await reader.read()
+            if (done) throw Error("Ranking ended before a complete reply")
+            line += Buffer.from(value).toString()
+            if (line.length > 16_384) throw Error("Oversized ranking")
+          }
+          if (line.indexOf("\n") !== line.length - 1) throw Error("Unexpected ranking")
+          lines.push(line)
+        }
+      }
+      await child.stdin.end()
+      if (!(await reader.read()).done || await child.exited !== 0) throw Error("Ranking failed")
+      return rankings(steps, lines.join(""))
+    } finally {
+      stop()
+      await child.exited
+      signal.removeEventListener("abort", stop)
+    }
+  })
+}
+
+export function rankings(steps: Step[], output: string) {
+  const limits: { end: number; count: number }[] = []
+  const indexed: boolean[] = []
+  let count = 0
+  for (const step of steps) {
+    for (const document of step.documents) {
+      const valid = !!document.trim()
+      indexed.push(valid)
+      if (valid) count++
+    }
+    for (const _ of step.queries) limits.push({ end: indexed.length, count: Math.min(count, 50) })
+  }
+  const lines = output.trim().split("\n")
+  if (lines.length !== limits.length) throw Error("Missing or unexpected ranking")
+  return lines.map((line, i) => {
+    const raw = JSON.parse(line)
+    const { end, count } = limits[i]
+    const result = {} as Ranking
+    for (const method of methods) {
+      const row = raw[method]
+      if (!Array.isArray(row) || row.length > count || (method !== "keyword" && row.length !== count) ||
+          new Set(row).size !== row.length ||
+          row.some(id => typeof id !== "string" || !/^(?:0|[1-9]\d*)$/.test(id) || Number(id) >= end || !indexed[Number(id)])) {
+        throw Error("Invalid ranked position")
+      }
+      result[method] = row.map(Number)
+    }
+    return result
+  })
+}

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { verifyCapture } from "./locomo-data"
 import { privateOutput } from "./capture"
 import { suggest } from "./compare"
 import { calibrate, type Calibration } from "../plugin/calibration"
@@ -61,6 +62,7 @@ if (import.meta.main) {
   const [file, predictions] = Bun.argv.slice(2)
   if (!file) throw Error("Usage: bun bench/reader.ts locomo.jsonl [answers.json]")
   const entries = (await Bun.file(file).text()).trim().split("\n").map(line => JSON.parse(line))
+  verifyCapture(entries)
   const { requests, labels } = await sample(entries)
   if (!predictions) {
     privateOutput()

@@ -23,6 +23,58 @@ test "workers reserve recall capacity, share spare slots and isolate HTTP" {
     assert worker_queues(3, 4, false)[0] == RECALL
 }
 
+test "an equally informative pair still qualifies for the combination check" {
+    // (100 / 20) * (100 / 55) == 100 / 11 before floating-point rounding.
+    let pair = information(99, 19) * information(99, 54)
+    assert enough_information(pair, information(99, 10), 2)
+    assert !enough_information(pair, information(99, 9), 2)
+    assert enough_information(pair, information(99, 11), 2)
+}
+
+test "optional evidence preserves the response budget and leaves CLI requests unbounded" {
+    assert lookback_deadline(std.u64.MAX) == std.u64.MAX
+    assert lookback_deadline(SEND_NS - 1) == 0
+    assert lookback_deadline(3 * SECOND) == 3 * SECOND - SEND_NS
+}
+
+test "a warm manual search keeps its primary hit when only the send budget remains" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-budget")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let item = Collection { name: "chat", cache: "$root/cache", adapter: "$root/adapter.lua", source: "$root/chat" }
+        std.sys.Fs.create_dir(item.cache)?
+        std.sys.Fs.write(item.adapter, std.bytes.of_str("return {}"))?
+        std.sys.Fs.write(item.source, [])?
+        let batch = tallyho.PassageBatch { scope: "local", sources: [
+            tallyho.PassageSource { id: "thread", messages: [
+                tallyho.PassageMessage { id: "first", role: "user", text: "Ferry ticket" },
+                tallyho.PassageMessage { id: "next", role: "user", text: "When?" },
+                tallyho.PassageMessage { id: "reply", role: "assistant", text: "Ferry ticket deadline" }
+            ] }
+        ] }
+        let .Some(plan) = tallyho.plan_passages("${item.cache}/index", batch)? else { fail tallyho.Error.Uncertain }
+        let .Some(receipt) = tallyho.publish_passages(move plan, [])? else { fail tallyho.Error.Uncertain }
+        save("${item.cache}/state.json", State {
+            adapter: digest("return {}"), database: std.sys.Fs.resolve(item.source)?,
+            generation: receipt.generation, manifest: manifest(item.cache)?,
+            sources: [Mark { id: "thread", revision: "r" }]
+        })?
+        let lib = Library { sources: [item] }
+        let args: Vec<str> = ["find", "ferry ticket deadline"]
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        let full = SearchContext {}
+        let expected = std.json.decode<Results>(answer(lib, mut readers, args, Encoder {}, mut full)?)?
+        assert expected.hits.len() == 1
+        assert expected.hits[0].earlier_user is .Some(p) && p.parts[0].message_id == "first"
+        expected.hits[0].earlier_user = .None
+        let short = SearchContext { deadline: std.perf.now_ns() + SEND_NS - 1 }
+        assert answer(lib, mut readers, args, Encoder {}, mut short)? == std.json.encode(expected)
+        assert readers.len() == 1
+    }
+}
+
 test "recall budgets start at accept and cannot overflow or exceed one second" {
     assert recall_deadline(700, "1")? == 1_000_700
     assert recall_deadline(700, "1000")? == SECOND + 700

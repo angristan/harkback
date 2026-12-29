@@ -58,10 +58,13 @@ async function post(port: number, path: string, body: Buffer, signal: AbortSigna
   }
 }
 
-export function createReranker(option: unknown): Reranker | undefined {
+// The offline replay can allow a longer request to measure model quality.
+// Live settings never supply this parameter or extend the caller's deadline.
+export function createReranker(option: unknown, maxWaitMs = 1000): Reranker | undefined {
   if (option === undefined) return
   const invalid = new Error("Invalid Harkback reranker. Use a local port and optional model and path.")
-  if (!option || typeof option !== "object" || Array.isArray(option) ||
+  if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs < 1 || maxWaitMs > 15_000 ||
+      !option || typeof option !== "object" || Array.isArray(option) ||
       Object.keys(option).some(key => !["port", "model", "path"].includes(key))) throw invalid
   const { port, model, path = "/v1/rerank" } = option as Record<string, unknown>
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
@@ -72,7 +75,7 @@ export function createReranker(option: unknown): Reranker | undefined {
 
   return async (query, documents, signal, abortAt) => {
     try {
-      const deadline = Math.min(abortAt - fallbackMs, performance.now() + 1000)
+      const deadline = Math.min(abortAt - fallbackMs, performance.now() + maxWaitMs)
       const count = documents.length
       if (signal.aborted || !Number.isFinite(abortAt) || deadline - performance.now() < 1) return
       if (count < 1 || count > 32 || query.length > 8192 || !query.trim()) return

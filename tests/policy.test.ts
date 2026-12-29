@@ -4,7 +4,7 @@ import { recallPolicy, type RecallPolicy } from "../plugin/policy"
 import { continuousSubject, subject } from "../plugin/terms"
 import { recall, type Hit } from "../plugin/recall"
 import { LookupError } from "../plugin/lookup"
-import { evidence, suggest } from "../bench/compare"
+import { evidence, replay, suggest } from "../bench/compare"
 
 const query = "पुस्तक 図書館"
 const corpus = { documents: 1000, terms: query.split(" ").map(term => ({ term, documents: 5 })) }
@@ -147,6 +147,86 @@ test("snippets are explicit, bounded and attributable to one complete author spa
   expect(() => recallPolicy({ snippets: 1 }, mode)).toThrow()
 })
 
+test("per-reference snippets preserve both IDs and spend the remaining bytes in rank order", async () => {
+  const a = hit("a", `${query} 17.`, 0.96)
+  const b = hit("b", `${query} 18.`, 0.93, 2)
+  const policy = recallPolicy({ snippets: "per-reference" }, mode)
+  expect(() => recallPolicy({ snippets: "both" }, mode)).toThrow()
+  const extract = async (hits: Hit[], options: RecallPolicy, prior?: string) =>
+    (await trial(hits, options, prior)).map(d => [d.source, d.quote])
+  expect(await extract([a, b], {})).toEqual([["a", undefined], ["b", undefined]])
+  expect(await extract([a, b], { snippets: true })).toEqual([["a", undefined], ["b", undefined]])
+  expect(await extract([a, b], policy)).toEqual([["a", a.passage.text], ["b", b.passage.text]])
+  const first = hit("c", `${query} ${"旅".repeat(22)}.`, 0.97)
+  expect(await extract([first, b], policy)).toEqual([["c", first.passage.text], ["b", undefined]])
+  const hidden = hit("d", `${query} token=example`, 0.99)
+  expect(await extract([hidden, b], policy)).toEqual([["d", undefined], ["b", b.passage.text]])
+  const longer = hit("e", `Intro. ${a.passage.text} More.`, 0.97)
+  expect(await extract([longer, b], { ...policy, deduplicate: true }, a.passage.text))
+    .toEqual([["e", undefined], ["b", b.passage.text]])
+  const longIDs = [a, b].map((h, i) => ({ ...h, source: String(i).repeat(74) }))
+  expect(await extract(longIDs, policy)).toEqual(longIDs.map(h => [h.source, undefined]))
+})
+
+test("a second eligible sentence can fit after the first exceeds the remaining bytes", async () => {
+  const prompt = "guide vélo"
+  const short = "Guide vélo ici."
+  const long = `Guide vélo ${"旅".repeat(34)}.`
+  const escaped = `Guide vélo ${'"'.repeat(52)}.`
+  const archive = { documents: 1000, terms: prompt.split(" ").map(term => ({ term, documents: 2 })) }
+  const b = hit("b".repeat(30), short, 0.9, 2)
+  const policy = { snippets: "per-reference", deduplicate: true } as const
+  for (const sentence of [long, escaped, "Guide vélo déjà vu."]) {
+    const a = hit("a".repeat(30), `${sentence} ${short}`, 0.96)
+    const row = { query: prompt, kind: "", answer: "", result: { hits: [a, b], corpus: archive } }
+    const result = await suggest(row, policy, "Guide vélo déjà vu.")
+    expect(result.map(r => r.source)).toEqual([a.source, b.source])
+    expect(result[0].quote).toBe(short)
+  }
+})
+
+test("repeated sentences across two references take space only once", async () => {
+  const prompt = "guide vélo"
+  const line = "Guide vélo ici."
+  const a = hit("a", line, 0.96)
+  const corpus = { documents: 1000, terms: prompt.split(" ").map(term => ({ term, documents: 2 })) }
+  const refs = async (second: string) => {
+    const row = { query: prompt, kind: "", answer: "", result: { hits: [a, hit("b", second, 0.9, 2)], corpus } }
+    return (await suggest(row, { snippets: "per-reference", deduplicate: true })).map(d => [d.source, d.quote])
+  }
+  expect(await refs(line)).toEqual([["a", line], ["b", undefined]])
+  expect(await refs("Guide ve\u0301lo  ici. Guide vélo ailleurs.")).toEqual([["a", line], ["b", "Guide vélo ailleurs."]])
+})
+
+test("two quoted user passages keep their own context IDs and exclude replies", async () => {
+  const prompt = "guide vélo"
+  const archive = { documents: 1000, terms: prompt.split(" ").map(term => ({ term, documents: 2 })) }
+  const sources = ["a", "b"]
+  const hits = sources.map((source, i) => {
+    const user = `Guide vélo ${source}.`
+    const reply = "Un guide vélo imaginaire."
+    return {
+      ...hit(source, "", 0.96 - i / 100, i + 1),
+      passage: { ordinal: 1, text: `${user}\n${reply}`, parts: [
+        { message_id: `u-${source}`, role: "user", start: 0, end: Buffer.byteLength(user) },
+        { message_id: `a-${source}`, role: "assistant", start: 0, end: Buffer.byteLength(reply) },
+      ] },
+      lexical: { rank: i + 1, ordinal: 1, score: 2 },
+    }
+  })
+  const hooks = recall(async () => ({ hits, corpus: archive }), async () => true, [], true, undefined,
+    mode, false, undefined, 500, { snippets: "per-reference" })
+  const sessionID = "test"
+  hooks.prompt({ sessionID, messageID: "q", prompt: { text: prompt } } as Parameters<typeof hooks.prompt>[0])
+  const messages = [{ role: "user", id: "q", content: [{ type: "text", text: prompt }] }]
+  await hooks.context({ sessionID, messages, tools: { memory_read: {} } } as unknown as Parameters<typeof hooks.context>[0])
+  const block = messages[0].content[0].text
+  expect(Buffer.byteLength(block)).toBeLessThanOrEqual(300)
+  expect(block.trim().split("\n").slice(1).map(s => JSON.parse(s))).toEqual(sources.map(source => ({
+    library: "notes", source, context: `u-${source}`, role: "user", quote: `Guide vélo ${source}.`,
+  })))
+})
+
 test("numbered topics require the subject even when a number outweighs every other term", async () => {
   const terms = ["my", "order", "503"]
   const corpus = { documents: 10_000, terms: terms.map((term, i) => ({ term, documents: [6000, 1000, 1][i] })) }
@@ -165,6 +245,23 @@ test("deduplicate a quoted sentence inside a longer note and retain its referenc
   const again = await trial([a], policy, line)
   expect(again[0].source).toBe("a")
   expect(again[0].quote).toBeUndefined()
+})
+
+test("duplicate passages and quotes can have sentence boundaries without surrounding spaces", async () => {
+  const prompt = "図書館 休館"
+  const monday = "図書館の休館日は月曜です。"
+  const tuesday = "図書館の休館日は火曜です。"
+  const prior = `予定を確認しました。${monday}変更はありません。`
+  const corpus = { documents: 200, terms: prompt.split(" ").map(term => ({ term, documents: 2 })) }
+  const run = (text: string, visible = prior) => suggest({
+    query: prompt, kind: "", answer: "", result: { hits: [hit("hours", text, 0.96)], corpus },
+  }, { snippets: true, deduplicate: true }, visible)
+  expect(await run(monday)).toEqual([])
+  expect(await run(monday + "変更はありません。")).toEqual([])
+  expect((await run(monday + tuesday))[0].quote).toBe(tuesday)
+  expect((await run(tuesday))[0].quote).toBe(tuesday)
+  expect((await run(monday, `別の${monday}`))[0].quote).toBe(monday)
+  expect(await run(monday, `別の${monday}${monday}`)).toEqual([])
 })
 
 test("sensitive fields preclude either forwarding path and exact IDs keep their order", async () => {
@@ -216,4 +313,27 @@ test("the model sees the cited user sentence on retries, never the Desktop previ
     }
     expect(calls).toEqual(fallback ? [true, false] : [true])
   }
+})
+
+test("order bounds keep rejected passages out and count gains and losses separately", async () => {
+  const a = hit("a", "पुस्तक A", 0.96)
+  const b = hit("b", "図書館 B", 0.86, 2)
+  const hidden = hit("hidden", query, 0.6, 3)
+  a.lexical = a.vector
+  b.lexical = b.vector
+  const row = { query, answer: "", kind: "probe", result: { hits: [a, b, hidden], corpus } }
+  const { totals } = await replay(["a", "b", "hidden"].map(source => ({ ...row, source })))
+  expect(totals["continuous/positive"].hit).toBe(1)
+  expect(totals["order/positive"]).toEqual({
+    n: 3, called: 3, documents: 6, bestFirst: 2, bestHit: 2, worstHit: 0, bestComplete: 2,
+  })
+  const { totals: changed, rerank } = await replay(["a", "b", "hidden"].map(source => ({ ...row, source })),
+    async (_, __, ___, deadline) => {
+      expect(deadline - performance.now()).toBeLessThan(500)
+      return [0, 1]
+    }, 500)
+  expect(rerank.budgetMs).toBe(500)
+  expect(rerank.calls).toBe(3)
+  expect(rerank.responses).toBe(3)
+  expect(changed["reordered/positive"]).toEqual({ n: 3, firstChanged: 3, gains: 1, losses: 1 })
 })

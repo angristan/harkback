@@ -62,12 +62,25 @@ rankings. Both modes encode the query once. `ENCODER` is an
 or a port number for the EmbeddingGemma 2 preset.
 
 For a simple keyword or hybrid query with 2–16 terms, a hit containing
-an assistant reply can include `earlier_user`. This is a fragment from
-the same conversation, with its own `parts` and `ordinal`. Harkback
-checks up to 64 earlier matches and prefers the user fragment with the
-most distinct query terms (at least two). Words in replies don't count.
-A hit can still miss the original constraint, or it may have changed.
-Read the cited message with `--context` and [check for later decisions](#check-for-later-decisions).
+an assistant reply can include `earlier_user`. This fragment comes from
+the same conversation, with its own `parts` and `ordinal`. Read the cited
+message with `--context` and [check for later decisions](#check-for-later-decisions).
+
+Harkback checks up to 64 earlier matches per hit. It skips passages
+already shown and requires two distinct query terms in the user's own
+words. Less frequent terms carry more weight. `find` prefers a fragment
+with a distinctive term. Otherwise it checks the highest-scoring
+combination of common words. The combination must itself be rare and
+carry at least as much weight as the rarest query term. If the winning
+passage has a distinctive match, `find` can fall back to the immediately
+preceding passage among those checked.
+
+Distinctiveness depends on the other passages in that collection, so a
+common word in a less represented language can still qualify. The daemon
+can skip this extra search when it needs the remaining time to reply.
+If the first search found a reply but missed the original question,
+[try the same query](../bench/retrieval.md#does-an-earlier-user-message-help)
+with `explore-all`. It also accepts common matches.
 
 If the keyword parser rejects an unquoted query such as `/train`, both
 commands retry once with literal keywords and set `literal: true`. The limit

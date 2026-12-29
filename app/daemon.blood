@@ -4,6 +4,7 @@ namespace harkback
 // replies with one JSON object. Only the supervisor supplies paths.
 priv const REQUEST_LIMIT: u64 = 32_768
 priv const RESPONSE_LIMIT: u64 = 1_048_576
+priv const SEND_NS: u64 = 250_000_000
 
 priv fn wait_socket(fd: std.os.Fd, events: i16, deadline: u64)
     needs { std.os.Libc, std.sys.Clock } fails { tallyho.Error } {
@@ -54,7 +55,7 @@ priv fn receive_line(fd: std.os.Fd, limit: u64, budget: u64) -> str
     }
 }
 
-priv fn send_line(fd: std.os.Fd, text: str, limit: u64, budget: u64 = 250_000_000)
+priv fn send_line(fd: std.os.Fd, text: str, limit: u64, budget: u64 = SEND_NS)
     needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { tallyho.Error } {
     if text.len() >= limit { fail .Limit }
     let bytes = std.bytes.Bytes.new()
@@ -201,7 +202,7 @@ priv fn respond(lib: Library, mut readers: Vec<Reader>, move job: RequestJob, en
         reject_job(job, "limit")
         return
     }
-    send_line(job.client, result, RESPONSE_LIMIT, std.num.min(job.deadline - now, 250_000_000u64)) ?? ()
+    send_line(job.client, result, RESPONSE_LIMIT, std.num.min(job.deadline - now, SEND_NS)) ?? ()
 }
 
 priv linear struct QueryJob {

@@ -27,3 +27,27 @@ or a simulated tool response. Keep real archives out of the exercise.
 
 Score lookup decisions separately from interpretation. A tool call alone
 doesn't establish whether the agent found or used the right evidence.
+Check whether the search uses terms that could find the old message.
+When the history spans languages, repeat a weak search in the language
+of the original exchange. If a later reply carries an `earlier_user`
+fragment, check whether the agent opens the original with `context`
+before relying on it. Reading `after` the reply skips that evidence.
+
+## What happened in a trial?
+
+We gave a stateless GPT-6.3 Astra Fast reader the plugin's registered tool
+descriptions and asked it to choose the next action. It chose hybrid search
+for the skier and export, and a direct answer for the repository and chart.
+In separate simulations it chose exploration for a reply alone and a
+contextual read when the reply included `earlier_user`.
+
+We also tested one [cross-language question](retrieval.md#how-often-did-a-translated-question-find-the-source)
+against the real daemon and the 20 fictional chats. We told the reader
+the earlier discussion was in French. We ran the English `marche-fruits`
+question from [translated.json](translated.json) verbatim with `1:8`
+hybrid weights. The right source wasn't in the first five. We gave the
+reader the results without the label and ran the actions it chose.
+Its French query put the right source first. The answer was still outside
+the returned passages. The reader opened `context` and answered with the
+expected marker. This one case tests the sequence of actions. It doesn't
+measure how often an agent will choose it.

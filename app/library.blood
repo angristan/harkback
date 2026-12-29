@@ -151,60 +151,7 @@ priv fn add_corpus(index: tallyho.Index, mut corpus: Option<Corpus>, deadline: u
     corpus = .Some(move total)
 }
 
-// A later reply can outrank the original constraint. For simple manual
-// searches, look back within that source on the same reader. Never borrow
-// matching words from an assistant in the same passage.
-priv fn earlier_user(index: tallyho.Index, hit: Match, words: Set<str>, deadline: u64)
-    -> Option<tallyho.PassageChunk> fails { tallyho.Error } {
-    let end = hit.passage.ordinal
-    let query = tallyho.Query {
-        limit: 64,
-        tags: [tallyho.Field { name: "scope", value: "local" },
-               tallyho.Field { name: "source", value: hit.source.clone() }],
-        ranges: [tallyho.Range { name: "ordinal", low: 0, high: end.to_i64() - 1 }]
-    }
-    for word in words.items_view() {
-        query.clauses.push(tallyho.Clause { field: "body", kind: "raw_term", text: word.clone() })
-    }
-    let page = tallyho.search(index, query)?
-    let best: Option<tallyho.PassageChunk> = .None
-    let matches: u64 = 1
-    for row in page.hits {
-        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { break }
-        let doc = tallyho.get_typed(index, row.id)?
-        let .Some(user) = user_fragment(doc, hit.library)? else { continue }
-        if user.source != hit.source || user.passage.ordinal >= end { fail .Corrupt }
-        let count = overlap(words, user.passage.text)?
-        if count <= matches { continue }
-        matches = count
-        best = .Some(move user.passage)
-        if count == words.len() { break }
-    }
-    if best is .Some(p) {
-        if hit.other_passage is .Some(other) && other.ordinal == p.ordinal { return .None }
-        if hit.second_match is .Some(other) && other.passage.ordinal == p.ordinal { return .None }
-        if (hit.before.any { other => other.ordinal == p.ordinal }) { return .None }
-    }
-    move best
-}
-
 priv struct Publication { generation: u64, current: std.sys.Stat }
-
-priv fn has_reply(hit: Match) -> bool {
-    hit.passage.ordinal > 0 && hit.passage.parts.any { part => part.role == "assistant" }
-}
-
-priv fn add_earlier(index: tallyho.Index, mut results: Results, name: str, terms: Set<str>, deadline: u64)
-    fails { tallyho.Error } {
-    for hit in mut results.hits {
-        if hit.library != name || !has_reply(hit) { continue }
-        if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { return }
-        hit.earlier_user = earlier_user(index, hit, terms, deadline) catch {
-            tallyho.Error.Limit => .None,
-            e => fail e,
-        }
-    }
-}
 
 priv fn suggest(lib: Library, query: str, encoder: Encoder) -> Results
     needs { std.sys.Fs, http.Client } fails { tallyho.Error, EncoderError } {
@@ -411,10 +358,12 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         out.hits.push(move hit)
     }
     if enrich {
+        let deadline = lookback_deadline(context.deadline)
         // Only enrich the final five. Reuse the daemon's exact snapshot.
         // A multi-collection CLI search keeps one index open at a time:
         // reopen only winning collections and skip a changed generation.
         for item in lib.sources {
+            if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { break }
             if !(out.hits.any { h => h.library == item.name && has_reply(h) }) { continue }
             if reopen {
                 let .Some(prior) = publications.get_view(item.name) else { continue }
@@ -427,12 +376,12 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
                 defer tallyho.close(move index)
                 if tallyho.stats(index).generation == prior.generation &&
                    (try std.sys.Fs.stat(path)).ok() == .Some(prior.current) {
-                    add_earlier(index, mut out, item.name, earlier, context.deadline)?
+                    add_earlier(index, mut out, item.name, earlier, explore, deadline)?
                 }
             } else {
                 for reader in readers {
                     if reader.root == item.cache {
-                        add_earlier(reader.index, mut out, item.name, earlier, context.deadline)?
+                        add_earlier(reader.index, mut out, item.name, earlier, explore, deadline)?
                         break
                     }
                 }
