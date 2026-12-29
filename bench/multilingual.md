@@ -21,7 +21,8 @@ a single collection the same count went from 382 to 383.
 [LoCoMo](#locomo) · [LongMemEval](#longmemeval) · [Cosine](#when-does-cosine-alone-help) ·
 [Fictional cases](#fictional-conversations) · [Notes](#short-notes) ·
 [Multiple collections](#multiple-collections) · [Current engine](#direct-comparison-across-eight-collections) ·
-[Filtered results](#replacing-a-hidden-result) · [Timings](#warm-search-times) · [Reproduce](#reproduce)
+[Filtered results](#replacing-a-hidden-result) · [One more source](#asking-for-one-more-source) ·
+[Timings](#warm-search-times) · [Reproduce](#reproduce)
 
 ## How to read the results
 
@@ -690,7 +691,74 @@ pages. On LongMemEval it helped on one exploration page at `1:1`.
 
 A reserve adds text even when the client won't need it. We estimated
 about **20%** more JSON by serializing the hits with and without the
-reserve on both datasets. The plugin sends only the hits it keeps.
+reserve on both datasets. By default the plugin sends only the hits
+it keeps.
+
+### Asking for one more source
+
+Even with all five hits visible, the [OpenCode plugin](../plugin/README.md#tools)
+can show one more source. Call `memory_explore` with `mode: "hybrid"`
+and `includeReserve: true`. An unused `reserve` appears alongside `hits`
+when available. The five ranked hits and the match count stay the same.
+
+We used all 50 [replacement test settings](#reproducing-the-replacement-tests)
+without hiding a source. The arrows show how many queries covered
+**all** labeled sessions or message IDs before and after adding the
+extra source. Questions recur across settings. Rejected queries count
+as misses.
+
+| Dataset | Encoder | Weights | Queries | Reserve available | All sources | All messages |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| LongMemEval | Gemma | `1:1` | 3,771 | 3,753 | 3,505 → 3,565 | 2,484 → 2,491 |
+| LongMemEval | Gemma | `1:8` | 3,771 | 3,753 | 3,504 → 3,564 | 2,492 → 2,499 |
+| LoCoMo | Both | Both | 41,504 | 41,376 | 23,031 → 24,420 | 19,631 → 20,665 |
+
+On LongMemEval the extra source completed 60 sets of sessions per
+weight, but only seven sets of message IDs.
+
+The option was unavailable during the [reader experiment](agent-recall.md#twelve-more-projects).
+We later replayed its 48 first searches on the same 38 chats split
+across eight collections. With EmbeddingGemma 2, the latest user
+message was visible in **44 of 48** queries with or without the extra
+source. All four misses concerned the same revised decision. This held
+at `1:1` and `1:8` with seeds `a`, `b` and `c`.
+
+In a separate replay, the [Bun test host](../tests/host.ts) ran the
+plugin handlers over a socket with a fresh session ID. Across 48,882
+successful pairs of requests, the largest response grew from 29,671
+to 35,431 bytes including the warning. All fit under OpenCode's
+[default 50 KiB limit](https://github.com/anomalyco/opencode/blob/e78283a2217c8c7501c5b45a4687ab1781f8e8c2/packages/core/src/tool-output.ts#L14-L15).
+Other archives or lower client limits can still cause truncation.
+
+#### Would a reader ask for it?
+
+We gave a stateless GPT-6.3 Astra Fast reader a question, its first
+hybrid search result and the plugin's tool descriptions and input
+schemas. The schema describes `includeReserve`. We asked for one next
+action, then repeated each case in a fresh call with [one sentence from
+the plugin guide](../plugin/README.md#tools) added to the instructions:
+“If the five hits miss the user's words, call `memory_explore` with
+`mode: "hybrid"` and `includeReserve: true`.”
+
+We chose 18 cases from **three** LoCoMo histories. Each had one labeled
+user message. We hid the labels from the reader and ran its chosen calls.
+Each bullet gives the results **without → with** the extra instruction:
+
+- **Only the extra source had the target session.** The reader requested
+  it **0 → 6** times out of six. The next response showed the labeled
+  message **1 → 6** times. We chose these cases because requesting the
+  extra source would work.
+- **Neither the five hits nor the extra source had the session.** The
+  reader requested the extra source **0 → 4** times out of six. The
+  next response showed the message **1 → 0** times.
+- **The message was already visible.** Neither run requested the extra
+  source. Both opened the labeled message with `context` in five of six
+  cases.
+
+The 18 next responses totaled **28,628 → 97,146 bytes** of JSON. This
+includes the different actions the reader chose. It doesn't isolate
+the cost of `reserve`. The pilot measures one decision on selected
+cases. It can't estimate live demand or tell us how the advice changed.
 
 ### A private archive
 
@@ -717,9 +785,9 @@ three times at `1:1` and four times at `1:8`. The unfiltered top five
 and the ordinary next candidate both missed it every time.
 
 The French queries left no vacancies. At both weights, the reserve
-contained the two missing matches, but the plugin kept the full page.
-An earlier experiment replaced the fifth hit and recovered both.
-We dropped that rule because
+contained the two missing matches. By default the plugin kept the
+full page. An earlier experiment replaced the fifth hit and recovered
+both. We dropped that rule because
 [it lost evidence on public histories](#what-did-the-fifth-slot-contribute).
 
 We also gave the plugin a fresh session ID and ran it through the CLI.
@@ -730,6 +798,22 @@ and four times with cosine. Neither showed the **message** in search.
 Exploration exposed it once with each method. On the four original
 French queries, keyword search showed the message all four times.
 Both engines gave these results.
+
+We then [requested the extra source](#asking-for-one-more-source) on
+the eight original queries in a fresh chat. Each count is the number
+of queries that exposed the original **message**, out of four.
+
+| Weights | English, default → expanded | French, default → expanded |
+| --- | ---: | ---: |
+| `1:1` | 0 → 3 | 2 → 4 |
+| `1:8` | 0 → 4 | 2 → 4 |
+| `2:1` | 0 → 0 | 4 → 4 |
+
+The CLI and socket agreed. When the plugin filtered out the chat that
+prompted the search, it had already used the reserve on the English
+queries. Those scores stayed at 3 and 4 for `1:1` and `1:8`. French
+scores still rose from 2 to 4. All eight queries concern the same
+development example.
 
 For a second check, we added two collections of fictional conversations
 to the eleven indexes. We ran 276 probes, filtering the active chat
@@ -896,6 +980,18 @@ and repeat the first `earlier.ts` commands with `--collections 8` and
 the specified question and history languages. Keep `--baseline "$old"`,
 use the default seed and search each history separately.
 
+### Reproducing the replacement tests
+
+For [unfiltered exploration](#asking-for-one-more-source), use the
+18 LongMemEval and 32 LoCoMo settings below. You can omit `--baseline`
+for this table. Inspect `current["explore-hybrid"]` in each report.
+When you request more than one collection, `reserveOffered` counts
+pages with an extra source. Compare `sourceAll` with `expandedSourceAll`
+and `enrichedComplete` with `expandedMessageAll`. Use `n` as the
+denominator, even when a query was rejected or only one partition had
+data. `expandedSourceAny` and `expandedMessageAny` count pages with
+at least one match.
+
 With more than one nonempty collection, `filterable` counts hybrid
 pages with a non-target to hide. `filled` counts successful replacements.
 `filteredSources` and `filledSources` count pages covering every target
@@ -909,7 +1005,35 @@ counts the UTF-8 bytes of the reserialized `{"hits":[…]}` object.
 `reserveBytes` counts the extra bytes with `reserve` included, whether
 or not a client needs it. Sum each across the runs before dividing
 `reserveBytes` by `hitsBytes` to estimate the overhead. This excludes
-error responses and transport framing.
+error responses, transport framing and the plugin's warning.
+
+To check the largest plugin response separately, use the socket
+passed to the [`withIndex` callback](capture.ts) in [the replay](earlier.ts).
+Register the handlers with `await manual({ socket, hybridSocket: socket })`
+from [the test host](../tests/host.ts). Call `memory_explore.execute`
+twice per accepted query in hybrid mode, first with the default input
+and then with `includeReserve: true`. Use a session ID absent from the
+index and compare the maxima of `Buffer.byteLength(result.content)`.
+
+For the [reader pilot](#would-a-reader-ask-for-it), use EmbeddingGemma 2,
+`1:8`, eight collections and seed `a`. Search the second through fourth
+evaluation histories separately, with English questions on Chinese
+histories and vice versa. For each history and direction, take the
+first question in dataset order for each of the three conditions.
+Require one labeled message, written by speaker A, five hits and an
+available reserve.
+For the first condition, require that the reserve shows the full labeled
+message. For the third, require the full message in both search and
+ordinary exploration. The 18 cases cover 12 underlying question
+positions. We selected the six cases where the reserve also lacked the
+labeled session after testing the other two groups.
+
+Use the question verbatim for `memory_search`. Give the reader the
+question, call and result. Ask it to answer if the evidence suffices or
+choose a tool and its arguments. Keep the two sets of instructions
+separate. Run the chosen actions and check the message ID, user role
+and exact text in the next response. We checked the same responses
+with the plugin in isolated OpenCode 2.6.7 and 2.7.0 hosts.
 
 To isolate the [choice of replacement](#replacing-a-hidden-result),
 build a control from the [same revision](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
@@ -943,6 +1067,8 @@ For the LoCoMo replacement test, pass `--baseline "$control"` and
 `--collections 8` to the LoCoMo command above. Run the four combinations
 of English and Chinese questions and histories with each encoder and
 weight, once with `--pool` and once without it. Keep the default seed.
+
+### Comparing languages and search modes
 
 To compare languages on one engine, replace `--baseline "$old"` with
 `--compare-original` and pass `--questions FILE`. Here `baseline`
