@@ -6,8 +6,8 @@ import { dirname, join } from "node:path"
 import { candidates, replayEncoder, withIndex } from "../bench/capture"
 import { controlled, firstPage, ftsQuery } from "../bench/controlled"
 import { LookupError } from "../plugin/lookup"
-import { changes, conversation, filteredEvidence, manualEvidence, partition, pool, primaryDigest, replacementChanges,
-  sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
+import { changes, conversation, filteredEvidence, manualEvidence, pageBytes, partition, pool, primaryDigest,
+  replacementChanges, sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
 import { alignTranslations } from "../bench/translations"
 import { checkDialogs, verifyCapture } from "../bench/locomo-data"
 import { chooseSource, distinctQuestions, selectionChange } from "../bench/compare"
@@ -205,16 +205,34 @@ test("a reserve counts only on pages with a non-target to filter", () => {
   expect(page).toHaveLength(2)
 })
 
+test("reserve overhead counts the optional field and its UTF-8 content even without a vacancy", () => {
+  const hits = [{ library: "chat", source: "one", passage: { parts: [] } }]
+  const reserve = { ...hits[0], source: "été" }
+  const hitsBytes = Buffer.byteLength(JSON.stringify({ hits }))
+  expect(pageBytes(hits)).toEqual({ hitsBytes, reserveBytes: 0 })
+  expect(pageBytes(hits, reserve)).toEqual({
+    hitsBytes, reserveBytes: Buffer.byteLength(`,"reserve":${JSON.stringify(reserve)}`),
+  })
+})
+
 test("paired replacements separate gains and losses and skip changed primary pages", () => {
   const miss = { page: "same", sources: 0, messages: 0 }
-  const session = { ...miss, sources: 1 }
+  const session = { ...miss, choice: "one", sources: 1 }
   const complete = { ...session, messages: 1 }
   const before = [miss, session, miss, undefined, complete]
   const after = [complete, miss, { ...complete, page: "another" }, complete, undefined]
   expect(replacementChanges(before, after)).toEqual({
-    comparable: 2, sources: { gains: 1, losses: 1 }, messages: { gains: 1, losses: 0 },
+    comparable: 2, changedChoice: 2, sources: { gains: 1, losses: 1 }, messages: { gains: 1, losses: 0 },
   })
   expect(() => replacementChanges(before, after.slice(1))).toThrow("Unpaired")
+})
+
+test("the replacement can change without changing coverage and vice versa", () => {
+  const a = { page: "same", choice: "one", sources: 1, messages: 0 }
+  const b = { ...a, choice: "two" }
+  expect(replacementChanges([a, b], [b, { ...b, messages: 1 }])).toEqual({
+    comparable: 2, changedChoice: 1, sources: { gains: 0, losses: 0 }, messages: { gains: 1, losses: 0 },
+  })
 })
 
 test("translated questions align by id, carry original labels and exclude unchanged controls", () => {

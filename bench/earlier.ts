@@ -94,7 +94,7 @@ const lexical = ["find", "explore-all"] as const
 const commands = ["find", "find-hybrid", "explore-all", "explore-hybrid"] as const
 type Command = typeof commands[number]
 type Measure = "primary" | "enriched" | "enrichedComplete" | "sourceFirst" | "sourceAny" | "sourceAll"
-type Replacement = { page: string; sources: number; messages: number }
+type Replacement = { page: string; choice?: string; sources: number; messages: number }
 type Outcome = { first: boolean; digest: string; order: string; replacement?: Replacement } & Record<Measure, number>
 type Run = {
   binary: string
@@ -225,9 +225,18 @@ export function sourceEvidence(hits: { source: string }[], gold: string[], sourc
   }
 }
 
+type Positioned = Hit & { library: string; source: string }
+
+// Measure the extra JSON even on pages where the client keeps every hit.
+// Count UTF-8 bytes after reserialization, excluding transport framing.
+export function pageBytes(hits: Positioned[], reserve?: Positioned) {
+  const hitsBytes = Buffer.byteLength(JSON.stringify({ hits }))
+  const reserveBytes = reserve ? Buffer.byteLength(JSON.stringify({ hits, reserve })) - hitsBytes : 0
+  return { hitsBytes, reserveBytes }
+}
+
 // Simulate a client hiding one unrelated source. Never feed labels to
 // the ranker or count a reserve as part of the unfiltered top five.
-type Positioned = Hit & { library: string; source: string }
 export function filteredEvidence(hits: Positioned[], reserve: Positioned | undefined, gold: string[], sources: Map<string, string>) {
   if (reserve && hits.some(h => h.library === reserve.library && h.source === reserve.source)) throw Error("Duplicate reserve")
   const targets = new Set(gold.map(id => sources.get(id)))
@@ -249,11 +258,12 @@ export function filteredEvidence(hits: Positioned[], reserve: Positioned | undef
 // is identical. A change to a ranked hit belongs in the primary metrics.
 export function replacementChanges(before: (Replacement | undefined)[], after: (Replacement | undefined)[]) {
   if (before.length !== after.length) throw Error("Unpaired replacements")
-  const delta = { comparable: 0, sources: { gains: 0, losses: 0 }, messages: { gains: 0, losses: 0 } }
+  const delta = { comparable: 0, changedChoice: 0, sources: { gains: 0, losses: 0 }, messages: { gains: 0, losses: 0 } }
   for (const [i, a] of before.entries()) {
     const b = after[i]
     if (!a || !b || a.page !== b.page) continue
     delta.comparable++
+    if (a.choice !== b.choice) delta.changedChoice++
     for (const k of ["sources", "messages"] as const) {
       if (a[k] < b[k]) delta[k].gains++
       if (a[k] > b[k]) delta[k].losses++
@@ -328,6 +338,8 @@ async function replay(binary: string, data: History[], options: Options) {
           const counts = totals[command] ??= { n: 0, distinct: 0, rejected: 0 }
           counts.n++
           if (first) counts.distinct++
+          const hybrid = command.endsWith("-hybrid")
+          const multiple = hybrid && collections && collections.length > 1
           let result: (Hit & CitedHit & { score: number })[]
           let reserve: (Hit & CitedHit) | undefined
           try {
@@ -337,6 +349,11 @@ async function replay(binary: string, data: History[], options: Options) {
             reserve = page.reserve
             const samples = times[command] ??= []
             samples.push(performance.now() - start)
+            if (multiple) {
+              const { hitsBytes, reserveBytes } = pageBytes(result, reserve)
+              counts.hitsBytes = (counts.hitsBytes ?? 0) + hitsBytes
+              counts.reserveBytes = (counts.reserveBytes ?? 0) + reserveBytes
+            }
           } catch (error) {
             // Count rejected queries as misses. Abort on infrastructure errors.
             if (!(error instanceof LookupError) || error.code !== "invalid_query") throw error
@@ -344,15 +361,15 @@ async function replay(binary: string, data: History[], options: Options) {
             result = []
           }
           const order = JSON.stringify(result.map(h => [h.library, h.source]))
-          const hybrid = command.endsWith("-hybrid")
           let replacement: Replacement | undefined
-          if (hybrid && collections && collections.length > 1) {
+          if (multiple) {
             counts.tiedLeaders = (counts.tiedLeaders ?? 0) + Number(tiedLeaders(result))
             const filtered = filteredEvidence(result, reserve, evidence, sources)
             for (const [k, n] of Object.entries(filtered)) counts[k] = (counts[k] ?? 0) + n
             if (filtered.filterable) {
               replacement = {
                 page: createHash("sha256").update(JSON.stringify(result)).digest("hex"),
+                choice: filtered.filled && reserve ? JSON.stringify([reserve.library, reserve.source]) : undefined,
                 sources: filtered.filledSources, messages: filtered.filledMessages,
               }
             }
