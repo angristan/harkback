@@ -182,9 +182,66 @@ losses were 16/18 against ICM and 32/15 against MemPalace. These
 comparisons use the [published rankings](#comparisons-on-the-same-questions)
 with their original encoders.
 
+### Can one session help find another?
+
+In a [controlled experiment](score.blood), using the highest-ranked
+session to score the others recovered six more complete sets on the
+205 English evaluation questions. On the Chinese versions,
+it gained ten sets and lost one. Both comparisons use **related**
+against its starting method, **passage + terms**.
+
+Each score counts questions with **all** the labeled sessions in the
+first five. We used the same English user text, 32,000-byte cap and
+encoder as above and built both binaries with Blood 0.0.28.
+
+| Questions | Count | Manual `1:1` | Passage + terms | Whole + terms | Related | Expanded |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English, development | 214 | 193 | 189 | 195 | 196 | 196 |
+| English, evaluation | 205 | 184 | 182 | 187 | 188 | 188 |
+| Chinese, development | 214 | 185 | 189 | 191 | 191 | 190 |
+| Chinese, evaluation | 205 | 175 | 179 | 183 | 188 | 181 |
+
+We [grouped questions](longmemeval.ts) that share any labeled user
+text, including indirect links. For each of the 405 groups we hashed
+the smallest question ID with SHA-256. An even first big-endian 32-bit
+word assigned the group to development. We fixed the two feedback
+methods before scoring them on the evaluation questions. Earlier
+benchmarks had already used the full dataset.
+
+**Passage + terms** adds the best passage cosine to the sum of the
+weights of distinct query terms present anywhere in the session. A term
+in `d` of `N` nonblank sessions weighs `ln((N + 0.5) / (d + 0.5))`.
+We scale the two scores separately to 0–1 within that history. The
+**whole + terms** method uses whole-session cosine instead. Both feedback
+methods start from **passage + terms** and use its top session once:
+
+- **Related** adds the cosine between each whole-session vector and
+  the leader's vector.
+- **Expanded** takes terms from the leader that appear in another
+  session and are absent from the query. It picks the rarest first,
+  up to the number of distinct query terms. Each session gets the
+  weight of the selected terms it contains, divided by the greater
+  of one and the total query weight.
+
+Against manual `1:1`, **related** gained four complete sets and lost
+none on English evaluation questions. One gain came from a rejected
+manual query. On Chinese evaluation questions it gained 14 and lost one.
+The advantage over **whole + terms** was smaller: two gains and one
+loss in English, nine gains and four losses in Chinese.
+
+Across both English splits, related found all required sessions on
+105/121 multi-session questions and expanded on 107/121. Both reached
+384/419 overall, below [Hotmemory's published 397/419](#comparisons-on-the-same-questions).
+
+The experiment has every candidate in memory. Related also needs a
+vector for every whole session. Neither feedback method runs in the
+CLI or daemon. These scores say nothing about which messages were
+visible or whether an agent answered correctly.
+
 ### Ranking setup
 
-We used Blood 0.0.26 (`--release --opt 3`) and the [pinned Tallyho library](../docs/build.md#build-the-cli).
+The original comparisons used Blood 0.0.26 (`--release --opt 3`) and
+the [pinned Tallyho library](../docs/build.md#build-the-cli).
 The [literal-term ranker](capture.blood) for LongMemEval and MSBench
 compares BM25, exact cosine and reciprocal rank fusion with the default
 `1:1` and a vector-heavy `1:8` weighting. Within each method, the best
@@ -588,6 +645,13 @@ Add `--original` to repeat exactly that subset in English.
 bun bench/longmemeval.ts --controlled --whole-bytes 32000 --manual "$h" \
   "$capture" 9932 "$long" session
 ```
+
+For [session feedback](#can-one-session-help-find-another), add
+`--feedback` to that command and run once with `--fold dev` and once
+with `--fold test`. The `relatedVs` and `expandedVs` entries report
+paired gains and losses. `manualBalanced` is the manual `1:1` run.
+`bench/earlier.ts` accepts the same folds for full conversations with
+user labels. Omit `--fold` for the separate `--all-roles` check.
 
 For the session-order check, use the same command with a local copy
 of the driver. After `longMemEval` verifies the file, pair each session
