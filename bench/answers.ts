@@ -58,6 +58,7 @@ async function find(lookup: Lookup, mode: Mode, expand: boolean, question: strin
 export function measure(lookup: Lookup, snapshot: Snapshot, all: boolean) {
   const { history, sessions } = snapshot
   const messages = originals(sessions)
+  const positions = new Map(sessions.map((s, i) => [s.id, i + 1]))
   const read = firstPage(lookup, messages)
   return async (p: Probe, question: string, save?: Capture[], mode: Mode = "hybrid") => {
     const search = await find(lookup, mode, false, question)
@@ -68,6 +69,11 @@ export function measure(lookup: Lookup, snapshot: Snapshot, all: boolean) {
       throw Error("Incomplete semantic comparison")
     }
     const order = search.hits.map(h => h.source)
+    const ranks = order.map(id => {
+      const position = positions.get(id)
+      if (!position) throw Error("Unknown ranked source")
+      return position
+    })
     const start = search.hits.length ? await read(search.hits[0], "start") : undefined
     const initial = visibleRanges(messages, search.hits)
     const fromStart = visibleRanges(messages, search.hits, start ? [start.page] : [])
@@ -79,7 +85,7 @@ export function measure(lookup: Lookup, snapshot: Snapshot, all: boolean) {
       save.push({ history, index: p.index, order, search: spans(initial), expanded: spans(expanded) })
     }
     return {
-      history, index: p.index, category: p.category, rejected: search.rejected,
+      history, index: p.index, category: p.category, rejected: search.rejected, ranks,
       first: p.sources.includes(order[0]), any: p.sources.some(id => order.includes(id)),
       all: p.sources.every(id => order.includes(id)), multiple: p.sources.length > 1, eligible: !!p.spans.length,
       search: score(initial, search.cost), start: score(fromStart, start?.bytes ?? 0),
@@ -117,7 +123,9 @@ export function summarize(rows: Row[]) {
 
 const abstain = (r: Row) => r.category.startsWith("Abstention,")
 
-function report(rows: Row[], dataset: Dataset) {
+// Match on (history, index) across question languages and weights.
+// The optional rows contain only positive cases and no source text or IDs.
+export function report(rows: Row[], dataset: Dataset, detail: "summary" | "cases" = "summary") {
   const main = rows.filter(r => !abstain(r))
   const histories = [...Map.groupBy(main, r => r.history)].map(([history, group]) => {
     const { n, rejected, all, eligible, search, start, expanded, both } = summarize(group)
@@ -133,6 +141,10 @@ function report(rows: Row[], dataset: Dataset) {
     return [key, { n, eligible, search: search.visible, start: start.visible, expanded: expanded.visible, both }]
   }))
   return { ...summarize(main), strata, location, histories,
+    ...detail === "cases" && { cases: main.map(r => ({
+      history: r.history, index: r.index, ranks: r.rejected ? null : r.ranks, all: r.all, eligible: r.eligible,
+      search: r.search.visible, start: r.start.visible, expanded: r.expanded.visible,
+    })) },
     ...rows.length > main.length && { abstain: summarize(rows.filter(abstain)) } }
 }
 
@@ -165,7 +177,7 @@ function retries(rows: Trial[]) {
 }
 
 export async function replay(binary: string, encoder: string, dataset: Dataset, data: Snapshot[],
-  weights: "1:1" | "1:8", save?: Capture[], retry = false) {
+  weights: "1:1" | "1:8", save?: Capture[], retry = false, detail: "summary" | "cases" = "summary") {
   const local: Trial[] = [], cross: Trial[] = []
   for (const snapshot of data) {
     await withIndex(binary, encoder, root => ({ collections: indexes(root, snapshot.sessions, 1), weights }),
@@ -179,16 +191,17 @@ export async function replay(binary: string, encoder: string, dataset: Dataset, 
       })
   }
   const results = (rows: Trial[]) => ({
-    ...report(rows.map(r => r.initial), dataset), ...retry && { afterRejection: retries(rows) },
+    ...report(rows.map(r => r.initial), dataset, detail), ...retry && { afterRejection: retries(rows) },
   })
   return { dataset, weights, local: results(local), ...cross.length && { cross: results(cross) } }
 }
 
 if (import.meta.main) {
-  const { positionals, values: { weights, save, "retry-rejected": retry } } = parseArgs({
+  const { positionals, values: { weights, save, cases, "retry-rejected": retry } } = parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true,
     options: {
       weights: { type: "string", default: "1:1" }, save: { type: "string" }, "retry-rejected": { type: "boolean" },
+      cases: { type: "boolean" },
     },
   })
   const [binary, encoder, dataset, first, second] = positionals
@@ -196,12 +209,13 @@ if (import.meta.main) {
   if ((!bilingual && dataset !== "friends" && dataset !== "locomo") || positionals.length !== (bilingual ? 5 : 4) ||
       (weights !== "1:1" && weights !== "1:8") || (save && (dataset === "friends" || weights !== "1:1"))) {
     throw Error("Expected CLI ENCODER (ru|en RU.json EN.json | friends FILE | locomo FILE) " +
-      "[--weights 1:1|1:8] [--save FILE] [--retry-rejected]")
+      "[--weights 1:1|1:8] [--save FILE] [--retry-rejected] [--cases]")
   }
   const data = bilingual ? await rumba(first, second, dataset)
     : dataset === "friends" ? await friends(first) : await dialogues(first)
   const rows: Capture[] = []
-  const result = await replay(binary, encoder, dataset, data, weights, save ? rows : undefined, retry)
+  const result = await replay(binary, encoder, dataset, data, weights, save ? rows : undefined, retry,
+    cases ? "cases" : "summary")
   if (save) writeFileSync(save, JSON.stringify({ dataset, weights, rows }), { flag: "wx", mode: 0o600 })
   console.log(JSON.stringify(result))
 }

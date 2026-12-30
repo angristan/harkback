@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { annotation, asOf, occurrences } from "../bench/answer-data"
-import { comparison, measure, summarize, visibility, type Capture } from "../bench/answers"
+import { comparison, measure, report, summarize, visibility, type Capture } from "../bench/answers"
 import { originals, visibleRanges, type EvidenceHit } from "../bench/evidence"
 import { LookupError } from "../plugin/lookup"
 
@@ -14,6 +14,8 @@ const hit: EvidenceHit = { library: "lib", source: "s", passage: last, earlier_u
 const target = { id: "a", start: 0, end: 10 }
 const probe = { index: 4, question: "q", category: "4", answer: "é前後é", sources: ["s"], spans: [target] }
 const snapshot = { history: 3, sessions: [session], probes: [probe] }
+const page = { library: "lib", source: "s", messages: session.messages.map(({ id, user, text }) =>
+  ({ id, text, role: user ? "user" : "assistant", start: 0, end: Buffer.byteLength(text) })) }
 
 test("visible spans merge adjacent and nested fragments without filling a gap or mutating a hit", () => {
   const a = visibleRanges(originalsByID, [hit, hit])
@@ -72,8 +74,6 @@ test("only sessions available at question time are searchable, even when the que
 })
 
 test("search, reading and exploration pay for their own responses and exclude the reserve", async () => {
-  const page = { library: "lib", source: "s", messages: session.messages.map(({ id, user, text }) =>
-    ({ id, text, role: user ? "user" : "assistant", start: 0, end: Buffer.byteLength(text) })) }
   const run = measure(async command => command === "read" ? page : { hits: [hit], reserve: { ...hit, source: "t" } },
     snapshot, true)
   const save: Capture[] = []
@@ -99,6 +99,29 @@ test("ranking changes, encoder failures and one-sided rejections stop the paired
   await expect(run("invalid_query")).rejects.toThrow("Inconsistent")
   const altered = measure(async command => ({ hits: command === "find-hybrid" ? [hit] : [] }), snapshot, true)
   await expect(altered(probe, "q")).rejects.toThrow("order")
+  const unknown = measure(async () => ({ hits: [{ ...hit, source: "unindexed" }] }), snapshot, true)
+  await expect(unknown(probe, "q")).rejects.toThrow("Unknown ranked source")
+})
+
+test("paired reports expose only positions and outcomes, separating rejections from empty rankings", async () => {
+  const sessions = [{ id: "another", title: "", messages: [{ id: "c", user: true, text: "other" }] }, session]
+  const run = measure(async (command, [q]) => {
+    if (command === "read") return page
+    if (q === "bad") throw new LookupError("invalid_query")
+    return { hits: q === "q" ? [hit] : [] }
+  }, { ...snapshot, sessions }, true)
+  const rows = [
+    await run(probe, "q"), await run({ ...probe, index: 6 }, "bad"), await run({ ...probe, index: 7 }, "empty"),
+    await run({ ...probe, index: 8, category: "Abstention, single" }, "q"),
+  ]
+  const { cases, ...summary } = report(rows, "en", "cases")
+  expect(summary).toEqual(report(rows, "en"))
+  expect(summary.abstain?.n).toBe(1)
+  expect(cases).toEqual([
+    { history: 3, index: 4, ranks: [2], all: true, eligible: true, search: false, start: true, expanded: false },
+    { history: 3, index: 6, ranks: null, all: false, eligible: true, search: false, start: false, expanded: false },
+    { history: 3, index: 7, ranks: [], all: false, eligible: true, search: false, start: false, expanded: false },
+  ])
 })
 
 test("retries keep the rejected question unchanged and the reader capture empty", async () => {
@@ -106,8 +129,7 @@ test("retries keep the rejected question unchanged and the reader capture empty"
   const saved: Capture[] = []
   const run = comparison(async (command, args) => {
     calls.push([command, ...args])
-    if (command === "read") return { library: "lib", source: "s", messages: session.messages.map(({ id, user, text }) =>
-      ({ id, text, role: user ? "user" : "assistant", start: 0, end: Buffer.byteLength(text) })) }
+    if (command === "read") return page
     throw new LookupError("invalid_query")
   }, snapshot, true, { encoder: "9932", cli: async (command, args) => {
     calls.push([command, ...args])

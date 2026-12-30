@@ -142,6 +142,14 @@ the last four count visibility, with `both` the intersection of `start`
 and `expanded`. `location` uses labels to split single-source hits by
 rank. The reader never sees this split.
 
+Add `--cases` to include one row per answerable question in `local.cases`
+and, for RUMBA, `cross.cases`. Match runs on `(history, index)`, both
+zero-based. `ranks` lists one-based session or scene positions in the
+order returned. A rejection gives `null`, an empty result `[]`. The
+remaining flags record complete source coverage (`all`), whether a
+target span exists (`eligible`) and visibility after each action. These
+rows always describe the original hybrid search.
+
 For a separate diagnostic, add `--retry-rejected` to the `1:1` runs.
 On `invalid_query` only, replay the identical question by keyword and
 with `--semantic`. The latter passes the public question on the CLI.
