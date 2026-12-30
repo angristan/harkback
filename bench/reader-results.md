@@ -162,6 +162,14 @@ for **65/70** Russian and **69/73** English rejections. Keyword search
 recovered 33 and 28. We kept the original misses in all hybrid scores
 and reader inputs.
 
+In a [post hoc check](answers.md#check-the-published-numbers), we kept
+each accepted hybrid ranking and used the semantic ranking only for the
+286 rejections in 5,552 searches per weight. The number of pairs that
+succeeded in all four combinations rose from 857 to 928 at `1:1` and
+from 967 to **1,037** at `1:8`. Against semantic search alone (1,026),
+`1:8` with retries gained 19 pairs and lost eight. We didn't test
+reader answers after retries.
+
 The ordering changes on other data. On LoCoMo, `1:1` found all
 labeled sessions 973 times, keyword search 942, `1:8` 849 and semantic search
 805. On FriendsQA, semantic search found 14 more correct scenes than

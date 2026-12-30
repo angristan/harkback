@@ -183,10 +183,14 @@ the two [pinned files](#independent-checks). Each row begins with a
 zero-based history and question index. The remaining columns follow
 `methods` in `history language/question language/search mode` order.
 Session positions start at one. Both languages share the same labels
-after the exclusion above. The last four rows require every labeled
-session in **all four** combinations of history and question language.
-Each gives the total, then the subset where hybrid search accepted
-both questions. The two hybrid weights had identical rejections.
+after the exclusion above. For each method, the four-way total counts
+pairs where **all four** searches found every labeled session. The next
+count restricts that total to pairs that hybrid search accepted in both
+languages. The two weights had identical rejections.
+
+The final two lines compare manual retries with semantic search alone.
+Only a rejection (`null`) triggers a retry. The calculation keeps empty
+results (`[]`) and any accepted ranking for the other language.
 
 ```bash
 bun -e '
@@ -200,7 +204,8 @@ bun -e '
       if (!p.category.startsWith("Abstention,")) targets.set(`${history}/${p.index}`, p.sources)
     }
   }
-  const counts = methods.map(method => ({ method, rejected: 0, first: 0, any: 0 }))
+  const counts = methods.map(method => ({ method, first: 0, any: 0 }))
+  const rejected = methods.map(() => new Set())
   const complete = methods.map(() => new Set()), accepted = new Set()
   for (const [h, i, ...ranks] of rows) {
     const key = `${h}/${i}`, gold = targets.get(key)
@@ -208,19 +213,34 @@ bun -e '
     if (ranks.every((list, j) => !methods[j].endsWith("/1:1") || list !== null)) accepted.add(key)
     ranks.forEach((list, j) => {
       const found = (list ?? []).map(n => `session_${n}`), r = counts[j]
-      r.rejected += Number(list === null)
+      if (list === null) rejected[j].add(key)
       r.first += Number(gold.includes(found[0]))
       r.any += Number(gold.some(s => found.includes(s)))
       if (gold.every(s => found.includes(s))) complete[j].add(key)
     })
   }
   assert.equal(targets.size, 0)
-  console.table(counts.map((row, j) => ({ ...row, all: complete[j].size })))
+  console.table(counts.map((row, j) => ({
+    ...row, rejected: rejected[j].size, all: complete[j].size,
+  })))
   console.log("Accepted in both languages:", accepted.size)
   const groups = Map.groupBy(methods.keys(), j => methods[j].split("/")[2])
+  const common = sets => sets.reduce((a, b) => a.intersection(b))
   for (const [mode, cols] of groups) {
-    const shared = cols.map(j => complete[j]).reduce((a, b) => a.intersection(b))
+    const shared = common(cols.map(j => complete[j]))
     console.log(mode, shared.size, "overall,", shared.intersection(accepted).size, "among accepted")
+  }
+  const semantic = common(groups.get("semantic").map(j => complete[j]))
+  for (const mode of ["1:1", "1:8"]) {
+    const cols = groups.get(mode)
+    const retried = common(cols.map(j => {
+      const k = methods.indexOf(methods[j].replace(mode, "semantic"))
+      return complete[j].union(rejected[j].intersection(complete[k]))
+    }))
+    const retries = cols.reduce((n, j) => n + rejected[j].size, 0)
+    const gains = retried.difference(semantic).size, losses = semantic.difference(retried).size
+    console.log(mode, retries, "retries,", retried.size, "overall,",
+      gains, "gains and", losses, "losses vs semantic")
   }
 ' "$ru" "$en"
 ```
