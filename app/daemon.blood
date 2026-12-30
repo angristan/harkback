@@ -228,7 +228,7 @@ priv fn query_thread(move work: QueryJob)
     }
     let enabled = !encoder.space.is_empty()
     let config = http.ClientFetchConfig { allow_http: enabled, allow_private_ips: enabled }
-    provide { http.DnsLookup, http.ClientFetch(config) } {
+    provide { tls.Disabled, http.DnsLookup, http.ClientFetch(config) } {
         loop {
             let ready = std.sync.wait_any(mut slot, sources, .None) catch {
                 _ => {
@@ -259,7 +259,7 @@ priv fn index_thread(move job: WatchJob)
             std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let enabled = !job.encoder.space.is_empty()
     let config = http.ClientFetchConfig { allow_http: enabled, allow_private_ips: enabled }
-    provide { http.DnsLookup, http.ClientFetch(config) } {
+    provide { tls.Disabled, http.DnsLookup, http.ClientFetch(config) } {
         watch_library(job.lib, job.seconds, job.encoder) ?? ()
         // Never leave a healthy-looking query endpoint with a dead indexer.
         std.sys.Stdio.eprintln("harkback: indexer stopped")

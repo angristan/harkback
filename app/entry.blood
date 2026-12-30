@@ -2,7 +2,8 @@ namespace harkback
 
 pub fn main() -> u8 {
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { std.os.Libc, std.sys.Host, std.sys.Threads.Live, http.DnsLookup, http.ClientFetch(config) } {
+    // The encoder accepts a loopback port and path only.
+    provide { std.os.Libc, std.sys.Host, std.sys.Threads.Live, tls.Disabled, http.DnsLookup, http.ClientFetch(config) } {
         run(std.os.args()) catch {
             SnapshotBusy {} => {
                 std.sys.Stdio.eprintln("harkback: sqlite busy")

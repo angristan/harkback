@@ -342,7 +342,7 @@ priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client 
 
 pub fn main() -> u8 {
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(config) } {
+    provide { std.sys.Host, tls.Disabled, http.DnsLookup, http.ClientFetch(config) } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "rank" {
             rank_run(args) catch {
