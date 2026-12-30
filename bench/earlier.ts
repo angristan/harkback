@@ -3,7 +3,8 @@ import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { opencode, withIndex, type Lookup, type Session } from "./capture"
-import { coverage, originals, type EvidenceHit } from "./evidence"
+import { coverage, explorationCoverage, originals, type EvidenceHit } from "./evidence"
+import { followups, readLog, type ReadLog } from "./followups"
 import { examples, longMemEval, ndcg, retrievalFold } from "./longmemeval"
 import { firstQuestion, locomo, parallelDialogs } from "./locomo-data"
 import { translatedQuestions } from "./translations"
@@ -94,11 +95,13 @@ export function manualEvidence(hits: Hit[], gold: string[], users = new Set<stri
 const lexical = ["find", "explore-all"] as const
 const commands = ["find", "find-hybrid", "explore-all", "explore-hybrid"] as const
 type Command = typeof commands[number]
-type Measure = "primary" | "enriched" | "enrichedComplete" | "wholeAll" | "sourceFirst" | "sourceAny" | "sourceAll"
+type Measure = "primary" | "enriched" | "enrichedComplete" | "wholeAll" | "combinedWholeAll"
+  | "sourceFirst" | "sourceAny" | "sourceAll"
 type Replacement = { page: string; choice?: string; sources: number; messages: number }
 type Outcome = { first: boolean; digest: string; order: string; replacement?: Replacement } & Record<Measure, number>
 type Run = {
   binary: string
+  reads: { search: ReadLog; explore: ReadLog; combined: ReadLog }
   totals: Record<string, Record<string, number>>
   byType: Record<string, Record<string, Record<string, number>>>
   outcomes: Record<string, Outcome[]>
@@ -209,7 +212,8 @@ export function conversation(row: Parameters<typeof examples>[0], allRoles = fal
 }
 
 function run(binary: string): Run {
-  return { binary, totals: {}, byType: {}, outcomes: {}, times: {} }
+  const reads = { search: readLog(), explore: readLog(), combined: readLog() }
+  return { binary, reads, totals: {}, byType: {}, outcomes: {}, times: {} }
 }
 
 export function sourceEvidence(hits: { source: string }[], gold: string[], sources: Map<string, string>) {
@@ -328,6 +332,7 @@ export function indexes(root: string, sessions: Session[], count: number, seed?:
 
 type Options = {
   encoder?: string; weights?: string; baseline?: string; compareOriginal?: boolean; verify?: boolean
+  followups?: boolean
   partitions: number; seed?: string
 }
 
@@ -351,13 +356,14 @@ async function replay(binary: string, data: History[], options: Options) {
       return { collections, weights }
     }
     await withIndex(step => runs[step].binary, encoder, prepare, async (lookup, step) => {
-      const { totals, byType, outcomes, times } = runs[step]
+      const { totals, byType, outcomes, times, reads: actions } = runs[step]
+      const measure = options.followups && followups(lookup, messages)
       const seen = new Set<string>()
       for (const { question, evidence, original, distinctKey } of questions) {
         const first = firstQuestion(seen, distinctKey ?? original ?? question)
         const prompt = compareOriginal && runs[step] === before ? original : question
         if (!prompt) throw Error("Missing paired question")
-        const pages = new Map<boolean, string>()
+        const searches = new Map<boolean, EvidenceHit[]>()
         for (const command of encoder ? commands : lexical) {
           const counts = totals[command] ??= { n: 0, distinct: 0, rejected: 0 }
           counts.n++
@@ -411,11 +417,21 @@ async function replay(binary: string, data: History[], options: Options) {
               counts.reservePages = (counts.reservePages ?? 0) + reads.pages
             }
           }
-          if (command.startsWith("find")) pages.set(hybrid, order)
-          else if (pages.get(hybrid) !== order) throw Error("Expansion changed the source order")
+          let followup: ReturnType<typeof explorationCoverage> | undefined
+          if (command.startsWith("find")) searches.set(hybrid, result)
+          else {
+            const search = searches.get(hybrid)
+            if (!search) throw Error("Missing first page")
+            followup = explorationCoverage(messages, search, result, evidence)
+            if (measure && hybrid) {
+              await measure(actions.search, search, evidence)
+              await measure(actions.explore, result, evidence)
+              await measure(actions.combined, result, evidence, search)
+            }
+          }
           const scores = {
             ...manualEvidence(result, evidence, users), ...sourceEvidence(result, evidence, sources),
-            ...scored,
+            ...scored, ...followup,
           }
           if (scores.enrichedComplete !== Number(scores.visible === scores.targets) || scores.enrichedComplete > scores.sourceAll) {
             throw Error("Inconsistent evidence coverage")
@@ -431,7 +447,8 @@ async function replay(binary: string, data: History[], options: Options) {
             })) counts[name] = (counts[name] ?? 0) + count
           }
           const rows = outcomes[command] ??= []
-          rows.push({ ...scores, first, order, digest: primaryDigest(result), replacement })
+          rows.push({ ...scores, combinedWholeAll: followup?.combinedWholeAll ?? scored.wholeAll,
+            first, order, digest: primaryDigest(result), replacement })
           const group = category ? ((byType[command] ??= {})[category] ??= { n: 0 }) : undefined
           if (group) group.n++
           for (const [name, count] of Object.entries(scores)) {
@@ -458,10 +475,36 @@ export function summarizeRun({ totals, byType, times }: Pick<Run, "totals" | "by
   }
 }
 
+// Reading after search is an alternative to exploration. Reading after
+// exploration adds to the page already open. Keep both denominators clear.
+export function summarizeReads(reads: Run["reads"], search: Pick<Outcome, "wholeAll">[],
+  explore: Pick<Outcome, "wholeAll" | "combinedWholeAll">[], sizes?: number[]) {
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
+  function summary({ actions: log, ...ceilings }: ReadLog, page: number[], reference: "wholeAll" | "combinedWholeAll") {
+    const before = explore.map(row => row[reference])
+    const actions = Object.fromEntries(Object.entries(log).map(([name, { wholeAll, reads, bytes, addedLabelBytes }]) => {
+      if (bytes.length !== page.length) throw Error("Unpaired read costs")
+      if (changes(page, wholeAll).losses) throw Error("Read lost evidence")
+      const p95Bytes = bytes.toSorted((a, b) => a - b)[Math.ceil(bytes.length * 0.95) - 1]
+      return [name, {
+        wholeAll: sum(wholeAll), added: sum(wholeAll) - sum(page), addedLabelBytes, reads, bytes: sum(bytes), p95Bytes,
+        ...changes(before, wholeAll, undefined, sizes),
+      }]
+    }))
+    return { reference, referenceCount: sum(before), ...ceilings, actions }
+  }
+  return {
+    search: summary(reads.search, search.map(r => r.wholeAll), "combinedWholeAll"),
+    explore: summary(reads.explore, explore.map(r => r.wholeAll), "wholeAll"),
+    combined: summary(reads.combined, explore.map(r => r.combinedWholeAll), "combinedWholeAll"),
+  }
+}
+
 if (import.meta.main) {
   const { positionals, values } = parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true,
     options: { encoder: { type: "string" }, baseline: { type: "string" }, "verify-reads": { type: "boolean" },
+      followups: { type: "boolean" },
       questions: { type: "string" }, histories: { type: "string" }, weights: { type: "string" }, original: { type: "boolean" },
       "compare-original": { type: "boolean" }, "all-roles": { type: "boolean" }, pool: { type: "boolean" },
       collections: { type: "string" }, "partition-seed": { type: "string" }, fold: { type: "string" } },
@@ -474,13 +517,13 @@ if (import.meta.main) {
   if (values["all-roles"] && values.fold !== undefined) throw Error("--fold is limited to user labels; omit --all-roles")
   if (positionals.length !== 3 || (dataset !== "locomo" && dataset !== "longmemeval") || baseline === "" ||
       questions === "" || histories === "" || ((histories || values.pool) && dataset !== "locomo") ||
-      weights === "" || (weights && !encoder) ||
+      weights === "" || ((weights || values.followups) && !encoder) ||
       !Number.isInteger(partitions) || partitions < 1 || partitions > 32 ||
       (seed !== undefined && (!seed.trim() || partitions === 1)) ||
       (compareOriginal && (!questions || baseline || values.original)) ||
       (values.original && (!questions || dataset !== "longmemeval")) ||
       ((values["all-roles"] || values.fold !== undefined) && dataset !== "longmemeval")) {
-    throw Error("Usage: bun bench/earlier.ts /path/to/harkback locomo|longmemeval DATA [--fold dev|test] [--questions FILE [--original | --compare-original]] [--histories FILE] [--pool] [--all-roles] [--collections N [--partition-seed SEED]] [--encoder ENCODER] [--weights L:V] [--baseline CLI] [--verify-reads]")
+    throw Error("Usage: bun bench/earlier.ts /path/to/harkback locomo|longmemeval DATA [--fold dev|test|test-unseen] [--questions FILE [--original | --compare-original]] [--histories FILE] [--pool] [--all-roles] [--collections N [--partition-seed SEED]] [--encoder ENCODER] [--weights L:V] [--baseline CLI] [--verify-reads] [--followups]")
   }
   let data: History[]
   if (dataset === "locomo") data = await dialogs(path, questions, histories)
@@ -493,9 +536,10 @@ if (import.meta.main) {
   }
   if (!data.some(d => d.questions.length)) throw Error("No eligible questions to replay")
   const { before, after, indexed } = await replay(binary, values.pool ? [pool(data)] : data, {
-    baseline, encoder, weights, compareOriginal, verify: values["verify-reads"], partitions, seed,
+    baseline, encoder, weights, compareOriginal, verify: values["verify-reads"], followups: values.followups, partitions, seed,
   })
   const sizes = dataset === "locomo" ? data.map(d => d.questions.length) : undefined
+  const reads = (run: Run) => summarizeReads(run.reads, run.outcomes["find-hybrid"], run.outcomes["explore-hybrid"], sizes)
   const replacements = (baseline: Run, command: Command) => {
     const rows = (run: Run) => run.outcomes[command].map(r => r.replacement)
     return replacementChanges(rows(baseline), rows(after))
@@ -511,12 +555,14 @@ if (import.meta.main) {
       sourceFirst: compareField("sourceFirst"), sourceAny: compareField("sourceAny"), sourceAll: compareField("sourceAll"),
       any: compareField("enriched"), all: compareField("enrichedComplete"), primary: compareField("primary"),
       whole: compareField("wholeAll"),
+      ...!explore && { combinedWholeAll: compareField("combinedWholeAll") },
       distinct: { any: compareField("enriched", true), all: compareField("enrichedComplete", true) },
     }
   }
   console.log(JSON.stringify({
     fold: values.fold, allRoles: values["all-roles"], pooled: values.pool, compareOriginal, questionsByCollections: indexed,
     baseline: before?.totals, current: after.totals,
+    followups: values.followups ? { baseline: before && reads(before), current: reads(after) } : undefined,
     byType: dataset === "longmemeval" ? { baseline: before?.byType, current: after.byType } : undefined,
     changedPrimary: before && Object.fromEntries((encoder ? commands : lexical).map(command => [
       command, before.outcomes[command].filter((r, i) => r.digest !== after.outcomes[command][i].digest).length,

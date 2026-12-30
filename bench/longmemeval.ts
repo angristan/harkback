@@ -64,9 +64,7 @@ export async function longMemEval(path: string): Promise<Question[]> {
 // Keep questions sharing any labeled user turn together, even transitively.
 // Build components on the full original file before selecting translations.
 // The rankers receive neither group assignments nor labels.
-export function retrievalFold(original: Question[], rows: Question[], fold?: string) {
-  if (fold === undefined) return rows
-  if (fold !== "dev" && fold !== "test") throw Error("Expected --fold dev or test")
+export function retrievalGroups(original: Question[]) {
   const parent = new Map<string, string>()
   const owner = new Map<string, string>()
   function root(id: string) {
@@ -90,10 +88,36 @@ export function retrievalFold(original: Question[], rows: Question[], fold?: str
       }
     }
   }
+  for (const id of parent.keys()) parent.set(id, root(id))
+  for (const [text, id] of owner) owner.set(text, root(id))
+  return { questions: parent, labels: owner }
+}
+
+export function retrievalFold(original: Question[], rows: Question[], fold?: string) {
+  if (fold === undefined) return rows
+  if (fold !== "dev" && fold !== "test" && fold !== "test-unseen") throw Error("Expected --fold dev, test or test-unseen")
+  const { questions, labels } = retrievalGroups(original)
+  const development = (group: string) => createHash("sha256").update(group).digest().readUInt32BE() % 2 === 0
+  // A test label can also occur as an unlabeled distractor in development.
+  // For this sensitivity check, exclude its entire group without moving it
+  // to development. Look up only exact user messages in the original file.
+  const reused = new Set<string>()
+  if (fold === "test-unseen") {
+    for (const row of original) {
+      const group = questions.get(row.question_id)
+      if (group === undefined || !development(group)) continue
+      for (const session of row.haystack_sessions) {
+        for (const turn of session) {
+          if (turn.role !== "user" || turn.has_answer) continue
+          const labeled = labels.get(turn.content)
+          if (labeled !== undefined) reused.add(labeled)
+        }
+      }
+    }
+  }
   const selected = rows.filter(({ question_id: id }) => {
-    if (!parent.has(id)) return false
-    const hash = createHash("sha256").update(root(id)).digest()
-    return hash.readUInt32BE() % 2 === (fold === "dev" ? 0 : 1)
+    const group = questions.get(id)
+    return group !== undefined && development(group) === (fold === "dev") && !reused.has(group)
   })
   if (!selected.length) throw Error("No eligible questions in the selected fold")
   return selected
@@ -236,7 +260,7 @@ if (import.meta.main) {
       (limit !== undefined && (!compare || !Number.isSafeInteger(limit) || limit < 1 || files.length)) ||
       (feedback && limit === undefined) || (turns && !feedback) ||
       manual === "" || (manual && !compare) || (compare && (external || unit !== "session"))) {
-    throw Error("Usage: bun bench/longmemeval.ts [--fold dev|test] [--controlled [--whole-bytes N [--feedback [--turns]]] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
+    throw Error("Usage: bun bench/longmemeval.ts [--fold dev|test|test-unseen] [--controlled [--whole-bytes N [--feedback [--turns]]] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
   }
   const original = await longMemEval(path)
   const data = questions ? await translatedQuestions(original, questions, values.original) : original
