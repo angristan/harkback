@@ -61,6 +61,44 @@ export async function longMemEval(path: string): Promise<Question[]> {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
+// Keep questions sharing any labeled user turn together, even transitively.
+// Build components on the full original file before selecting translations.
+// The rankers receive neither group assignments nor labels.
+export function retrievalFold(original: Question[], rows: Question[], fold?: string) {
+  if (fold === undefined) return rows
+  if (fold !== "dev" && fold !== "test") throw Error("Expected --fold dev or test")
+  const parent = new Map<string, string>()
+  const owner = new Map<string, string>()
+  function root(id: string) {
+    while (parent.get(id) !== id) id = parent.get(id)!
+    return id
+  }
+  for (const row of original) {
+    const id = row.question_id
+    if (id.includes("_abs") || !examples(row, "session").labels.length) continue
+    if (parent.has(id)) throw Error("Duplicate question ID")
+    parent.set(id, id)
+    for (const session of row.haystack_sessions) {
+      for (const turn of session) {
+        if (turn.role !== "user" || !turn.has_answer) continue
+        const other = owner.get(turn.content)
+        if (other === undefined) owner.set(turn.content, id)
+        else {
+          const a = root(id), b = root(other)
+          parent.set(a < b ? b : a, a < b ? a : b)
+        }
+      }
+    }
+  }
+  const selected = rows.filter(({ question_id: id }) => {
+    if (!parent.has(id)) return false
+    const hash = createHash("sha256").update(root(id)).digest()
+    return hash.readUInt32BE() % 2 === (fold === "dev" ? 0 : 1)
+  })
+  if (!selected.length) throw Error("No eligible questions in the selected fold")
+  return selected
+}
+
 // Apply an encoder input limit to every method in the paired comparison.
 // Never split a UTF-8 character or send a label to the ranker.
 export function clipSession(text: string, limit: number) {
@@ -157,7 +195,7 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
 if (import.meta.main) {
   const { positionals: args, values } = parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true,
-    options: { controlled: { type: "boolean" }, published: { type: "boolean" },
+    options: { controlled: { type: "boolean" }, published: { type: "boolean" }, fold: { type: "string" },
       questions: { type: "string" }, original: { type: "boolean" }, "whole-bytes": { type: "string" }, manual: { type: "string" } },
   })
   const { controlled: compare, published: external, questions, manual } = values
@@ -168,11 +206,11 @@ if (import.meta.main) {
       (values.original && !questions) || ((unit === "turn" || questions) && files.length) ||
       (limit !== undefined && (!compare || !Number.isSafeInteger(limit) || limit < 1 || files.length)) ||
       manual === "" || (manual && !compare) || (compare && (external || unit !== "session"))) {
-    throw Error("Usage: bun bench/longmemeval.ts [--controlled [--whole-bytes N] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
+    throw Error("Usage: bun bench/longmemeval.ts [--fold dev|test] [--controlled [--whole-bytes N] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
   }
   const original = await longMemEval(path)
   const data = questions ? await translatedQuestions(original, questions, values.original) : original
-  const totals = await evaluate(data, unit, {
+  const totals = await evaluate(retrievalFold(original, data, values.fold), unit, {
     compare, limit, comparisons: await Promise.all(files.map(file => published(data, file))),
     capture: external ? undefined : async (documents, query) => {
       const step = { documents, queries: [query], whole: limit === undefined ? undefined : true }
@@ -180,5 +218,5 @@ if (import.meta.main) {
     },
     manual: manual ? (documents, query) => manualSearch(manual, encoder, documents, query) : undefined,
   })
-  console.log(JSON.stringify(totals, null, 2))
+  console.log(JSON.stringify({ fold: values.fold, ...totals }, null, 2))
 }
