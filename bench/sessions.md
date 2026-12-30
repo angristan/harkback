@@ -66,7 +66,9 @@ All four methods scored 16/18 on the Hebrew subset. In English,
 `chunk_mix` tied `joint_supported` at 194 on the evaluation split,
 each recovering one set the other missed. Against manual `1:1`,
 `joint_supported` gained ten sets and lost none. The manual command
-rejected one of the 205 questions, counted as a miss.
+rejected one of the 205 questions, counted as a miss. Across both
+English splits, manual `1:1` scored 377/419. `joint_supported` gained
+22 sets and lost none.
 
 The English evaluation gain over `supported` was **0.49 percentage
 points** (95% interval −0.99 to +2.40). Korean gained **3.90 points**
@@ -95,11 +97,28 @@ We converted its rounded recall rates to counts.
 
 At five, `joint_supported` gained 23 complete sets and lost one against
 ICM, and gained 47 and lost six against MemPalace. Against Hotmemory,
-the two-question lead at five reverses at ten. On multi-session questions
-the counts were **113 vs 114** out of 121, and on temporal reasoning
-**117 vs 114** out of 127. Hotmemory used `text-embedding-3-small` with
-an 8,191-token limit. Its per-question rankings are unavailable. These
-totals don't establish a state-of-the-art result or measure answer quality.
+the two-question lead at five reverses at ten. Hotmemory used
+`text-embedding-3-small` with an 8,191-token limit. Its per-question
+rankings are unavailable, but its [category scores](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L60-L69)
+show where the difference came from.
+
+| English questions | Count | Hotmemory vector all@5 | `joint_supported` all@5 | Difference |
+| --- | ---: | ---: | ---: | ---: |
+| Single session, user | 64 | 62 | 64 | +2 |
+| Single session, assistant | 5 | 5 | 5 | 0 |
+| Single session, preference | 30 | 30 | 29 | −1 |
+| Multi-session | 121 | 114 | 113 | −1 |
+| Knowledge update | 72 | 72 | 71 | −1 |
+| Temporal reasoning | 127 | 114 | 117 | +3 |
+
+Even with the greatest possible overlap within each category,
+`joint_supported` must have gained at least five sets and lost at
+least three. Every other possible count of disagreements adds equal
+numbers of gains and losses. Treating questions as independent, the
+smallest possible two-sided exact McNemar *p* is
+`2 × (1 + 8 + 28 + 56) / 256 ≈ 0.727`. The actual overlap is unknown
+and some questions share labeled text. These results don't establish
+a state-of-the-art lead or measure answer quality.
 
 Our main comparison used [EmbeddingGemma 2](multilingual.md#encoders)
 at 512 indexed dimensions and `i8` storage. As a sensitivity check,

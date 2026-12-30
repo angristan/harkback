@@ -117,7 +117,7 @@ vector run comes from two categories. On multi-session questions,
 Harkback retrieved all the evidence sessions on **102 of 121** and
 Hotmemory reported **114**. On temporal reasoning the counts were
 **108 of 127** and **114**. These compare `byTypeAtFive` with the
-[published rates](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L60-L68).
+[published rates](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L60-L69).
 They don't tell us which individual questions each system missed.
 
 ### Same text and encoder
