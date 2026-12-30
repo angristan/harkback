@@ -34,39 +34,28 @@ export function shown(hit: EvidenceHit) {
     ...(hit.before ?? []), ...(hit.after ?? []), hit.earlier_user].filter((p): p is Passage => !!p)
 }
 
-// An ID on two disjoint fragments can still hide the middle of the message.
-// Merge half-open byte ranges, including overlap across result fields.
-function covered(parts: Range[]) {
-  let total = 0, end = 0
-  for (const p of parts.sort((a, b) => a.start - b.start)) {
-    total += Math.max(0, p.end - Math.max(p.start, end))
-    end = Math.max(end, p.end)
-  }
-  return total
-}
-
 // Validate each citation against the fixture, including passages without
 // a label. A newline between parts belongs to the passage, not to a turn.
-export function coverage(messages: Map<string, Original>, hits: EvidenceHit[], evidence: string[], reads: ReadPage[] = []) {
+export function visibleRanges(messages: Map<string, Original>, hits: EvidenceHit[], reads: ReadPage[] = []) {
   const ranges = new Map<string, Range[]>()
-  const labels = new Set(evidence)
-  if (!labels.size) throw Error("Missing evidence")
+  let bytes = 0
   function cite(source: string, id: string, role: string, part: Range, continues?: boolean) {
     const original = messages.get(id)
     if (!original || original.source !== source || role !== (original.user ? "user" : "assistant")) {
       throw Error("Mismatched citation")
     }
-    const { bytes } = original
+    const text = original.bytes
     const { start, end } = part
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
-        (continues !== undefined && continues !== (end < bytes.length)) ||
-        end > bytes.length || (bytes[start] & 192) === 128 || (bytes[end] & 192) === 128) {
+        (continues !== undefined && continues !== (end < text.length)) ||
+        end > text.length || (text[start] & 192) === 128 || (text[end] & 192) === 128) {
       throw Error("Invalid citation range")
     }
     const list = ranges.get(id) ?? []
-    list.push(part)
+    list.push({ start, end })
+    bytes += end - start
     ranges.set(id, list)
-    return bytes.toString("utf8", start, end)
+    return text.toString("utf8", start, end)
   }
   for (const hit of hits) {
     for (const { ordinal, text, parts } of shown(hit)) {
@@ -81,6 +70,26 @@ export function coverage(messages: Map<string, Original>, hits: EvidenceHit[], e
       if (p.text !== cite(page.source, p.id, p.role, p)) throw Error("Mismatched read text")
     }
   }
+  // Merge overlapping and touching half-open ranges. Keep disjoint
+  // fragments separate even when they cite the same message.
+  let unique = 0
+  for (const [id, parts] of ranges) {
+    const merged: Range[] = []
+    for (const part of parts.sort((a, b) => a.start - b.start)) {
+      const last = merged.at(-1)
+      if (last && last.end >= part.start) last.end = Math.max(last.end, part.end)
+      else merged.push(part)
+    }
+    for (const { start, end } of merged) unique += end - start
+    ranges.set(id, merged)
+  }
+  return { ranges, unique, repeated: bytes - unique }
+}
+
+export function coverage(messages: Map<string, Original>, hits: EvidenceHit[], evidence: string[], reads: ReadPage[] = []) {
+  const labels = new Set(evidence)
+  if (!labels.size) throw Error("Missing evidence")
+  const { ranges } = visibleRanges(messages, hits, reads)
   const sources = new Set<string>()
   let visible = 0, whole = 0, targetBytes = 0, coveredBytes = 0, presentTargets = 0
   const returned = new Set(hits.map(hit => hit.source))
@@ -89,7 +98,7 @@ export function coverage(messages: Map<string, Original>, hits: EvidenceHit[], e
     if (!message?.bytes.length) throw Error("Missing target message")
     sources.add(message.source)
     presentTargets += Number(returned.has(message.source))
-    const bytes = covered(ranges.get(id) ?? [])
+    const bytes = (ranges.get(id) ?? []).reduce((n, r) => n + r.end - r.start, 0)
     visible += Number(bytes > 0)
     whole += Number(bytes === message.bytes.length)
     targetBytes += message.bytes.length
@@ -101,14 +110,18 @@ export function coverage(messages: Map<string, Original>, hits: EvidenceHit[], e
   }
 }
 
-// A reader who repeats a search can still see the first page. Count its
-// evidence even when exploration picks a different earlier_user fragment.
-export function explorationCoverage(messages: Map<string, Original>, search: EvidenceHit[],
-  explore: EvidenceHit[], evidence: string[]) {
+export function checkOrder(search: EvidenceHit[], explore: EvidenceHit[]) {
   if (search.length !== explore.length || search.some((h, i) =>
     h.library !== explore[i].library || h.source !== explore[i].source)) {
     throw Error("Expansion changed the source order")
   }
+}
+
+// A reader who repeats a search can still see the first page. Count its
+// evidence even when exploration picks a different earlier_user fragment.
+export function explorationCoverage(messages: Map<string, Original>, search: EvidenceHit[],
+  explore: EvidenceHit[], evidence: string[]) {
+  checkOrder(search, explore)
   const both = coverage(messages, [...search, ...explore], evidence)
 
   // Within an exploration hit a neighbor can also be the second match.

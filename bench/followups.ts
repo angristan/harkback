@@ -14,7 +14,7 @@ export type ReadLog = ReturnType<typeof readLog>
 
 // Reuse identical first pages only within a fixed benchmark snapshot.
 // Each alternative still pays the full JSON cost on every question.
-export function followups(lookup: Lookup, messages: ReturnType<typeof originals>) {
+export function firstPage(lookup: Lookup, messages: ReturnType<typeof originals>) {
   const cache = new Map<string, Reading>()
   const sources = new Map<string, string[]>()
   for (const [id, { source, bytes }] of messages) {
@@ -26,7 +26,7 @@ export function followups(lookup: Lookup, messages: ReturnType<typeof originals>
   }
   const user = (id: string) => messages.get(id)!.user
 
-  async function first(hit: EvidenceHit, filter: Filter) {
+  return async (hit: EvidenceHit, filter: Filter) => {
     const { library, source } = hit
     const id = (hit.earlier_user ?? hit.passage).parts[0].message_id
     const args = readArgs({ library, source, ...filter !== "start" && { [filter]: id } })
@@ -61,6 +61,10 @@ export function followups(lookup: Lookup, messages: ReturnType<typeof originals>
     cache.set(key, result)
     return result
   }
+}
+
+export function followups(lookup: Lookup, messages: ReturnType<typeof originals>) {
+  const first = firstPage(lookup, messages)
 
   // Keep the search page if the reader explored before reading. The
   // visible exploration page still determines the read anchor.

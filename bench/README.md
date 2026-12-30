@@ -19,6 +19,7 @@ on port 9932.
 · [Whole sessions and individual turns](sessions.md)
 · [LoCoMo session rankings](rankings.md)
 · [Reading or exploring after search](reading.md) · [Choosing extra messages](messages.md)
+· [Answer spans and cited answers](answers.md)
 · [Cross-language searches](multilingual.md) · [Query reformulation](retrieval.md#should-the-agent-translate-a-weak-query)
 
 ## Keyword, semantic and hybrid search

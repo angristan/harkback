@@ -107,3 +107,67 @@ five percentage points before calling an improvement material. Keep
 controls and diagnostics out of that estimate. These probes test one
 reader given fixed excerpts. They do not measure whether an agent would
 decide to explore, or whether automatic recall should trigger.
+
+## Run the comparison
+
+The [protocol](https://github.com/angristan/harkback/commit/bba994f20928744310b6a4ed02ed85a4944ca1b0)
+precedes the independent results. Use the engine above and a
+[local encoder](../docs/search.md#embedding-profiles). Set `h` to the
+absolute CLI path. Replace `9932` with your port or `@profile.json`.
+Use the linked data files: `ru` and `en` point to `data_locomo_format.json`
+and `data_locomo_format_en.json` in RUMBA, `friends` to `friendsqa_tst.json`
+and `loc` to the [original LoCoMo-10 file](selection.md#evidence-retrieval).
+The [loaders](answer-data.ts) check the file contents.
+
+```bash
+umask 077
+work=$(mktemp -d)
+for lang in ru en; do
+  bun bench/answers.ts "$h" 9932 "$lang" "$ru" "$en" --save "$work/$lang.positions"
+  bun bench/answers.ts "$h" 9932 "$lang" "$ru" "$en" --weights 1:8
+done
+bun bench/answers.ts "$h" 9932 friends "$friends"
+bun bench/answers.ts "$h" 9932 locomo "$loc" --save "$work/locomo.positions"
+```
+
+`local` uses questions in the history language. `cross` switches only
+the question. `all` counts complete source sets. `eligible` counts
+questions with at least one target span. `partial` means some target
+bytes were visible but the question failed the visibility rule.
+`unique` and `repeated` count message bytes across the retained responses.
+`cost` counts compact JSON bytes of the individual response, including
+its citations. A rejected query costs zero. `histories` contains rows of
+`[history, n, rejected, all, eligible, search, start, expanded, both]`;
+the last four count visibility, with `both` the intersection of `start`
+and `expanded`. `location` uses labels to split single-source hits by
+rank. The reader never sees this split.
+
+### Run the blinded pilot
+
+`--save` writes just positions for the pilot. The next steps create
+private files with text. Keep them out of source control. The
+[driver](answer-pilot.ts) prepares requests and scores responses. It
+makes no model calls. For each row below, run the command, then process
+the request files before moving on.
+
+| `bun bench/answer-pilot.ts` arguments | Request → response in `$work` |
+| --- | --- |
+| `draw "$work" "$ru" "$en" "$loc"` | `read.json` → `answers.json` |
+| `judge "$work"` | `meaning.json` → `correct.json`; `support.json` → `supported.json` |
+| `check "$work"` | `retained.json` → `checked.json` |
+
+Use the file's `instructions` as the system message. For each entry in
+`tasks`, send its value alone as compact JSON in a fresh call without
+tools. Save an object mapping the opaque task keys to the returned
+objects. Use `{}` for an empty batch. Keep complete responses, including
+abstentions and bad citations. Retry only missing or malformed responses.
+The scorer checks the keys and reuses matching judgments. When removing
+new evidence leaves no cited text, support fails without another call.
+
+```bash
+bun bench/answer-pilot.ts score "$work" > "$work/outcomes.json"
+bun bench/answer-pilot.ts summarize "$work/outcomes.json"
+```
+
+The outcome file contains positions and scores. Delete the private
+directory after checking the results.
