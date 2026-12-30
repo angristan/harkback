@@ -225,7 +225,13 @@ priv fn capture_run(args: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.P
 // the ranker and maps its returned positions back to the original records.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct Checkpoint { documents: Vec<str>, query: str, depth: u64 = 50, whole: bool = false }
+priv struct Checkpoint {
+    documents: Vec<str>
+    query: str
+    depth: u64 = 50
+    whole: bool = false
+    feedback: bool = false
+}
 @derive(std.Json)
 priv struct Ranking {
     keyword: Vec<str>
@@ -233,6 +239,10 @@ priv struct Ranking {
     balanced: Vec<str>
     hybrid: Vec<str>
     @std.Json(omit_empty: true) whole: Vec<str> = []
+    @std.Json(omit_empty: true) passage_terms: Vec<str> = []
+    @std.Json(omit_empty: true) whole_terms: Vec<str> = []
+    @std.Json(omit_empty: true) related: Vec<str> = []
+    @std.Json(omit_empty: true) expanded: Vec<str> = []
 }
 
 priv fn positions(index: tallyho.Index, request: tallyho.PassageQuery) -> Vec<str> fails { tallyho.Error } {
@@ -245,31 +255,32 @@ priv fn positions(index: tallyho.Index, request: tallyho.PassageQuery) -> Vec<st
 // Match the passage run's profile, storage and query. Use positional
 // IDs throughout so no metadata or evidence labels can affect ties.
 priv fn whole_sessions(encoder: Encoder, texts: Vec<str>, query: tallyho.Embedding)
-    -> Vec<str> needs { http.Client } fails { tallyho.Error, EncoderError } {
+    -> Vec<SessionVector> needs { http.Client } fails { tallyho.Error, EncoderError } {
     let plan = tallyho.PassagePlan { generation: 0 }
     for i in 0..texts.len() {
         if !texts[i].trim().is_empty() {
             plan.inputs.push(tallyho.PassageInput { source: "$i", ordinal: 0, text: texts[i].clone() })
         }
     }
-    // rank_rows breaks ties by input position. Put positions in the
-    // same string-ID order Tallyho uses when two source scores are tied.
+    // Break ties in the same string-ID order as Tallyho.
     plan.inputs.sort_by { a, b => a.source.cmp(b.source) }
-    let vectors: Vec<Vec<f64>> = []
+    let vectors: Vec<SessionVector> = []
     let rows = documents(encoder, plan)?
     for values in move rows {
         let doc = tallyho.Embedding { field: "dense", model: encoder.space.clone(), values: move values }
         let stored = tallyho.decode_embedding(tallyho.embedding_field_as(doc, encoder.storage)?)?
-        vectors.push(unit(move stored.values)?)
+        let vector = unit(move stored.values)?
+        let input = plan.inputs[vectors.len()]
+        vectors.push(SessionVector { source: input.source.clone(), whole: cosine(vector, query.values), vector: move vector })
     }
-    let order: Vec<str> = []
-    for candidate in rank_rows(vectors, query.values) { order.push(plan.inputs[candidate.at].source.clone()) }
-    move order
+    move vectors
 }
 
-priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder, depth: u64, sessions: Vec<str> = []) -> Ranking
+priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder, depth: u64, sessions: Vec<str> = [],
+                      feedback: bool = false) -> Ranking
     needs { http.Client } fails { tallyho.Error, EncoderError } {
     if depth != 50 && depth != 100 { fail tallyho.Error.Invalid }
+    if feedback && sessions.is_empty() { fail tallyho.Error.Invalid }
     let request = tallyho.PassageQuery { scope: "local", k: depth, context: 0 }
     let terms = Set.new<str>()
     for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
@@ -279,14 +290,18 @@ priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder, depth: 
     }
     let keyword = positions(index, request)?
     let embedding = query_embedding(encoder, text)?
-    let whole = if sessions.is_empty() { Vec.new<str>() } else { whole_sessions(encoder, sessions, embedding)? }
+    let rows = if sessions.is_empty() { Vec.new<SessionVector>() } else { whole_sessions(encoder, sessions, embedding)? }
     request.embedding = .Some(move embedding)
     let balanced = positions(index, request)?
     request.vector_weight = 8.0
     let hybrid = positions(index, request)?
     request.lexical = tallyho.Query {}
-    let vector = positions(index, request)?
-    Ranking { keyword: move keyword, vector: move vector, balanced: move balanced, hybrid: move hybrid, whole: move whole }
+    let page = tallyho.search_passages(index, request)?
+    let result = Ranking { keyword: move keyword, vector: [], balanced: move balanced, hybrid: move hybrid }
+    for hit in page.hits { result.vector.push(hit.source.clone()) }
+    if !rows.is_empty() { result.whole = session_order(rows) { row => row.whole } }
+    if feedback { session_feedback(mut result, mut rows, page, sessions, terms)? }
+    move result
 }
 
 // The driver waits for one ranking before it sends another question.
@@ -316,6 +331,7 @@ priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client 
     let offset: u64 = 0
     loop {
         let .Some(step) = next_question()? else { break }
+        if step.feedback && !step.whole { fail tallyho.Error.Invalid }
         if step.whole && (offset != 0 || step.documents.is_empty() || step.documents.len() > step.depth) { fail tallyho.Error.Invalid }
         let batch = tallyho.PassageBatch {
             scope: "local", model: encoder.space.clone(), dimensions: encoder.width, storage: encoder.storage
@@ -335,7 +351,7 @@ priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client 
         let index = tallyho.open_index(root)?
         defer tallyho.close(move index)
         let sessions = if step.whole { move step.documents } else { Vec.new<str>() }
-        let ranking = rank_question(index, step.query, encoder, step.depth, sessions)?
+        let ranking = rank_question(index, step.query, encoder, step.depth, sessions, step.feedback)?
         std.sys.Stdio.write_out("${std.json.encode(ranking)}\n")?
     }
 }

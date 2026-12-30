@@ -110,6 +110,7 @@ export function clipSession(text: string, limit: number) {
 
 type Evaluation = {
   compare?: boolean
+  feedback?: boolean
   limit?: number
   capture?: (documents: string[], question: string) => Promise<Ranking>
   manual?: (documents: string[], question: string) => ReturnType<typeof manualSearch>
@@ -119,7 +120,7 @@ type Evaluation = {
 // Keep labels here. Both rankers receive only the same documents and
 // question, after any clipping and before published rankings are joined.
 export async function evaluate(data: Question[], unit: Unit, options: Evaluation) {
-  const { compare, limit, capture, manual, comparisons = [] } = options
+  const { compare, limit, capture, manual, feedback, comparisons = [] } = options
   if (new Set(comparisons.map(p => p.name)).size !== comparisons.length) throw Error("Duplicate comparison")
   const pairs = () => ({} as Record<string, { gains: number; losses: number }>)
   const totals = {
@@ -127,6 +128,7 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
     counts: {} as Record<string, number>, ndcg: {} as Record<string, number>,
     hybridVs: pairs(), balancedVs: compare ? pairs() : undefined,
     manualVs: manual ? pairs() : undefined, manualBalancedVs: manual ? pairs() : undefined,
+    relatedVs: feedback ? pairs() : undefined, expandedVs: feedback ? pairs() : undefined,
     rejected: manual ? 0 : undefined,
     byTypeAtFive: {} as Record<string, Record<string, number>>,
     cap: limit === undefined ? undefined : { bytes: limit, clipped: 0, targets: 0, questions: 0 },
@@ -148,6 +150,9 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
     }
     if (labels.some(i => !documents[i].trim())) throw Error("Empty target")
     const own = await capture?.(documents, row.question)
+    if (feedback && (!own?.related || !own.expanded || !own.passage_terms || !own.whole_terms)) {
+      throw Error("Missing session feedback rankings")
+    }
     const results: Record<string, number[]> = { ...own }
     if (compare && own) Object.assign(results, controlled(documents, row.question, own.vector, own.whole))
     const page = await manual?.(documents, row.question)
@@ -174,7 +179,7 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
         const key = `${method}@${k}`
         totals.ndcg[key] = (totals.ndcg[key] ?? 0) + ndcg(order, labels, k)
         if (!own) continue
-        for (const target of ["hybrid", "balanced", "manual", "manualBalanced"] as const) {
+        for (const target of ["hybrid", "balanced", "manual", "manualBalanced", "related", "expanded"] as const) {
           const paired = totals[`${target}Vs`]
           if (!paired || method === target || !(target in current)) continue
           for (const measure of ["any", "all"]) {
@@ -195,25 +200,26 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
 if (import.meta.main) {
   const { positionals: args, values } = parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true,
-    options: { controlled: { type: "boolean" }, published: { type: "boolean" }, fold: { type: "string" },
+    options: { controlled: { type: "boolean" }, feedback: { type: "boolean" }, published: { type: "boolean" }, fold: { type: "string" },
       questions: { type: "string" }, original: { type: "boolean" }, "whole-bytes": { type: "string" }, manual: { type: "string" } },
   })
-  const { controlled: compare, published: external, questions, manual } = values
+  const { controlled: compare, published: external, questions, manual, feedback } = values
   const limit = values["whole-bytes"] === undefined ? undefined : Number(values["whole-bytes"])
   const [binary, encoder, path, unit, ...files] = external
     ? ["", "", args[0], "session", ...args.slice(1)] : args
   if (!path || (unit !== "session" && unit !== "turn") || (external && !files.length) || questions === "" ||
       (values.original && !questions) || ((unit === "turn" || questions) && files.length) ||
       (limit !== undefined && (!compare || !Number.isSafeInteger(limit) || limit < 1 || files.length)) ||
+      (feedback && limit === undefined) ||
       manual === "" || (manual && !compare) || (compare && (external || unit !== "session"))) {
-    throw Error("Usage: bun bench/longmemeval.ts [--fold dev|test] [--controlled [--whole-bytes N] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
+    throw Error("Usage: bun bench/longmemeval.ts [--fold dev|test] [--controlled [--whole-bytes N [--feedback]] [--manual CLI]] [--questions TRANSLATION [--original]] /path/to/capture ENCODER DATA session|turn [RANKINGS...] | --published DATA RANKINGS...")
   }
   const original = await longMemEval(path)
   const data = questions ? await translatedQuestions(original, questions, values.original) : original
   const totals = await evaluate(retrievalFold(original, data, values.fold), unit, {
-    compare, limit, comparisons: await Promise.all(files.map(file => published(data, file))),
+    compare, limit, feedback, comparisons: await Promise.all(files.map(file => published(data, file))),
     capture: external ? undefined : async (documents, query) => {
-      const step = { documents, queries: [query], whole: limit === undefined ? undefined : true }
+      const step = { documents, queries: [query], whole: limit === undefined ? undefined : true, feedback }
       return (await rank(binary, encoder, [step], compare ? 100 : 50))[0]
     },
     manual: manual ? (documents, query) => manualSearch(manual, encoder, documents, query) : undefined,

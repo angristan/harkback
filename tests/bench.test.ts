@@ -49,10 +49,11 @@ test("paired session scores cap both rankers, keep rejections and respect the ma
   const check = (texts: string[]) => expect(texts).toEqual(["abc", "abcd", "a", "b", "c", "d"])
   const order = [0, 1, 2, 3, 4, 5]
   const totals = await evaluate(rows, "session", {
-    limit: 4, compare: true,
+    limit: 4, compare: true, feedback: true,
     capture: async texts => {
       check(texts)
-      return { keyword: [], vector: order, whole: order, hybrid: order, balanced: order.toReversed() }
+      return { keyword: [], vector: order, whole: order, hybrid: order, balanced: order.toReversed(),
+        passage_terms: order, whole_terms: order, related: order, expanded: order.toReversed() }
     },
     manual: async (texts, q) => {
       check(texts)
@@ -66,6 +67,9 @@ test("paired session scores cap both rankers, keep rejections and respect the ma
   expect(totals.hybridVs["manual/all@5"]).toEqual({ gains: 1, losses: 0 })
   expect(totals.manualVs!["hybrid/all@5"]).toEqual({ gains: 0, losses: 1 })
   expect(totals.manualBalancedVs!["balanced/all@5"]).toEqual({ gains: 1, losses: 0 })
+  expect(totals.relatedVs!["manualBalanced/all@5"]).toEqual({ gains: 1, losses: 0 })
+  expect(totals.expandedVs!["related/all@5"]).toEqual({ gains: 0, losses: 2 })
+  await expect(evaluate(rows, "session", { feedback: true })).rejects.toThrow("Missing session feedback")
   expect(totals.counts["manual/all@10"]).toBeUndefined()
   expect(totals.manualVs!["hybrid/any@10"]).toBeUndefined()
   expect(totals.ndcg["manualBalanced@10"]).toBeUndefined()
@@ -523,6 +527,13 @@ printf '%s\\n' '${full}'
     const whole = [{ ...sessions[0], whole: true }]
     expect(() => rankings(whole, full, 100)).toThrow()
     expect(rankings(whole, JSON.stringify({ ...JSON.parse(full), whole: ids }), 100)[0].whole).toHaveLength(61)
+    const feedback = [{ ...whole[0], feedback: true }]
+    const signals = { ...JSON.parse(full), whole: ids, passage_terms: ids, whole_terms: ids, related: ids, expanded: ids }
+    expect(rankings(feedback, JSON.stringify(signals), 100)[0].related).toHaveLength(61)
+    for (const key of ["passage_terms", "whole_terms", "related", "expanded"]) {
+      expect(() => rankings(feedback, JSON.stringify({ ...signals, [key]: ids.slice(1) }), 100)).toThrow()
+    }
+    await expect(rank(binary, "test", [{ ...sessions[0], feedback: true }], 100)).rejects.toThrow("whole-session vectors")
     await expect(rank(binary, "test", whole)).rejects.toThrow("one complete checkpoint")
     await expect(rank(binary, "test", [...whole, ...sessions], 100)).rejects.toThrow("one complete checkpoint")
   } finally {

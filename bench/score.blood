@@ -159,6 +159,120 @@ priv fn cosine(doc: Vec<f64>, query: Vec<f64>) -> f64 {
     score
 }
 
+// Controlled session experiments. The driver supplies every document
+// at once. These scores would have a different cost on a large index.
+priv struct SessionVector {
+    source: str
+    vector: Vec<f64>
+    whole: f64
+    passage: f64 = 0.0
+    terms: Set<str> = Set.new()
+    lexical: f64 = 0.0
+    combined: f64 = 0.0
+}
+
+priv fn descending(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.at.cmp(b.at) }
+}
+
+priv fn session_order(rows: [SessionVector], score: SessionVector -> f64) -> Vec<str> {
+    let ranked: Vec<Candidate> = []
+    for i in 0..rows.len { ranked.push(Candidate { at: i, score: score(rows[i]) }) }
+    ranked.sort_by(descending)
+    let order: Vec<str> = []
+    for candidate in ranked { order.push(rows[candidate.at].source.clone()) }
+    move order
+}
+
+@derive(Copy)
+priv struct Extent { low: f64 = std.f64.INFINITY, high: f64 = std.f64.NEG_INFINITY }
+
+priv fn include_score(mut extent: Extent, value: f64) {
+    extent.low = std.num.min(extent.low, value)
+    extent.high = std.num.max(extent.high, value)
+}
+
+priv fn relative_score(extent: Extent, value: f64) -> f64 {
+    if extent.high == extent.low { 0.0 } else { (value - extent.low) / (extent.high - extent.low) }
+}
+
+priv fn session_idf(total: u64, count: u64) -> f64 {
+    std.f64.ln((total.to_f64() + 0.5) / (count.to_f64() + 0.5))
+}
+
+// Use only new terms from the leading session that occur in another
+// session too. Bound the number of additions by the original query size.
+priv fn expansion(leader: Set<str>, query: Set<str>, counts: Map<str, u64>) -> Vec<str> {
+    let terms = leader.items_view()
+    let available: Vec<Candidate> = []
+    for i in 0..terms.len {
+        let count = counts.lookup(terms[i]) ?? 0
+        if count > 1 && !query.contains(terms[i]) {
+            available.push(Candidate { at: i, score: count.to_f64() })
+        }
+    }
+    available.sort_by { a, b =>
+        if a.score < b.score { .Less } else if a.score > b.score { .Greater } else { a.at.cmp(b.at) }
+    }
+    let extra: Vec<str> = []
+    for i in 0..std.num.min(query.len(), available.len()) { extra.push(terms[available[i].at].clone()) }
+    move extra
+}
+
+priv fn session_feedback(mut result: Ranking, mut rows: Vec<SessionVector>, page: tallyho.PassagePage,
+                         texts: Vec<str>, query: Set<str>) fails { tallyho.Error } {
+    let n = rows.len()
+    if n == 0 || page.hits.len() != n { fail .Invalid }
+    let scores = Map.new<str, f64>()
+    for hit in page.hits {
+        let .Some(v) = hit.vector else { fail .Invalid }
+        scores.insert_str_view(hit.source, v.score)
+    }
+    let counts = Map.new<str, u64>()
+    let passage = Extent {}
+    let whole = Extent {}
+    for row in mut rows {
+        let i = std.text.parse_u64(row.source) catch { _ => fail tallyho.Error.Invalid }
+        if i >= texts.len() { fail .Invalid }
+        row.passage = scores.get(row.source) catch { _ => fail tallyho.Error.Invalid }
+        include_score(mut passage, row.passage)
+        include_score(mut whole, row.whole)
+        for token in tallyho.tokenize(texts[i], tallyho.Tokenizer {})? {
+            if !row.terms.insert_str_view(token.text) { continue }
+            let count = counts.lookup(token.text) ?? 0
+            counts.insert_str_view(token.text, count + 1)
+        }
+    }
+    let mass = 0.0
+    let words = Extent {}
+    for term in query.items_view() {
+        let weight = session_idf(n, counts.lookup(term) ?? 0)
+        mass += weight
+        for row in mut rows { if row.terms.contains(term) { row.lexical += weight } }
+    }
+    for row in rows { include_score(mut words, row.lexical) }
+    let first: u64 = 0
+    for i in 0..n {
+        rows[i].combined = relative_score(passage, rows[i].passage) + relative_score(words, rows[i].lexical)
+        if rows[i].combined > rows[first].combined { first = i }
+    }
+    result.passage_terms = session_order(rows) { row => row.combined }
+    result.whole_terms = session_order(rows) { row => relative_score(whole, row.whole) + relative_score(words, row.lexical) }
+    // One feedback step from the same leader for both comparisons.
+    let leader = rows[first]
+    result.related = session_order(rows) { row =>
+        row.combined + if row.source == leader.source { 1.0 } else { cosine(row.vector, leader.vector) }
+    }
+    let extra = expansion(leader.terms, query, counts)
+    result.expanded = session_order(rows) { row =>
+        let support = 0.0
+        for term in extra {
+            if row.terms.contains(term) { support += session_idf(n, counts.lookup(term) ?? 0) }
+        }
+        row.combined + support / std.num.max(1.0, mass)
+    }
+}
+
 priv fn rank_rows(rows: Vec<Vec<f64>>, query: Vec<f64>, chats: ConversationIndex = ConversationIndex {})
     -> Vec<Candidate> {
     let scores: Vec<f64> = []
@@ -171,9 +285,7 @@ priv fn rank_rows(rows: Vec<Vec<f64>>, query: Vec<f64>, chats: ConversationIndex
         }
         ranked.push(Candidate { at: i, score })
     }
-    ranked.sort_by { a, b =>
-        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { a.at.cmp(b.at) }
-    }
+    ranked.sort_by(descending)
     move ranked
 }
 
