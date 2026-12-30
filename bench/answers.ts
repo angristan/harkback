@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs"
 import { parseArgs } from "node:util"
 import { createLookup, LookupError } from "../plugin/lookup"
 import { replayEncoder, withIndex, type Lookup } from "./capture"
-import { indexes, pageBytes } from "./earlier"
+import { indexes } from "./earlier"
 import { checkOrder, originals, visibleRanges, type EvidenceHit } from "./evidence"
 import { firstPage } from "./followups"
 import { dialogues, friends, rumba, type Probe, type Snapshot, type Span } from "./answer-data"
@@ -37,6 +37,8 @@ export function visibility(targets: Span[], page: Page, all: boolean) {
 
 type Semantic = { cli: Lookup; encoder: string }
 type Mode = "hybrid" | "keyword" | Semantic
+type Alternatives = "rejected" | "all"
+type Detail = "summary" | "cases"
 
 async function find(lookup: Lookup, mode: Mode, expand: boolean, question: string) {
   const command = mode === "hybrid"
@@ -46,9 +48,10 @@ async function find(lookup: Lookup, mode: Mode, expand: boolean, question: strin
   const search = semantic?.cli ?? lookup
   const args = semantic ? [question, "--semantic", semantic.encoder] : [question]
   try {
-    const hits: EvidenceHit[] = (await search(command, args)).hits
+    const { reserve: _, ...page } = await search(command, args)
+    const hits: EvidenceHit[] = page.hits
     if (hits.length > 5 || new Set(hits.map(h => h.source)).size !== hits.length) throw Error("Invalid ranking")
-    return { hits, cost: pageBytes(hits).hitsBytes, rejected: false }
+    return { hits, cost: Buffer.byteLength(JSON.stringify(page)), rejected: false }
   } catch (e) {
     if (!(e instanceof LookupError) || e.code !== "invalid_query") throw e
     return { hits: [], cost: 0, rejected: true }
@@ -125,7 +128,7 @@ const abstain = (r: Row) => r.category.startsWith("Abstention,")
 
 // Match on (history, index) across question languages and weights.
 // The optional rows contain only positive cases and no source text or IDs.
-export function report(rows: Row[], dataset: Dataset, detail: "summary" | "cases" = "summary") {
+export function report(rows: Row[], dataset: Dataset, detail: Detail = "summary") {
   const main = rows.filter(r => !abstain(r))
   const histories = [...Map.groupBy(main, r => r.history)].map(([history, group]) => {
     const { n, rejected, all, eligible, search, start, expanded, both } = summarize(group)
@@ -148,14 +151,16 @@ export function report(rows: Row[], dataset: Dataset, detail: "summary" | "cases
     ...rows.length > main.length && { abstain: summarize(rows.filter(abstain)) } }
 }
 
-// Keep retries out of the primary scores and the reader's saved positions.
+// Compare the methods on one index. Keep the primary scores and the
+// reader's saved positions tied to the original hybrid pages.
 // Only the pinned public questions may be sent as semantic CLI arguments.
-export function comparison(lookup: Lookup, snapshot: Snapshot, all: boolean, retry?: Semantic) {
+export function comparison(lookup: Lookup, snapshot: Snapshot, all: boolean,
+  alternatives?: Semantic & { on?: Alternatives }) {
   const run = measure(lookup, snapshot, all)
-  const semantic = retry && { cli: retry.cli, encoder: replayEncoder(retry.encoder) }
+  const semantic = alternatives && { ...alternatives, encoder: replayEncoder(alternatives.encoder) }
   return async (p: Probe, question: string, save?: Capture[]) => {
     const initial = await run(p, question, save)
-    if (!initial.rejected || !semantic) return { initial }
+    if (!semantic || (semantic.on !== "all" && !initial.rejected)) return { initial }
     return {
       initial, keyword: await run(p, question, undefined, "keyword"), semantic: await run(p, question, undefined, semantic),
     }
@@ -176,14 +181,16 @@ function retries(rows: Trial[]) {
   return { positive: group(false), abstain: group(true) }
 }
 
+type Options = { save?: Capture[]; alternatives?: Alternatives; detail?: Detail }
+
 export async function replay(binary: string, encoder: string, dataset: Dataset, data: Snapshot[],
-  weights: "1:1" | "1:8", save?: Capture[], retry = false, detail: "summary" | "cases" = "summary") {
+  weights: "1:1" | "1:8", { save, alternatives, detail }: Options = {}) {
   const local: Trial[] = [], cross: Trial[] = []
   for (const snapshot of data) {
     await withIndex(binary, encoder, root => ({ collections: indexes(root, snapshot.sessions, 1), weights }),
       async (lookup, _, _socket, library) => {
         const run = comparison(lookup, snapshot, dataset === "locomo",
-          retry ? { cli: createLookup({ binary, library }), encoder } : undefined)
+          alternatives && { cli: createLookup({ binary, library }), encoder, on: alternatives })
         for (const probe of snapshot.probes) {
           local.push(await run(probe, probe.question, save))
           if (probe.translation) cross.push(await run(probe, probe.translation))
@@ -191,17 +198,22 @@ export async function replay(binary: string, encoder: string, dataset: Dataset, 
       })
   }
   const results = (rows: Trial[]) => ({
-    ...report(rows.map(r => r.initial), dataset, detail), ...retry && { afterRejection: retries(rows) },
+    ...report(rows.map(r => r.initial), dataset, detail),
+    ...alternatives && { afterRejection: retries(rows) },
+    ...alternatives === "all" && { baselines: {
+      keyword: report(rows.map(r => r.keyword!), dataset, detail),
+      semantic: report(rows.map(r => r.semantic!), dataset, detail),
+    } },
   })
   return { dataset, weights, local: results(local), ...cross.length && { cross: results(cross) } }
 }
 
 if (import.meta.main) {
-  const { positionals, values: { weights, save, cases, "retry-rejected": retry } } = parseArgs({
+  const { positionals, values: { weights, save, cases, baselines, "retry-rejected": retry } } = parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true,
     options: {
       weights: { type: "string", default: "1:1" }, save: { type: "string" }, "retry-rejected": { type: "boolean" },
-      cases: { type: "boolean" },
+      cases: { type: "boolean" }, baselines: { type: "boolean" },
     },
   })
   const [binary, encoder, dataset, first, second] = positionals
@@ -209,13 +221,15 @@ if (import.meta.main) {
   if ((!bilingual && dataset !== "friends" && dataset !== "locomo") || positionals.length !== (bilingual ? 5 : 4) ||
       (weights !== "1:1" && weights !== "1:8") || (save && (dataset === "friends" || weights !== "1:1"))) {
     throw Error("Expected CLI ENCODER (ru|en RU.json EN.json | friends FILE | locomo FILE) " +
-      "[--weights 1:1|1:8] [--save FILE] [--retry-rejected] [--cases]")
+      "[--weights 1:1|1:8] [--save FILE] [--retry-rejected] [--baselines] [--cases]")
   }
   const data = bilingual ? await rumba(first, second, dataset)
     : dataset === "friends" ? await friends(first) : await dialogues(first)
   const rows: Capture[] = []
-  const result = await replay(binary, encoder, dataset, data, weights, save ? rows : undefined, retry,
-    cases ? "cases" : "summary")
+  const result = await replay(binary, encoder, dataset, data, weights, {
+    save: save ? rows : undefined, detail: cases ? "cases" : "summary",
+    alternatives: baselines ? "all" : retry ? "rejected" : undefined,
+  })
   if (save) writeFileSync(save, JSON.stringify({ dataset, weights, rows }), { flag: "wx", mode: 0o600 })
   console.log(JSON.stringify(result))
 }

@@ -90,6 +90,14 @@ test("search, reading and exploration pay for their own responses and exclude th
   expect(() => summarize([{ ...row, search: row.start }])).toThrow("Lost")
 })
 
+test("the cost of a literal keyword retry includes its flag even on an empty page", async () => {
+  const response = { hits: [], literal: true }
+  const run = measure(async () => response, snapshot, true)
+  const row = await run(probe, "q", undefined, "keyword")
+  const bytes = Buffer.byteLength(JSON.stringify(response))
+  expect(row).toMatchObject({ rejected: false, search: { cost: bytes }, start: { cost: 0 }, expanded: { cost: bytes } })
+})
+
 test("ranking changes, encoder failures and one-sided rejections stop the paired replay", async () => {
   const run = (code: "encoder" | "invalid_query") => measure(async command => {
     if (command === "find-hybrid") return { hits: [hit] }
@@ -157,4 +165,29 @@ test("a valid empty search never triggers a retry; an incomplete semantic page f
   await expect(comparison(rejected, snapshot, true, retry)(probe, "x")).rejects.toThrow("Incomplete semantic")
   const fail = async () => { throw new LookupError("encoder") }
   await expect(comparison(rejected, snapshot, true, { ...retry, cli: fail })(probe, "x")).rejects.toThrow("Encoder")
+})
+
+test("full baselines score accepted questions independently and preserve the hybrid capture", async () => {
+  const calls: string[] = []
+  const saved: Capture[] = []
+  const run = comparison(async command => {
+    calls.push(command)
+    if (command === "read") return page
+    if (command === "find" || command === "explore-all") throw new LookupError("invalid_query")
+    return { hits: [hit] }
+  }, snapshot, true, { on: "all", encoder: "9932", cli: async (command, args) => {
+    expect(args).toEqual(["q", "--semantic", "9932"])
+    calls.push("semantic " + command)
+    return { hits: [{ ...hit, passage: { ...first, text: session.messages[0].text,
+      parts: [{ message_id: "a", role: "user", start: 0, end: 10 }] } }] }
+  } })
+  expect(await run(probe, "q", saved)).toMatchObject({
+    initial: { rejected: false, search: { visible: false } },
+    keyword: { rejected: true, all: false },
+    semantic: { rejected: false, search: { visible: true } },
+  })
+  expect(calls).toEqual(["find-hybrid", "explore-hybrid", "read", "find", "explore-all",
+    "semantic find", "semantic explore-all"])
+  expect(saved).toHaveLength(1)
+  expect(saved[0].search).toEqual([{ id: "a", start: 0, end: 2 }, { id: "a", start: 5, end: 10 }])
 })

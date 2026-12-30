@@ -136,7 +136,8 @@ questions with at least one target span. `partial` means some target
 bytes were visible but the question failed the visibility rule.
 `unique` and `repeated` count message bytes across the retained responses.
 `cost` counts compact JSON bytes of the individual response, including
-its citations. A rejected query costs zero. `histories` contains rows of
+citations and any `literal` flag, excluding the reserve. A rejected
+query costs zero. `histories` contains rows of
 `[history, n, rejected, all, eligible, search, start, expanded, both]`;
 the last four count visibility, with `both` the intersection of `start`
 and `expanded`. `location` uses labels to split single-source hits by
@@ -148,7 +149,7 @@ zero-based. `ranks` lists one-based session or scene positions in the
 order returned. A rejection gives `null`, an empty result `[]`. The
 remaining flags record complete source coverage (`all`), whether a
 target span exists (`eligible`) and visibility after each action. These
-rows always describe the original hybrid search.
+rows describe the original hybrid search unless nested under `baselines`.
 
 For a separate diagnostic, add `--retry-rejected` to the `1:1` runs.
 On `invalid_query` only, replay the identical question by keyword and
@@ -156,6 +157,13 @@ with `--semantic`. The latter passes the public question on the CLI.
 `afterRejection` counts each alternative separately, including the
 evidence after reading or exploring its own results. The primary scores
 and saved reader inputs still treat the original rejection as a miss.
+
+To compare all three methods on the same index, use `--baselines`.
+This includes `afterRejection` and runs the alternatives on accepted
+questions too. `baselines.keyword` and `baselines.semantic` report the
+same metrics for their own rankings, including `cases` when requested.
+Only hybrid search uses the weights. These extra runs leave the reader
+inputs unchanged.
 
 ### Run the blinded pilot
 
