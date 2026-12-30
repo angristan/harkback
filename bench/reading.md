@@ -105,7 +105,9 @@ labeled message**. We check the source, speaker, message ID, text and
 UTF-8 offsets, then merge overlapping ranges. Seeing a message ID on
 a fragment can still leave some text missing. An unparseable query
 scores zero; an encoder failure or invalid citation stops the replay.
-These counts measure what a reader could see. We didn't grade answers.
+These counts measure what a reader could see. The [blinded reader
+pilot](reader-results.md) checks answer quality and citation support
+separately.
 
 We used the [published engine](https://github.com/angristan/harkback/tree/28460166c795f7c649f5addbd28453bcb400024c),
 [EmbeddingGemma 2](multilingual.md#encoders), eight collections, seed

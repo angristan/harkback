@@ -108,6 +108,123 @@ controls and diagnostics out of that estimate. These probes test one
 reader given fixed excerpts. They do not measure whether an agent would
 decide to explore, or whether automatic recall should trigger.
 
+## Check the published numbers
+
+The [results](reader-results.md) use the protocol above. Run these
+checks from the repository root with Bun. They need no encoder or model.
+
+The [reader outcomes](results/reader.json) contain question positions
+and scores. `before` and `after` describe label visibility. `valid`
+means the reader supplied an answer and cited only visible IDs, with at
+least one citation. `pass` requires both meaning and support, except
+on the abstention controls. `retained` records support after removing
+newly visible text: `empty` means no cited fragments remained. The
+summary keeps each draw separate and excludes repeat calls.
+
+```bash
+bun bench/answer-pilot.ts summarize bench/results/reader.json
+```
+
+For each answer that passed only after exploration, the
+[citation positions](results/citations.json) give the visible parts of
+the lines it cited. Join on `dataset`, `history` and `index`. Source
+rank, session and turn start at one. Ranges are zero-based UTF-8 byte
+offsets within the turn, with the end excluded. `start` and `expanded`
+both include search. In a separate check after grading, we asked if
+every `expanded` range fit inside a `start` range on the same line.
+The reader never saw the `start` alternative. To count the cases
+where opening the first hit would have shown every cited byte:
+
+```bash
+bun -e '
+  const rows = await Bun.file("bench/results/reader.json").json()
+  const wins = await Bun.file("bench/results/citations.json").json()
+  const covers = line => line.expanded.every(([a, b]) =>
+    line.start.some(([lo, hi]) => lo <= a && b <= hi))
+  for (const [draw, group] of Map.groupBy(rows, r => r.draw)) {
+    const gains = group.filter(r => r.retained)
+    if (!gains.length) continue
+    const covered = gains.filter(r => wins.find(w => w.dataset === r.dataset &&
+      w.history === r.history && w.index === r.index).lines.every(covers))
+    console.log(draw, covered.length, "of", gains.length)
+  }
+'
+```
+
+In the [retrieval results](results/answers.json), `runs` holds the
+[reports below](#run-the-comparison) without individual cases.
+`bothWeights` gives `[history, all, expanded]` counts where **both**
+weights succeeded. The command prints exploration versus reading at
+`1:1`, then `1:8` versus `1:1` for complete sources and for visibility
+after exploration. Replace `en local` with `ru cross`, `friends local`
+or `locomo local` to change the comparison.
+
+```bash
+bun -e '
+  import { pairedCounts } from "./bench/paired"
+  const { runs, bothWeights } = await Bun.file("bench/results/answers.json").json()
+  const [dataset, mode] = Bun.argv.slice(1)
+  const at = weights => runs.find(r => r.dataset === dataset && r.weights === weights)[mode].histories
+  const a = at("1:1"), b = new Map(at("1:8").map(row => [row[0], row]))
+  const overlap = new Map(bothWeights[dataset][mode].map(([h, ...counts]) => [h, counts]))
+  console.log(pairedCounts(a.map(([, size, , , , , start, expanded, both]) =>
+    ({ size, gains: expanded - both, losses: start - both }))))
+  for (const [i, field] of [3, 7].entries()) {
+    console.log(pairedCounts(a.map(row => {
+      const [h, size] = row, shared = overlap.get(h)[i]
+      return { size, gains: b.get(h)[field] - shared, losses: row[field] - shared }
+    })))
+  }
+' en local
+```
+
+To rescore [RUMBA rankings](results/rumba.json), set `ru` and `en` to
+the two [pinned files](#independent-checks). Each row begins with a
+zero-based history and question index. The remaining columns follow
+`methods` in `history language/question language/search mode` order.
+Session positions start at one. Both languages share the same labels
+after the exclusion above. The last four rows require every labeled
+session in **all four** combinations of history and question language.
+Each gives the total, then the subset where hybrid search accepted
+both questions. The two hybrid weights had identical rejections.
+
+```bash
+bun -e '
+  import assert from "node:assert/strict"
+  import { rumba } from "./bench/answer-data"
+  const [ru, en] = Bun.argv.slice(1)
+  const { methods, rows } = await Bun.file("bench/results/rumba.json").json()
+  const targets = new Map()
+  for (const { history, probes } of await rumba(ru, en, "ru")) {
+    for (const p of probes) {
+      if (!p.category.startsWith("Abstention,")) targets.set(`${history}/${p.index}`, p.sources)
+    }
+  }
+  const counts = methods.map(method => ({ method, rejected: 0, first: 0, any: 0 }))
+  const complete = methods.map(() => new Set()), accepted = new Set()
+  for (const [h, i, ...ranks] of rows) {
+    const key = `${h}/${i}`, gold = targets.get(key)
+    assert(targets.delete(key) && ranks.length === counts.length)
+    if (ranks.every((list, j) => !methods[j].endsWith("/1:1") || list !== null)) accepted.add(key)
+    ranks.forEach((list, j) => {
+      const found = (list ?? []).map(n => `session_${n}`), r = counts[j]
+      r.rejected += Number(list === null)
+      r.first += Number(gold.includes(found[0]))
+      r.any += Number(gold.some(s => found.includes(s)))
+      if (gold.every(s => found.includes(s))) complete[j].add(key)
+    })
+  }
+  assert.equal(targets.size, 0)
+  console.table(counts.map((row, j) => ({ ...row, all: complete[j].size })))
+  console.log("Accepted in both languages:", accepted.size)
+  const groups = Map.groupBy(methods.keys(), j => methods[j].split("/")[2])
+  for (const [mode, cols] of groups) {
+    const shared = cols.map(j => complete[j]).reduce((a, b) => a.intersection(b))
+    console.log(mode, shared.size, "overall,", shared.intersection(accepted).size, "among accepted")
+  }
+' "$ru" "$en"
+```
+
 ## Run the comparison
 
 The [protocol](https://github.com/angristan/harkback/commit/bba994f20928744310b6a4ed02ed85a4944ca1b0)
@@ -117,17 +234,22 @@ absolute CLI path. Replace `9932` with your port or `@profile.json`.
 Use the linked data files: `ru` and `en` point to `data_locomo_format.json`
 and `data_locomo_format_en.json` in RUMBA, `friends` to `friendsqa_tst.json`
 and `loc` to the [original LoCoMo-10 file](selection.md#evidence-retrieval).
-The [loaders](answer-data.ts) check the file contents.
+The [loaders](answer-data.ts) check the file contents. The
+[benchmark revision](https://github.com/angristan/harkback/tree/3ffe6f56eb94ecbbf2e6e4da0fcef4b58159b7b3/bench)
+also runs keyword and semantic comparisons on the pinned public questions.
+Omit `--baselines` to skip those extra searches.
 
 ```bash
 umask 077
 work=$(mktemp -d)
 for lang in ru en; do
-  bun bench/answers.ts "$h" 9932 "$lang" "$ru" "$en" --save "$work/$lang.positions"
+  bun bench/answers.ts "$h" 9932 "$lang" "$ru" "$en" --baselines --save "$work/$lang.positions"
   bun bench/answers.ts "$h" 9932 "$lang" "$ru" "$en" --weights 1:8
 done
-bun bench/answers.ts "$h" 9932 friends "$friends"
-bun bench/answers.ts "$h" 9932 locomo "$loc" --save "$work/locomo.positions"
+bun bench/answers.ts "$h" 9932 friends "$friends" --baselines
+bun bench/answers.ts "$h" 9932 friends "$friends" --weights 1:8
+bun bench/answers.ts "$h" 9932 locomo "$loc" --baselines --save "$work/locomo.positions"
+bun bench/answers.ts "$h" 9932 locomo "$loc" --weights 1:8
 ```
 
 `local` uses questions in the history language. `cross` switches only
@@ -151,7 +273,7 @@ remaining flags record complete source coverage (`all`), whether a
 target span exists (`eligible`) and visibility after each action. These
 rows describe the original hybrid search unless nested under `baselines`.
 
-For a separate diagnostic, add `--retry-rejected` to the `1:1` runs.
+To limit the extra searches, replace `--baselines` with `--retry-rejected`.
 On `invalid_query` only, replay the identical question by keyword and
 with `--semantic`. The latter passes the public question on the CLI.
 `afterRejection` counts each alternative separately, including the
@@ -192,5 +314,8 @@ bun bench/answer-pilot.ts score "$work" > "$work/outcomes.json"
 bun bench/answer-pilot.ts summarize "$work/outcomes.json"
 ```
 
-The outcome file contains positions and scores. Delete the private
-directory after checking the results.
+The outcome file contains positions and scores. New model calls can
+give different answers and grades. The published files let you rescore
+the recorded decisions. Checking the underlying judgments requires the
+original responses, which we don't publish. Delete the private directory
+after checking the results.

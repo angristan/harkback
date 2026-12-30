@@ -1,0 +1,11 @@
+[
+  {"dataset":"en","history":76,"index":11,"lines":[{"rank":1,"session":36,"turn":2,"search":[],"start":[[0,1845]],"expanded":[[0,1505]]}]},
+  {"dataset":"en","history":22,"index":13,"lines":[{"rank":1,"session":18,"turn":5,"search":[],"start":[[0,106]],"expanded":[[0,106]]}]},
+  {"dataset":"en","history":67,"index":9,"lines":[{"rank":1,"session":28,"turn":3,"search":[[0,178]],"start":[[0,178]],"expanded":[[0,178]]},{"rank":1,"session":28,"turn":15,"search":[],"start":[],"expanded":[[0,38]]},{"rank":1,"session":28,"turn":16,"search":[],"start":[],"expanded":[[0,816]]}]},
+  {"dataset":"en","history":49,"index":9,"lines":[{"rank":1,"session":28,"turn":1,"search":[[0,104]],"start":[[0,104]],"expanded":[[0,104]]},{"rank":1,"session":28,"turn":5,"search":[],"start":[[0,120]],"expanded":[[0,120]]}]},
+  {"dataset":"locomo","history":2,"index":67,"lines":[{"rank":1,"session":1,"turn":10,"search":[[0,275]],"start":[[0,275]],"expanded":[[0,275]]},{"rank":1,"session":1,"turn":11,"search":[[0,68]],"start":[[0,68]],"expanded":[[0,68]]},{"rank":1,"session":1,"turn":12,"search":[],"start":[[0,110]],"expanded":[[0,110]]}]},
+  {"dataset":"locomo","history":3,"index":93,"lines":[{"rank":3,"session":10,"turn":4,"search":[[0,117]],"start":[[0,117]],"expanded":[[0,117]]},{"rank":3,"session":10,"turn":6,"search":[],"start":[],"expanded":[[0,175]]}]},
+  {"dataset":"locomo","history":4,"index":154,"lines":[{"rank":1,"session":23,"turn":5,"search":[],"start":[[0,287]],"expanded":[[0,287]]}]},
+  {"dataset":"locomo","history":5,"index":94,"lines":[{"rank":1,"session":19,"turn":9,"search":[[0,82]],"start":[[0,82]],"expanded":[[0,82]]},{"rank":1,"session":19,"turn":10,"search":[],"start":[[0,100]],"expanded":[[0,100]]}]},
+  {"dataset":"locomo","history":6,"index":122,"lines":[{"rank":1,"session":23,"turn":15,"search":[],"start":[[0,109]],"expanded":[[0,109]]}]}
+]
