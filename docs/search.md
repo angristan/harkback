@@ -166,11 +166,20 @@ weight is at least the keyword weight:
 
 1. Inspect up to 20 results per collection in local fusion order. Keep
    the first five and any others in that page ranked 1–5 by vector search.
-2. Set `score` to cosine similarity. Add 0.04 when the same passage also
-   ranks in the collection's first three keyword matches. A source without
-   vector evidence gets −1. The bonus can take the score above 1.
+2. Set `score` to cosine similarity, or −1 without a vector match. A
+   source in its collection's first three keyword matches gets a 0.04
+   bonus if both methods chose the same passage. If they chose different
+   passages, a plain query can earn part or all of that bonus.
 3. Break ties by the original fusion score (`local_score`), then
    collection name and source ID. Keep the first five results in `hits`.
+
+For two different passages, the bonus is 0.04 times the fraction of the
+query's keyword weight they cover together. This requires at least two
+distinct plain terms. Compounds, phrases and Boolean expressions don't
+qualify. Count each term once per source. A term in `d` of `N` retained
+sources weighs `ln((N + 0.5) / (d + 0.5))`. Unmatched terms count toward
+the total weight. If every term occurs in every source, there's no bonus
+for different passages. Scores can exceed 1.
 
 A question without spaces can parse as **one clause**. For a single
 unquoted term or compound, Harkback checks the first five hits from

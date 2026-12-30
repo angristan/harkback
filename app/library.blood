@@ -93,14 +93,18 @@ priv fn encode_results(move results: Results) -> str {
     std.json.encode(results)
 }
 
+priv fn match_terms(mut found: Set<str>, words: Set<str>, text: str) fails { tallyho.Error } {
+    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
+        if words.contains(token.text) { let _ = found.insert_str_view(token.text) }
+    }
+}
+
 // In a mixed library BM25 and fusion scores have different scales.
 // Interleave each list by local rank. Break ties with the number of
 // distinct query tokens found together in a single returned passage.
 priv fn overlap(words: Set<str>, text: str) -> u64 fails { tallyho.Error } {
     let found = Set.new<str>()
-    for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
-        if words.contains(token.text) { let _ = found.insert_str_view(token.text) }
-    }
+    match_terms(mut found, words, text)?
     found.len()
 }
 
@@ -318,16 +322,18 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         }
         if suggesting && words.is_empty() { return Results {} }
     }
-    let earlier = Set.new<str>()
+    let plain = Set.new<str>()
+    let short = request.lexical.clauses.len() <= 16
     if !suggesting && !semantic && literal.is_none() && request.lexical.clauses.len() >= 2 &&
-       request.lexical.clauses.len() <= 16 && request.lexical.nodes.is_empty() && plain_clauses(request.lexical) {
+       (short || rerank) && request.lexical.nodes.is_empty() && plain_clauses(request.lexical) {
         for clause in request.lexical.clauses {
             for token in tallyho.tokenize(clause.text, tallyho.Tokenizer {})? {
-                let _ = earlier.insert_str_view(token.text)
+                let _ = plain.insert_str_view(token.text)
             }
         }
     }
-    let enrich = earlier.len() >= 2 && earlier.len() <= 16
+    let enrich = short && plain.len() >= 2 && plain.len() <= 16
+    let split: Vec<u64> = []
     let preserve = hybrid && preserve_semantic(request, query)
     let corroborate = preserve && rerank && enrich
     // The CLI has no overall deadline. Give its optional reserve scan
@@ -385,6 +391,9 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
         }
         for i in 0..page.hits.len() {
             let hit = page.hits[i]
+            if rerank && plain.len() >= 2 && hit.other_passage.is_some() && leading_keyword_passage(hit).is_some() {
+                split.push(results.hits.len())
+            }
             let score = if encoder.space.is_empty() || mixed { 1.0 / (61 + i).to_f64() }
                         else if rerank || vector_only { cross_collection_score(hit) } else { hit.score }
             let terms: Option<u64> = if mixed { .Some(coverage(words, hit, item.lexical_only)?) } else { .None }
@@ -418,6 +427,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             close_reader(readers.swap_remove(at) catch { _ => fail tallyho.Error.Corrupt })
         }
     }
+    score_split_passages(mut results.hits, split.view_of(), plain)?
     if local_limit.is_none() { sort_matches(mut results.hits) }
     if suggesting { return move results }
     let out = Results { literal, hits: move results.hits }
@@ -437,7 +447,7 @@ priv fn search_library(lib: Library, mut readers: Vec<Reader>, reuse: bool, quer
             if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { break }
             if !(out.hits.any { h => h.library == item.name && has_reply(h) }) { continue }
             with_snapshot(item, readers, reopen, publications) { index =>
-                add_earlier(index, mut out, item.name, earlier, explore, deadline, leaders, request.embedding)?
+                add_earlier(index, mut out, item.name, plain, explore, deadline, leaders, request.embedding)?
             }?
         }
         // Prefer a close reply from another collection for the reserve

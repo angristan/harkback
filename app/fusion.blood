@@ -107,13 +107,50 @@ priv fn unseen_reply(hits: Vec<Match>, leaders: Map<str, Leader>) -> Option<u64>
     .None
 }
 
-// Only reward keywords in the vector's own passage.
+priv const KEYWORD_BONUS: f64 = 0.04
+
+priv fn leading_keyword_passage(hit: SearchHit) -> Option<u64> {
+    if hit.lexical is .Some(l) && l.rank <= 3 { return .Some(l.ordinal) }
+    .None
+}
+
+// Agreement on one passage gets the full bonus immediately.
 priv fn cross_collection_score(hit: SearchHit) -> f64 {
     let .Some(v) = hit.vector else { return -1.0 }
-    if hit.lexical is .Some(l) {
-        if l.rank <= 3 && l.ordinal == v.ordinal { return v.score + 0.04 }
-    }
+    if leading_keyword_passage(hit) == .Some(v.ordinal) { return v.score + KEYWORD_BONUS }
     v.score
+}
+
+// When the methods chose different passages, measure how much of
+// the query they cover together. Count a term once per source across
+// both winners. Unmatched terms still contribute to the denominator.
+priv fn score_split_passages(mut hits: Vec<Match>, split: [u64], query: Set<str>) fails { tallyho.Error } {
+    if split.len == 0 { return }
+    let matches: Vec<Set<str>> = []
+    let counts = Map.new<str, u64>()
+    for hit in hits {
+        let found = Set.new<str>()
+        match_terms(mut found, query, hit.passage.text)?
+        if hit.other_passage is .Some(other) { match_terms(mut found, query, other.text)? }
+        for word in found.items_view() {
+            let count = counts.lookup(word) ?? 0
+            counts.insert_str_view(word, count + 1)
+        }
+        matches.push(move found)
+    }
+    let total = 0.0
+    let earned = Vec.filled<f64>(split.len, 0.0)
+    for word in query.items_view() {
+        let count = counts.lookup(word) ?? 0
+        let weight = std.f64.ln((hits.len().to_f64() + 0.5) / (count.to_f64() + 0.5))
+        total += weight
+        for i in 0..split.len {
+            if matches[split[i]].contains(word) { earned[i] += weight }
+        }
+    }
+    if total > 0.0 {
+        for i in 0..split.len { hits[split[i]].score += KEYWORD_BONUS * (earned[i] / total) }
+    }
 }
 
 // Tallyho reports both winning ordinals but materializes only the stronger

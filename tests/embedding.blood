@@ -270,16 +270,18 @@ test "hybrid keeps both cited winners, flips the primary with weights and embeds
     }
 }
 
-test "only same-passage support promotes a vector match in the wider page" {
+test "same-passage agreement earns the full bonus before comparing sources" {
     let hit = SearchHit {
         id: "x", source: "s", score: 0.1, passage: tallyho.PassageChunk { ordinal: 1, text: "x", parts: [] },
         vector: .Some(tallyho.PassageEvidence { rank: 5, ordinal: 1, score: 0.75, contribution: 0.1 }),
         lexical: .Some(tallyho.PassageEvidence { rank: 3, ordinal: 0, score: 9.0, contribution: 0.01 })
     }
     assert keep_candidate(6, hit.vector) && cross_collection_score(hit) == 0.75
+    assert leading_keyword_passage(hit) == .Some(0)
     hit.lexical = .Some(tallyho.PassageEvidence { rank: 3, ordinal: 1, score: 9.0, contribution: 0.01 })
     assert cross_collection_score(hit) == 0.79
     hit.lexical = .Some(tallyho.PassageEvidence { rank: 4, ordinal: 1, score: 9.0, contribution: 0.01 })
+    assert leading_keyword_passage(hit).is_none()
     assert cross_collection_score(hit) == 0.75
     hit.vector = .Some(tallyho.PassageEvidence { rank: 6, ordinal: 1, score: 0.7, contribution: 0.1 })
     assert !keep_candidate(6, hit.vector) && keep_candidate(5, hit.vector)
@@ -505,6 +507,63 @@ test "one clause compares cosines across vector-only pages until a keyword match
         let tied = find_all(lib, "timetable", encoder, false, false)?
         assert tied.hits[0].score == tied.hits[1].score
         assert tied.hits[0].library == "b" && tied.hits[1].library == "z"
+    }
+}
+
+test "two winning passages share a bounded keyword bonus across collections" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-split")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/adapter", std.bytes.of_str("return {}"))?
+        let encoder = configured(Profile { port: 1234, model: "test", dimensions: 2 })?
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response {
+            model: "test", data: [Row { index: 0, embedding: [1.0, 0.0] }]
+        }))
+        let split = evidence_index(root, "z", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "a", role: "user", text: "brûlée brûlée" },
+            tallyho.PassageMessage { id: "b", role: "user", text: "mer" }
+        ] }], [1.0, 0.2])?
+        let other = evidence_index(root, "a", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "c", role: "user", text: "orchard" }
+        ] }], [0.0])?
+        let lib = Library { sources: [move split, move other] }
+        for explore in [false, true] {
+            for ratio in ["1:1", "1:8"] {
+                let weights = parse_weights(ratio)?
+                http.ClientStubCtrl.clear_requests()
+                let page = find_all(lib, "BRÛLÉE mer", encoder, false, explore, weights)?
+                assert http.ClientStubCtrl.request_count() == 1
+                assert page.hits.len() == 2 && page.hits[0].library == "z"
+                let hit = page.hits[0]
+                assert hit.passage.ordinal == 1
+                assert hit.other_passage is .Some(p) && p.ordinal == 0
+                assert hit.score > 1.0 && hit.score < 1.04
+                assert page.hits[1].score == 1.0
+                let cosine = hit.score - 0.04
+                let missing = find_all(lib, "brûlée absente brûlée", encoder, false, explore, weights)?
+                assert missing.hits[1].library == "z"
+                let found = std.f64.ln(2.5 / 1.5)
+                let expected = cosine + 0.04 * found / (found + std.f64.ln(5.0))
+                assert (missing.hits[1].score - expected).abs() < 1e-12
+                for query in ["brûlée brûlée", "brûlée trajet-absent", "+brûlée mer", "brûlée OR mer"] {
+                    let original = find_all(lib, query, encoder, false, explore, weights)?
+                    assert original.hits[1].library == "z"
+                    assert (original.hits[1].score - cosine).abs() < 1e-12
+                }
+            }
+            lib.sources.reverse()
+        }
+        // Both words occur in every retained source. Without a
+        // distinguishing word, split winners keep their cosine.
+        lib.sources[1] = evidence_index(root, "both", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "d", role: "user", text: "brûlée mer" }
+        ] }], [0.0])?
+        let all = find_all(lib, "brûlée mer", encoder, false, false)?
+        assert all.hits[0].score == 1.04
+        assert all.hits[1].library == "z" && all.hits[1].score < 1.0
+        let original = find_all(lib, "brûlée OR mer", encoder, false, false)?
+        assert all.hits[1].score == original.hits[1].score
     }
 }
 
