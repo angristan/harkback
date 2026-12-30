@@ -68,7 +68,7 @@ export default Plugin.define({
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
       throw new Error('Harkback autoRecall must be a boolean, "references", "hybrid-references" or "experimental-hybrid".')
     }
-    if (hybrid && (socket === undefined || ctx.options.recallAliases !== undefined)) {
+    if (hybrid && ((socket === undefined && hybridSocket === undefined) || ctx.options.recallAliases !== undefined)) {
       throw new Error("Hybrid recall requires a socket and does not use recallAliases.")
     }
     if (followupRecall !== undefined && typeof followupRecall !== "boolean") {

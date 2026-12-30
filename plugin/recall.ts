@@ -734,8 +734,8 @@ export function recall(
         check()
         const remaining = abortAt - performance.now()
         if (remaining < 1) throw new LookupError("timeout")
-        // Give the independent keyword reader time to recover a failed
-        // vector lookup. Both attempts share the original abort signal.
+        // Leave time for a keyword worker to handle a failed vector lookup.
+        // Both attempts share the original abort signal.
         const reserve = hybridReferences ? Math.min(100, remaining / 4) : 0
         let useHybrid = !!hybrid
         let response: readonly Hit[] | Results

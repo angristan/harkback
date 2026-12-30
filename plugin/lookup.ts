@@ -173,14 +173,16 @@ export function encoderArgument({ port, embeddingProfile }: Record<string, unkno
 function configure(options: Record<string, unknown>) {
   const { socket, hybridSocket, binary, library } = options
   const encoder = encoderArgument(options)
-  if (socket !== undefined) {
+  if (socket !== undefined || hybridSocket !== undefined) {
     if (encoder !== undefined) throw new Error("Configure the encoder on the Harkback daemon.")
+    if (socket === undefined && (binary !== undefined || library !== undefined)) {
+      throw new Error("Use hybridSocket without CLI paths.")
+    }
     return {
-      socket: socketPath(socket),
+      socket: socketPath(socket === undefined ? hybridSocket : socket),
       hybridSocket: hybridSocket === undefined ? undefined : socketPath(hybridSocket),
     }
   }
-  if (hybridSocket !== undefined) throw new Error("Harkback hybridSocket requires socket.")
   if (!absolute(binary) || !absolute(library)) {
     throw new Error("Harkback requires absolute binary and library paths.")
   }
@@ -190,9 +192,10 @@ function configure(options: Record<string, unknown>) {
 export function createLookup(options: Record<string, unknown>) {
   const config = configure(options)
   const hybridRecall = options.autoRecall === "hybrid-references"
-  if (hybridRecall && (!config.socket || !config.hybridSocket || resolve(config.socket) === resolve(config.hybridSocket))) {
-    throw new Error("Harkback hybrid-references requires a separate hybridSocket.")
-  }
+  if (hybridRecall && !config.hybridSocket) throw new Error("Harkback hybrid-references requires hybridSocket.")
+  // Recheck the vector socket's ownership and directory permissions on every
+  // connection, including a keyword retry after a transient encoder failure.
+  const shared = config.hybridSocket !== undefined && resolve(config.socket) === resolve(config.hybridSocket)
   return async (command: Command, args: string[], signal?: AbortSignal, abortAt?: number) => {
     const suggest = isSuggestion(command)
     let rejectedRead = false
@@ -206,7 +209,7 @@ export function createLookup(options: Record<string, unknown>) {
         stdout = await socketExchange(path, [command, ...args], deadline, signal, true)
       } else if (config.socket !== undefined) {
         if (command !== "read" && args.length !== 1) throw new Error()
-        stdout = await socketExchange(config.socket, [command, ...args], deadline, signal)
+        stdout = await socketExchange(config.socket, [command, ...args], deadline, signal, shared)
       } else {
         if (command === "suggest-hybrid") throw new Error()
         const { binary, library, encoder } = config

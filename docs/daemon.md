@@ -80,16 +80,17 @@ doesn't identify the cause.
 
 ### Hybrid search
 
-For hybrid search, semantic search and automatic suggestions, use a separate library
-with fresh cache paths and a [local encoder profile](search.md#embedding-profiles).
-Save the library as `trial.json` alongside `library.json`.
+One daemon can serve keyword, hybrid and semantic searches, reads and
+automatic suggestions. Start it with a [local encoder profile](search.md#embedding-profiles).
+If you already have keyword-only indexes, copy the library file, give each
+vector collection a fresh cache path and set `library` to that copy.
+Keep the old caches for rollback.
 
 ```sh
-trial="$HOME/.config/harkback/trial.json"
 dir=$(mktemp -d)
-echo "$dir/trial.sock"
-"$h" sync-all "$trial" --embed @encoder.json
-"$h" serve "$trial" "$dir/trial.sock" 21600 --embed @encoder.json
+echo "$dir/query.sock"
+"$h" sync-all "$library" --embed @encoder.json
+"$h" serve "$library" "$dir/query.sock" 21600 --embed @encoder.json
 ```
 
 In another terminal, set `h` and `socket` as above, using the new path:
@@ -113,11 +114,14 @@ Its reply can include `lexical` and `vector` evidence for different passage ordi
 Both [hybrid recall modes](recall.md#hybrid-references) send `v3` with the
 remaining budget. All vector lookups share a worker, queue and readers.
 A busy encoder can delay or expire a suggestion.
-Ordinary socket searches and `suggest` stay lexical.
+Keyword workers handle ordinary searches, reads and `suggest` even
+while the encoder is busy. If embedding fails, the last published index
+stays searchable. Changes that need new vectors wait for a successful sync.
+If the daemon itself stops, all lookups on that socket stop.
+
 Keep the encoder and its loopback interface isolated from other users.
 The daemon sends it text from vector-enabled collections and incoming
-hybrid and semantic queries. Stop the trial and switch back to the original socket
-to resume using the original caches.
+hybrid and semantic queries.
 
 ### Semantic search
 

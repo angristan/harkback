@@ -39,10 +39,12 @@ async function daemon(reply: (peer: Socket, request: string) => void, run: (path
 test("socket paths are absolute and fit sockaddr_un; port is CLI-only", () => {
   for (const socket of [null, 123, "", "relative", "/bad\0path", "/bad\ud800", "/" + "é".repeat(54)]) {
     expect(() => createLookup({ socket })).toThrow()
+    expect(() => createLookup({ hybridSocket: socket })).toThrow()
     expect(() => createLookup({ socket: "/run/test.sock", hybridSocket: socket })).toThrow()
   }
   expect(() => createLookup({ binary: "/bin/test", library: "/index", hybridSocket: "/run/trial.sock" })).toThrow()
   expect(() => createLookup({ socket: "/run/test.sock", port: 9932 })).toThrow()
+  expect(() => createLookup({ hybridSocket: "/run/test.sock", port: 9932 })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "relative" })).toThrow()
   expect(() => createLookup({ binary: "/bin/test", library: "/index", port: 0 })).toThrow()
 })
@@ -211,13 +213,88 @@ test("v3 suggestions subtract the session check and reserve 15 ms before roundin
   })
 })
 
-test("hybrid references require a separate vector socket and reject aliases", async () => {
+test("hybrid references require a vector socket and reject aliases", async () => {
   const options = { socket: "/run/test.sock", autoRecall: "hybrid-references" }
   await expect(manual(options)).rejects.toThrow("hybridSocket")
-  for (const hybridSocket of [options.socket, "/run/./test.sock"]) {
-    await expect(manual({ ...options, hybridSocket })).rejects.toThrow("hybridSocket")
-  }
   await expect(manual({ ...options, hybridSocket: "/run/v.sock", recallAliases: [] })).rejects.toThrow("recallAliases")
+  await expect(manual({ hybridSocket: options.socket, autoRecall: "hybrid-references", recallAliases: [] }))
+    .rejects.toThrow("recallAliases")
+})
+
+test("one private vector socket serves every manual tool with recall off", async () => {
+  const calls: string[][] = []
+  await daemon((peer, request) => {
+    const args = JSON.parse(request)
+    calls.push(args)
+    peer.end(args[1] === "read" ? '{"messages":[]}\n' : '{"hits":[],"truncated":false}\n')
+  }, async hybridSocket => {
+    const tools = await manual({ hybridSocket })
+    const query = "guide vélo"
+    const ctx = { sessionID: "current", signal: new AbortController().signal }
+    expect(tools.memory_search.input.mode).toEqual(["lexical", "semantic", "hybrid", "updates"])
+    expect(tools.memory_explore.input.mode).toEqual(["lexical", "semantic", "hybrid"])
+    await tools.memory_search.execute({ query }, ctx)
+    await tools.memory_search.execute({ query, mode: "updates" }, ctx)
+    await tools.memory_search.execute({ query, mode: "hybrid" }, ctx)
+    await tools.memory_explore.execute({ query, mode: "semantic" }, ctx)
+    await tools.memory_read.execute({ library: "chat", source: "older" }, ctx)
+    expect(calls).toEqual([
+      ["v2", "find", query], ["v2", "updates", query], ["v2", "find-hybrid", query],
+      ["v2", "explore-semantic", query], ["v2", "read", "chat", "older"],
+    ])
+    await chmod(dirname(hybridSocket), 0o710)
+    await expect(tools.memory_search.execute({ query }, ctx)).rejects.toThrow(failure)
+    await expect(tools.memory_search.execute({ query, mode: "hybrid" }, ctx)).rejects.toThrow(failure)
+    expect(calls).toHaveLength(5)
+  })
+})
+
+test("shared socket fallback uses the remaining budget and checks privacy again", async () => {
+  const calls: string[][] = []
+  let now = 100
+  let parent = ""
+  let changePermissions = false
+  const text = "Guide vélo"
+  const hit = { library: "chat", source: "older", passage: { ordinal: 1, text,
+    parts: [{ role: "user", message_id: "u", start: 0, end: Buffer.byteLength(text) }] } }
+  await daemon(async (peer, request) => {
+    const args = JSON.parse(request)
+    calls.push(args)
+    if (args[1] === "suggest-hybrid") {
+      now += 350
+      if (changePermissions) await chmod(parent, 0o710)
+      peer.end('{"error":"lookup failed","code":"encoder"}\n')
+    } else peer.end(JSON.stringify({ hits: [hit] }) + "\n")
+  }, async hybridSocket => {
+    parent = dirname(hybridSocket)
+    const clock = spyOn(performance, "now").mockImplementation(() => now)
+    try {
+      for (const socket of [undefined, hybridSocket, `${parent}/./test.sock`]) {
+        await chmod(parent, 0o700)
+        const hooks: Record<string, Function[]> = { prompt: [], context: [] }
+        const tools = await manual({ socket, hybridSocket, autoRecall: "hybrid-references", recallTimeoutMs: 500 }, hooks)
+        for (const unsafe of [false, true]) {
+          changePermissions = unsafe
+          calls.length = 0
+          const sessionID = `s${now}`, messageID = `m${now}`
+          const messages = [{ role: "user", id: messageID, content: [{ type: "text", text }] }]
+          for (const prompt of hooks.prompt) await prompt({ sessionID, messageID, prompt: { text } })
+          for (const context of hooks.context) await context({ sessionID, tools, messages })
+          expect(calls[0]).toEqual(["v3", "suggest-hybrid", text, "385"])
+          if (unsafe) {
+            expect(calls).toHaveLength(1)
+            expect(messages[0].content).toEqual([{ type: "text", text }])
+          } else {
+            expect(calls).toHaveLength(2)
+            expect(calls[1]).toEqual(["v3", "suggest", "guide vélo", "135"])
+            expect(messages[0].content[0].text).toContain('"source":"older"')
+          }
+        }
+      }
+    } finally {
+      clock.mockRestore()
+    }
+  })
 })
 
 test("hybrid references keep titles local and fall back only on transient failures within one deadline", async () => {

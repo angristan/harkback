@@ -26,7 +26,7 @@ Saved results can be truncated and omit automatic suggestions.
 
 ## Connection limits
 
-Update the CLI or both daemons before the plugin. Older readers may
+Update the CLI or any running daemons before the plugin. Older readers may
 reject `updates`, `--after`, `--context` or [semantic socket commands](daemon.md#semantic-search).
 Each socket lookup uses a new connection. Manual requests use `v2` for
 detailed errors. Automatic recall uses `v3` to send its

@@ -142,12 +142,11 @@ There is no minimum word length or capitalization requirement.
 
 ## Hybrid references
 
-With two [local daemons](daemon.md#hybrid-search), set:
+For a [local daemon with vector indexing](daemon.md#hybrid-search), set:
 
 ```json
 {
-  "socket": "/run/harkback/query.sock",
-  "hybridSocket": "/run/harkback-vectors/query.sock",
+  "hybridSocket": "/run/harkback/query.sock",
   "autoRecall": "hybrid-references",
   "recallTimeoutMs": 500
 }
@@ -185,8 +184,10 @@ Omit `port`, `embeddingProfile` and `recallAliases`.
 
 The plugin reserves a quarter of the remaining lookup time for keyword
 fallback, up to 100 ms. If the encoder or vector reader is unavailable,
-busy, disconnected or times out, the plugin tries keywords on `socket`
-within the original deadline. The same keyword rules apply.
+busy, disconnected or times out, the plugin tries keywords within the
+original deadline. It opens a new connection to the same daemon unless
+you set `socket` to a [separate keyword daemon](../plugin/README.md#connect-to-a-local-daemon).
+The same keyword rules apply.
 A successful search with weak or empty results ends the lookup.
 Manual tools keep their existing routing and timeouts.
 
@@ -271,12 +272,12 @@ before enabling this option.
 
 ## Experimental hybrid recall
 
-Start a [separate daemon with vector indexing](daemon.md#serve-a-library-over-a-unix-socket).
+Start a [daemon with vector indexing](daemon.md#hybrid-search).
 Use this `options` object:
 
 ```json
 {
-  "socket": "/absolute/path/to/trial.sock",
+  "hybridSocket": "/absolute/path/to/trial.sock",
   "autoRecall": "experimental-hybrid"
 }
 ```

@@ -44,12 +44,17 @@ with the following object. The daemon selects the library.
 }
 ```
 
-Omit `port` and `embeddingProfile`. In socket mode the plugin ignores
-`binary` and `library`, even when the daemon is down. For hybrid and
-[semantic search](../docs/daemon.md#semantic-search), set `hybridSocket`
-to a second daemon with the same source IDs and separate vector caches.
-The OpenCode user must own that socket and its private parent directory.
-The indexes update independently.
+For a daemon started with `--embed`, replace `socket` with `hybridSocket`.
+The same daemon handles keyword, hybrid and
+[semantic search](../docs/daemon.md#semantic-search), updates and reads.
+The OpenCode user must own the socket and its private parent directory.
+Omit `binary`, `library`, `port` and `embeddingProfile`. The plugin never
+falls back to the CLI when a daemon is down.
+
+To keep keyword indexing independent of the encoder, you can also set
+`socket` to a second daemon with the same source IDs and separate caches.
+It handles keyword searches, updates and reads. The two indexes can
+temporarily disagree while a source changes.
 
 ## Tools
 
@@ -105,7 +110,7 @@ to send matching history to the model provider automatically:
 - `"references"` sends IDs only. A note ID includes its relative path.
 - `"hybrid-references"` sends IDs by default. It uses the local encoder on
   `hybridSocket` and can [fall back to keywords](../docs/recall.md#hybrid-references)
-  on `socket` if the vector service fails. Set `recallPolicy.snippets` to
+  if the encoder fails. Set `recallPolicy.snippets` to
   `true` for one source or `"per-reference"` to allow [short quotes](../docs/recall.md#optional-selection-rules)
   with either or both sources. These settings send matching text to the
   model provider.
