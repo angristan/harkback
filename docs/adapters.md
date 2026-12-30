@@ -13,6 +13,8 @@ and can mark a partial list complete.
 * [Codex and Vibe](../adapters/rollouts.md) read file exports. Check the
   supported layouts before indexing. In particular, Vibe needs a
   self-contained projection with at most one matching journal.
+* [Session snapshots](session-exports.md) cover Pi, Claude Code, large Codex
+  rollouts and Vibe stores with separate chunks and multiple generations.
 
 The inventory and changed sources must fit in memory and one Tallyho batch.
 Lua's per-call limits do not cover SQL. The following sections describe

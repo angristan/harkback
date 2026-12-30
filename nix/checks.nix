@@ -18,5 +18,6 @@ pkgs.runCommand "harkback-tests" (pkgs.bloodBuild // {
   blood test --engine native --timeout 60 integration
   blood check integration
   blood lint integration
+  HARKBACK=$PWD/harkback ${pkgs.python314}/bin/python3 -B -m unittest discover -s ${../tools/sessions}
   touch "$out"
 ''
