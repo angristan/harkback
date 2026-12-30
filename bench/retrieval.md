@@ -184,59 +184,77 @@ with their original encoders.
 
 ### Can one session help find another?
 
-In a [controlled experiment](score.blood), using the highest-ranked
-session to score the others recovered six more complete sets on the
-205 English evaluation questions. On the Chinese versions,
-it gained ten sets and lost one. Both comparisons use **related**
-against its starting method, **passage + terms**.
+Yes, on these short histories. Scoring each session against the first
+result as well as the question raised English **all@5 from 189 to 193**
+on 205 evaluation questions. The same step took Chinese questions from
+183 to 190. It cost no extra encoder calls once we had one vector per
+whole session.
 
-Each score counts questions with **all** the labeled sessions in the
-first five. We used the same English user text, 32,000-byte cap and
-encoder as above and built both binaries with Blood 0.0.28.
+Each cell counts questions with **all** the labeled sessions in the
+first five. We used the English user text, 32,000-byte cap and encoder
+[above](#same-text-and-encoder), with Blood 0.0.28. **Supported** starts
+from **coverage**. **Related** and **expanded** start from **passage + terms**.
 
-| Questions | Count | Manual `1:1` | Passage + terms | Whole + terms | Related | Expanded |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| English, development | 214 | 193 | 189 | 195 | 196 | 196 |
-| English, evaluation | 205 | 184 | 182 | 187 | 188 | 188 |
-| Chinese, development | 214 | 185 | 189 | 191 | 191 | 190 |
-| Chinese, evaluation | 205 | 175 | 179 | 183 | 188 | 181 |
+| Questions | Count | Manual `1:1` | Passage + terms | Whole + terms | Related | Expanded | Coverage | Supported |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| English, development | 214 | 193 | 189 | 195 | 196 | 196 | 197 | 203 |
+| English, evaluation | 205 | 184 | 182 | 187 | 188 | 188 | 189 | 193 |
+| Chinese, development | 214 | 185 | 189 | 191 | 191 | 190 | 191 | 195 |
+| Chinese, evaluation | 205 | 175 | 179 | 183 | 188 | 181 | 183 | 190 |
+| Korean, development | 214 | 184 | 184 | 182 | 185 | 185 | 182 | 179 |
+| Korean, evaluation | 205 | 171 | 172 | 173 | 182 | 177 | 173 | 183 |
 
 We [grouped questions](longmemeval.ts) that share any labeled user
 text, including indirect links. For each of the 405 groups we hashed
 the smallest question ID with SHA-256. An even first big-endian 32-bit
-word assigned the group to development. We fixed the two feedback
-methods before scoring them on the evaluation questions. Earlier
-benchmarks had already used the full dataset.
+word assigned the group to development. We tried several scoring rules
+there and fixed each reported method before evaluating it. We had
+already seen evaluation results for related and expanded when we chose
+supported. Earlier benchmarks used the full dataset too.
 
-**Passage + terms** adds the best passage cosine to the sum of the
-weights of distinct query terms present anywhere in the session. A term
-in `d` of `N` nonblank sessions weighs `ln((N + 0.5) / (d + 0.5))`.
-We scale the two scores separately to 0–1 within that history. The
-**whole + terms** method uses whole-session cosine instead. Both feedback
-methods start from **passage + terms** and use its top session once:
+**How the [scores](score.blood) work.** Count each distinct query term
+once per session. A term in `d` of `N` nonblank sessions weighs
+`ln((N + 0.5) / (d + 0.5))`. Scale cosine scores to 0–1 within the
+history, mapping a constant score to zero.
 
-- **Related** adds the cosine between each whole-session vector and
-  the leader's vector.
-- **Expanded** takes terms from the leader that appear in another
+- **Passage + terms** adds the best passage cosine to the sum of the
+  matched term weights, also scaled to 0–1. **Whole + terms** uses
+  whole-session cosine instead.
+- **Coverage** (`whole_coverage`) adds whole-session cosine to the
+  matched weight divided by the total query weight present anywhere in
+  the history. The denominator is at least one, so a match on common
+  words alone may contribute little.
+- **Supported** and **related** add the cosine between each session
+  and the top session in their respective starting orders. This
+  feedback step uses whole-session vectors and unscaled cosine.
+- **Expanded** takes terms from its top session that occur in another
   session and are absent from the query. It picks the rarest first,
   up to the number of distinct query terms. Each session gets the
   weight of the selected terms it contains, divided by the greater
-  of one and the total query weight.
+  of one and the total query weight, including unmatched terms.
 
-Against manual `1:1`, **related** gained four complete sets and lost
-none on English evaluation questions. One gain came from a rejected
-manual query. On Chinese evaluation questions it gained 14 and lost one.
-The advantage over **whole + terms** was smaller: two gains and one
-loss in English, nine gains and four losses in Chinese.
+On English evaluation questions, supported gained nine complete sets
+and lost none against manual `1:1`. One gain came from a rejected manual
+query. Against coverage alone it gained four and lost none. These four
+changes came from four groups. With Chinese questions the corresponding
+pairs were 17 gains and two losses against manual, seven gains and no
+losses against coverage. The effect varied: on Korean development
+questions, feedback lost three sets and gained none. All seven methods
+scored 16/18 on the small Hebrew subset.
 
-Across both English splits, related found all required sessions on
-105/121 multi-session questions and expanded on 107/121. Both reached
-384/419 overall, below [Hotmemory's published 397/419](#comparisons-on-the-same-questions).
+Across both English splits, supported reached **396/419** all@5,
+**415/419** any@5 and **0.9467** nDCG@5. Sorting and deduplicating
+sessions as above preserved all three scores on every question.
+[Hotmemory's vector run](#comparisons-on-the-same-questions) reports
+397, 412 and 0.9375 with a different encoder. Supported found all
+sessions for 109/121 multi-session and 117/127 temporal questions;
+Hotmemory reports 114 in each category. The published totals don't
+allow a paired comparison.
 
-The experiment has every candidate in memory. Related also needs a
-vector for every whole session. Neither feedback method runs in the
-CLI or daemon. These scores say nothing about which messages were
-visible or whether an agent answered correctly.
+The benchmark holds the entire candidate set in memory. The CLI and
+daemon index passages and don't use this feedback step. Retrieving the
+right sessions doesn't tell us which messages a reader saw or whether
+it answered correctly.
 
 ### Ranking setup
 
@@ -648,20 +666,21 @@ bun bench/longmemeval.ts --controlled --whole-bytes 32000 --manual "$h" \
 
 For [session feedback](#can-one-session-help-find-another), add
 `--feedback` to that command and run once with `--fold dev` and once
-with `--fold test`. The `relatedVs` and `expandedVs` entries report
-paired gains and losses. `manualBalanced` is the manual `1:1` run.
+with `--fold test`. `supportedVs`, `relatedVs` and `expandedVs` report
+paired gains and losses. For example, `supportedVs["whole_coverage/all@5"]`
+isolates the feedback step. `manualBalanced` is the manual `1:1` run.
 `bench/earlier.ts` accepts the same folds for full conversations with
 user labels. Omit `--fold` for the separate `--all-roles` check.
 
-For the session-order check, use the same command with a local copy
-of the driver. After `longMemEval` verifies the file, pair each session
+For the session-order check, keep `--feedback` and use a local copy of
+the driver. After `longMemEval` verifies the file, pair each session
 with its ID and parsed `haystack_dates` timestamp. Sort each history
 oldest first, keeping file order for ties. Skip sessions without
 nonblank user text, then keep the first occurrence of each ID. Pass
 the aligned sessions and IDs to `evaluate`. Keep the dates out of the
-indexed text. Check that all 794 labels remain. To spot changes that
-cancel out in the totals, save each method's any@5 and all@5 from
-`recalls` in both runs and compare them by question ID.
+indexed text. Check that all 794 labels remain. Compare each method's
+any@5 and all@5 from `recalls` by question ID across the two runs.
+For `supported`, also compare `ndcg(order, labels, 5)` by question ID.
 
 For the [earlier-message comparison](#does-an-earlier-user-message-help),
 use the `1faed8e` binary as the first argument of `earlier.ts` and add
