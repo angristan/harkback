@@ -40,9 +40,12 @@ bash examples/demo.sh "$h" HEIC
 
 ## Tests
 
+[CI](../.github/workflows/ci.yml) runs two jobs in parallel on Linux x86-64
+for pushes to `main`, pull requests and manual runs. To run both locally:
+
 ```sh
 nix-build nix/checks.nix --no-out-link
-bun test tests/*.test.ts  # Optional OpenCode plugin tests
+nix-build nix/plugin-tests.nix --no-out-link
 ```
 
 `nix/checks.nix` runs native Blood tests against the release CLI. The tests use
@@ -50,9 +53,19 @@ bun test tests/*.test.ts  # Optional OpenCode plugin tests
 while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
 
-`nix-build integrations.nix --no-out-link` packages the adapters and
-plugin under `share/harkback` independently of the executable.
+`nix/plugin-tests.nix` uses Bun from the pinned Nixpkgs to test the packaged
+OpenCode plugin and benchmark helpers. The tests mock the OpenCode host
+and use loopback for a local reranker. With Bun installed, you can also run
+`bun test --no-install tests/*.test.ts` directly against the checkout.
+
+To package the adapters and plugin under `share/harkback` independently
+of the executable, run `nix-build integrations.nix --no-out-link`.
 The CLI and benchmark packages include [third-party notices](../THIRD_PARTY_NOTICES.md).
+
+The daily [Blood release check](../.github/workflows/blood-release.yml)
+fails when the pinned version differs from the latest stable release.
+Review the migration notes before changing the pin. The check has read-only
+access and runs separately from CI.
 
 ## Upgrades
 

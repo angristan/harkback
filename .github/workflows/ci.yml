@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  linux:
+    name: ${{ matrix.name }} (Linux x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: nix/checks.nix
+            name: Release CLI and Blood tests
+          - target: nix/plugin-tests.nix
+            name: Packaged plugin and Bun tests
+    steps:
+      - name: Set up Nix 2.36.1
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          # Blood requires x86-64-v3.
+          /lib64/ld-linux-x86-64.so.2 --help | grep -F 'x86-64-v3 (supported'
+
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://releases.nixos.org/nix/nix-2.36.1/nix-2.36.1-x86_64-linux.tar.xz \
+            -o nix.tar.xz
+          echo 'f2e2db957cdd61d1553e1080e984044413cf46c714ce06ba2e2cc9b84297e678  nix.tar.xz' |
+            sha256sum --check --strict
+          tar -xJf nix.tar.xz
+          printf '%s\n' 'sandbox = true' 'sandbox-fallback = false' 'max-jobs = 2' > nix.conf
+          ./nix-2.36.1-x86_64-linux/install --daemon --no-channel-add --yes \
+            --daemon-user-count 4 --nix-extra-conf-file "$PWD/nix.conf"
+          grep -Fxq 'sandbox = true' /etc/nix/nix.conf
+          grep -Fxq 'sandbox-fallback = false' /etc/nix/nix.conf
+          echo '/nix/var/nix/profiles/default/bin' >> "$GITHUB_PATH"
+
+      - name: Fetch the public commit
+        run: |
+          git init -q
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+
+      - name: Build and test
+        env:
+          NIX_REMOTE: daemon
+          TARGET: ${{ matrix.target }}
+        run: nix-build "$TARGET" --no-out-link --option allow-import-from-derivation false --cores 4
