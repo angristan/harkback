@@ -62,11 +62,6 @@ To package the adapters and plugin under `share/harkback` independently
 of the executable, run `nix-build integrations.nix --no-out-link`.
 The CLI and benchmark packages include [third-party notices](../THIRD_PARTY_NOTICES.md).
 
-The daily [Blood release check](../.github/workflows/blood-release.yml)
-fails when the pinned version differs from the latest stable release.
-Review the migration notes before changing the pin. The check has read-only
-access and runs separately from CI.
-
 ## Upgrades
 
 Before upgrading, stop all writers and back up each cache directory,
