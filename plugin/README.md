@@ -45,10 +45,11 @@ with the following object. The daemon selects the library.
 ```
 
 Omit `port` and `embeddingProfile`. In socket mode the plugin ignores
-`binary` and `library`, even when the daemon is down. For hybrid search, add `hybridSocket`
-pointing to a second daemon with the same source IDs and separate vector
-caches. The OpenCode user must own that socket and its private parent
-directory. The indexes update independently.
+`binary` and `library`, even when the daemon is down. For hybrid and
+[semantic search](../docs/daemon.md#semantic-search), set `hybridSocket`
+to a second daemon with the same source IDs and separate vector caches.
+The OpenCode user must own that socket and its private parent directory.
+The indexes update independently.
 
 ## Tools
 
@@ -65,10 +66,17 @@ keeping the other hits in order. The active chat ID stays in the plugin.
 For missing messages in this chat, use
 `opencode.session.read` or the [message API](https://opencode.ai/docs/build/api).
 
-Search again when a new finding makes earlier constraints relevant.
-If none of the hits fit, try [fewer, more distinctive words](../bench/retrieval.md#should-the-agent-translate-a-weak-query).
-Use the original language if you know it. If only a reply matches,
-use `memory_explore` to see nearby messages.
+If hybrid search rejects a natural-language question, repeat it unchanged
+with `mode: "semantic"`. This [manual retry](../bench/reader-results.md#how-stable-is-retrieval-across-languages)
+requires vectors in every collection. Semantic search ignores operators
+and skips `earlier_user`. If you meant to use operators, fix the syntax.
+
+If one conversation looks right, pass only `library` and `source` to
+`memory_read` to start at the beginning. If several look promising,
+`memory_explore` shows more of each. If none fit, try
+[fewer, more distinctive words](../bench/retrieval.md#should-the-agent-translate-a-weak-query)
+in the original language. Search again when a new finding makes earlier
+constraints relevant.
 
 If the five hits miss the user's words, call `memory_explore` with
 `mode: "hybrid"` and `includeReserve: true`. When available, `reserve`

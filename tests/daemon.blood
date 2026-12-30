@@ -19,7 +19,7 @@ test "workers reserve recall capacity, share spare slots and isolate HTTP" {
     assert reserved.len() == 2 && reserved[0] == PRIMARY && reserved[1] == RECALL
     assert manual.len() == 2 && manual[0] == MANUAL && manual[1] == RECALL
     assert shared.len() == 2 && shared[0] == RECALL && shared[1] == MANUAL
-    assert encoder.len() == 1 && encoder[0] == HYBRID
+    assert encoder.len() == 1 && encoder[0] == VECTOR
     assert worker_queues(3, 4, false)[0] == RECALL
 }
 

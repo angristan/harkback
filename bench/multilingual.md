@@ -392,12 +392,11 @@ With Qwen3, those counts were 258 and 22. In the [development chats](retrieval.m
 cosine ranked 14 of 16 identifier targets first with EmbeddingGemma 2
 and 13 with Qwen3. Hybrid kept all 16 first at both weights.
 
-The CLI's semantic mode is worth trying for a natural-language question
-that hybrid search rejects. If operators matter, correct the syntax.
-The [OpenCode plugin](../plugin/README.md#setup) offers semantic mode
-when it calls the CLI with an encoder. Its socket mode supports keyword
-and hybrid search. Neither automatically changes a rejected hybrid
-search into cosine search.
+For a natural-language question that hybrid search rejects, retry it
+with `--semantic` or `mode: "semantic"` in the
+[OpenCode plugin](../plugin/README.md#tools). The plugin supports this
+manual retry with a CLI encoder or a [vector daemon](../docs/daemon.md#semantic-search).
+If operators matter, correct the syntax.
 
 ## Fictional conversations
 

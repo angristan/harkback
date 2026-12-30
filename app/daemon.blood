@@ -76,8 +76,16 @@ priv fn send_line(fd: std.os.Fd, text: str, limit: u64, budget: u64 = SEND_NS)
     }
 }
 
-priv fn hybrid_request(args: Vec<str>) -> bool {
-    args.len() == 2 && (args[0] == "find-hybrid" || args[0] == "explore-hybrid" || args[0] == "suggest-hybrid")
+@derive(Copy)
+priv enum VectorMode { Hybrid, Semantic }
+
+priv fn vector_mode(args: [str]) -> Option<VectorMode> {
+    if args.len() != 2 { return .None }
+    match args[0] {
+        "find-hybrid" | "explore-hybrid" | "suggest-hybrid" => .Some(.Hybrid),
+        "find-semantic" | "explore-semantic" => .Some(.Semantic),
+        _ => .None,
+    }
 }
 
 priv fn suggestion(verb: str) -> bool {
@@ -90,15 +98,16 @@ priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, encoder: 
     if (args.any { arg => arg.contains("\u{0000}") }) { fail tallyho.Error.Invalid }
     if args.len() == 2 {
         if args[0] == "updates" { return std.json.encode(updates(lib, args[1], mut readers, true, context.deadline)?) }
-        let hybrid = hybrid_request(args)
-        if hybrid && encoder.space.is_empty() { fail tallyho.Error.Unsupported }
+        let mode = vector_mode(args)
+        if mode.is_some() && encoder.space.is_empty() { fail tallyho.Error.Unsupported }
         let suggesting = suggestion(args[0])
-        let explore = args[0] == "explore-all" || args[0] == "explore-hybrid"
-        if hybrid || suggesting || explore || args[0] == "find" {
-            let weights = if hybrid { parse_weights(lib.weights)? } else { Weights {} }
-            context.lexical_evidence = hybrid && suggesting
-            return encode_results(search_library(lib, mut readers, true, args[1], if hybrid { encoder.clone() } else { Encoder {} },
-                                                 false, explore, weights, suggesting, mut context)?)
+        if mode.is_some() || suggesting || args[0] == "explore-all" || args[0] == "find" {
+            let explore = args[0].starts_with("explore-")
+            let weights = if mode is .Some(.Hybrid) { parse_weights(lib.weights)? } else { Weights {} }
+            context.lexical_evidence = mode is .Some(.Hybrid) && suggesting
+            let model = if mode.is_some() { encoder.clone() } else { Encoder {} }
+            return encode_results(search_library(lib, mut readers, true, args[1], model, mode is .Some(.Semantic),
+                                                 explore, weights, suggesting, mut context)?)
         }
     }
     if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
@@ -134,7 +143,7 @@ priv fn failure_code(error: tallyho.Error, args: Vec<str>) -> str {
         .Uncertain => if verb == "read" { "stale" } else { "sync" },
         .Missing => if verb == "read" { "missing" } else { "unavailable" },
         .Limit => "limit",
-        .Invalid => if verb == "find" || verb == "explore-all" || verb == "updates" || hybrid_request(args) {
+        .Invalid => if verb == "find" || verb == "explore-all" || verb == "updates" || vector_mode(args).is_some() {
             "invalid_query"
         } else { "invalid_request" },
         .Io | .Corrupt | .Unsupported => "unavailable",
@@ -270,7 +279,7 @@ priv fn index_thread(move job: WatchJob)
 priv const MANUAL: u64 = 0
 priv const RECALL: u64 = 1
 priv const PRIMARY: u64 = 2
-priv const HYBRID: u64 = 3
+priv const VECTOR: u64 = 3
 
 priv linear struct QueryPool {
     recalls: Shared<()>
@@ -306,7 +315,7 @@ priv fn query_limit(limit: u64, cpus: u64, embed: bool) -> u64 fails { tallyho.E
 // wait_any prefers the first ready channel. Reserve one worker for prompts;
 // let the next favor manual work so a stream of suggestions can't starve reads.
 priv fn worker_queues(worker: u64, total: u64, embed: bool) -> Vec<u64> {
-    if embed && worker + 1 == total { return [HYBRID] }
+    if embed && worker + 1 == total { return [VECTOR] }
     if worker == 0 { return [PRIMARY, RECALL] }
     if worker == 1 { return [MANUAL, RECALL] }
     [RECALL, MANUAL]
@@ -323,7 +332,7 @@ priv fn start_pool(lib: Library, encoder: Encoder, size: u64) -> QueryPool
         for lane in order {
             queues.push_linear(pool.queues[lane].with_receiver { r => r.share() })
         }
-        let worker = if order[0] == HYBRID { encoder.clone() } else { Encoder {} }
+        let worker = if order[0] == VECTOR { encoder.clone() } else { Encoder {} }
         let job = QueryJob { lib: lib.clone(), encoder: move worker, queues: move queues }
         match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, query_thread) {
             .Ok(thread) => pool.threads.push_linear(move thread),

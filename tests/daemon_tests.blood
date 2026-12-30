@@ -172,8 +172,9 @@ test "serve routes queries across collections and keeps serving after errors and
         }
 
         assert invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"ferry", 1)?.is_empty()
-        for verb in ["find-hybrid", "explore-hybrid"] {
+        for verb in ["find-hybrid", "explore-hybrid", "find-semantic", "explore-semantic"] {
             reject_query(socket, [verb.clone(), "ferry"])?
+            assert request(socket, "[\"v2\",\"$verb\",\"ferry\"]\n")?.contains("\"unavailable\"")
         }
         reject_query(socket, ["unknown", "ferry"])?
         reject_query(socket, ["find"])?
@@ -242,6 +243,9 @@ test "serve validates a fixed embedding port and starts the watcher with vector 
         }
         reject_query(socket, ["find", "dover", "--hybrid", "9932"])?
         reject_query(socket, ["explore-all-hybrid", "dover"])?
+        for verb in ["find-semantic", "explore-semantic"] {
+            assert request(socket, "[\"v2\",\"$verb\",\"dover\"]\n")?.contains("\"unavailable\"")
+        }
         let raw = invoke_stdin(["query", socket.clone(), "suggest-hybrid"], b"absent", 0)?
         assert std.json.decode<Results>(raw)?.hits.is_empty()
         let timed = request(socket, "[\"v3\",\"suggest-hybrid\",\"dover\",\"185\"]\n")?
@@ -334,8 +338,25 @@ test "serve pins the profile for the watcher and socket readers at startup" {
         assert std.json.decode<State>(read(v.state)?)?.encoder.starts_with("local-v1/")
         write(profile, "{}")?
         // The empty collection exercises cache binding without contacting HTTP.
-        let raw = invoke(["query", socket.clone(), "find-hybrid", "train"], 0)?
-        assert std.json.decode<Results>(raw)?.hits.is_empty()
-        reject_query(socket, ["find-hybrid", "train", "@$profile"])?
+        for verb in ["find-hybrid", "explore-hybrid", "find-semantic", "explore-semantic"] {
+            let raw = invoke(["query", socket.clone(), verb.clone(), "train"], 0)?
+            assert std.json.decode<Results>(raw)?.hits.is_empty()
+            assert request(socket, "[\"v2\",\"$verb\",\"train\"]\n")?.contains("\"hits\":[]")
+            reject_query(socket, [verb.clone(), "train", "@$profile"])?
+        }
+        let query = "Which platform for the 07:30 train?"
+        for verb in ["find-hybrid", "explore-hybrid"] {
+            assert request(socket, "[\"v2\",\"$verb\",\"$query\"]\n")?.contains("\"invalid_query\"")
+        }
+        for verb in ["find-semantic", "explore-semantic"] {
+            assert request(socket, "[\"v2\",\"$verb\",\"$query\"]\n")?.contains("\"hits\":[]")
+            for text in ["  ", "x\u{0000}y", std.text.repeat("é", 2049)] {
+                let args: Vec<str> = ["v2", verb.clone(), text.clone()]
+                assert request(socket, "${std.json.encode(args)}\n")?.contains("\"invalid_query\"")
+            }
+            assert request(socket, "[\"v2\",\"$verb\"]\n")?.contains("\"invalid_request\"")
+            assert request(socket, "[\"v3\",\"$verb\",\"train\",\"200\"]\n")?.contains("\"invalid_request\"")
+        }
+        assert request(socket, "[\"v2\",\"suggest-semantic\",\"train\"]\n")?.contains("\"invalid_request\"")
     }
 }

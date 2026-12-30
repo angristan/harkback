@@ -790,6 +790,54 @@ test "manual hybrid socket searches match weighted mixed lookup and reuse the qu
     }
 }
 
+test "a rejected question can be retried unchanged through either semantic socket command" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-semantic")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.write("$root/adapter", std.bytes.of_str("return {}"))?
+        let encoder = configured(Profile { port: 1234, model: "test", dimensions: 2, queryPrefix: "query: " })?
+        let chat = evidence_index(root, "chat", encoder, [tallyho.PassageSource { id: "0", messages: [
+            tallyho.PassageMessage { id: "first", role: "user", text: "Départ à sept heures." },
+            tallyho.PassageMessage { id: "next", role: "user", text: "Changement de quai." }
+        ] }], [0.0, 0.5])?
+        let lib = Library { sources: [move chat], weights: "1:8" }
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response {
+            model: "test", data: [Row { index: 0, embedding: [1.0, 0.0] }]
+        }))
+        // A time can look like a field expression to the keyword parser.
+        let query = "  На какой платформе поезд\nв 07:30?  "
+        for explore in [false, true] {
+            let hybrid = if explore { "explore-hybrid" } else { "find-hybrid" }
+            let verb = if explore { "explore-semantic" } else { "find-semantic" }
+            http.ClientStubCtrl.clear_requests()
+            for text in [query.clone(), "\"incomplete", "/unfinished", "body:"] {
+                let context = SearchContext {}
+                let _ = answer(lib, mut readers, [hybrid.clone(), text.clone()], encoder, mut context) catch {
+                    tallyho.Error.Invalid => continue,
+                    e => fail e,
+                }
+                assert false
+            }
+            assert http.ClientStubCtrl.request_count() == 0
+            let expected = find_all(lib, query, encoder, true, explore, parse_weights(lib.weights)?)?
+            assert expected.hits.len() == 1 && expected.hits[0].after.is_empty() == !explore
+            assert expected.hits[0].passage.ordinal == 0 && expected.hits[0].score == 1.0
+            assert expected.hits[0].earlier_user.is_none() && expected.reserve.is_none()
+            http.ClientStubCtrl.clear_requests()
+            let context = SearchContext { deadline: std.perf.now_ns() + 3 * SECOND }
+            let raw = answer(lib, mut readers, [verb.clone(), query.clone()], encoder, mut context)?
+            assert raw == std.json.encode(expected)
+            let sent = http.ClientStubCtrl.requests()
+            assert sent.len() == 1 && sent[0].timeout.total_ms > 0 && sent[0].timeout.total_ms <= 3000
+            let body = Request { model: "test", input: ["query: $query"] }
+            assert sent[0].body == http.ClientBody.Json { data: std.json.encode(body) }
+        }
+    }
+}
+
 test "hybrid socket requests use one full prompt across mixed readers and a generation retry" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
         let dir = std.r#test.TempDir.with_prefix("harkback-hybrid")?

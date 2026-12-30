@@ -11,7 +11,8 @@ const maxRequest = 32768
 const maxBuffer = 1024 * 1024
 const manualTimeoutMs = 30_000
 export const recallBudgetMs = 200
-export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid" | "updates" | "read"
+export type ManualCommand = "find" | "explore-all" | "find-hybrid" | "explore-hybrid"
+  | "find-semantic" | "explore-semantic" | "updates" | "read"
 type Command = ManualCommand | "suggest" | "suggest-hybrid"
 
 const failures = {
@@ -21,7 +22,7 @@ const failures = {
   invalid_query: "Invalid query. Use fewer keywords or check the search syntax.",
   invalid_request: "Invalid request. Check the arguments and cursor.",
   unavailable: "Unavailable. Check the local reader and index.",
-  encoder: "Encoder unavailable. Retry hybrid later or request lexical search.",
+  encoder: "Encoder unavailable. Retry later or request lexical search.",
   timeout: "Timed out. Try a narrower query or an exact message.",
   queue_timeout: "Queue timeout. The reader was busy. Retry later.",
   busy: "Queue full. Retry later.",
@@ -35,8 +36,11 @@ export function isFailureCode(value: unknown): value is keyof typeof failures {
 }
 
 export class LookupError extends Error {
-  constructor(readonly code: keyof typeof failures) {
-    super("Harkback: " + failures[code])
+  constructor(readonly code: keyof typeof failures, command?: Command) {
+    const advice = code === "invalid_query" && isManualHybrid(command)
+      ? 'Invalid query. If a plain question failed to parse, retry it unchanged with mode "semantic". Otherwise check the syntax or shorten the query.'
+      : failures[code]
+    super("Harkback: " + advice)
   }
 }
 
@@ -106,8 +110,12 @@ async function exchange(path: string, args: string[], deadline: number, signal?:
   }
 }
 
-function isManualHybrid(command: string) {
+function isManualHybrid(command?: Command) {
   return command === "find-hybrid" || command === "explore-hybrid"
+}
+
+function isSemantic(command: string) {
+  return command === "find-semantic" || command === "explore-semantic"
 }
 
 function isSuggestion(command: string) {
@@ -135,7 +143,8 @@ async function socketExchange(path: string, args: string[], deadline: number, si
     const request = !versioned ? args
       : isSuggestion(args[0]) ? ["v3", ...args, String(remaining)] : ["v2", ...args]
     const reply = await exchange(path, request, deadline, signal)
-    if (!versioned || reply !== '{"error":"lookup failed"}\n') return reply
+    // Daemons older than v2 predate semantic search over sockets.
+    if (!versioned || isSemantic(args[0]) || reply !== '{"error":"lookup failed"}\n') return reply
   }
   throw new Error()
 }
@@ -191,7 +200,7 @@ export function createLookup(options: Record<string, unknown>) {
       signal?.throwIfAborted()
       const deadline = suggest ? abortAt ?? performance.now() + recallBudgetMs : performance.now() + manualTimeoutMs
       let stdout: string
-      if (isManualHybrid(command) || (hybridRecall && command === "suggest-hybrid")) {
+      if (isManualHybrid(command) || isSemantic(command) || (hybridRecall && command === "suggest-hybrid")) {
         const path = config.hybridSocket
         if (path === undefined || args.length !== 1) throw new Error()
         stdout = await socketExchange(path, [command, ...args], deadline, signal, true)
@@ -218,7 +227,7 @@ export function createLookup(options: Record<string, unknown>) {
       }
       const result = JSON.parse(stdout)
       if (result?.error === "lookup failed" && isFailureCode(result.code)) {
-        throw new LookupError(result.code)
+        throw new LookupError(result.code, command)
       }
       rejectedRead = command === "read" && result.error === "lookup failed"
       if ("error" in result || !Array.isArray(command === "read" ? result.messages : result.hits)) throw new Error()

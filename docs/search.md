@@ -79,10 +79,10 @@ matches. Both accept up to 4,096 UTF-8 bytes per query. Check the cited text:
 a proposed option can outrank the final decision, and both modes can return
 unrelated results when no answer exists.
 
-If a natural-language question fails to parse, try
-[`--semantic`](../bench/multilingual.md#when-does-cosine-alone-help)
-on a vector library. It passes the question directly to the encoder
-and ignores search operators.
+If hybrid search rejects a natural-language question, retry it unchanged
+with [`--semantic`](../bench/reader-results.md#how-stable-is-retrieval-across-languages)
+or [the equivalent socket command](daemon.md#semantic-search). This passes
+the question directly to the encoder and ignores search operators.
 
 ### llama.cpp example
 
@@ -129,10 +129,11 @@ Try a higher vector weight if [cross-language searches](../bench/retrieval.md#ho
 often miss the source. Check exact identifiers too.
 
 If none of the hits fit, try fewer, more distinctive words. Use the
-original language if you know it. When the conversation looks right
-but the answer is missing, repeat the query with `explore-all` to see
-nearby messages and a second match. The encoder receives the original
-query once. Harkback doesn't translate it or call a generative model.
+original language if you know it. If one conversation looks right,
+[read it from the beginning](library.md#read-the-source). To compare
+several, repeat the query with `explore-all` for nearby messages and a
+second match. The encoder receives the original query once per search.
+Harkback doesn't translate it or call a generative model.
 
 ### How results are ordered
 

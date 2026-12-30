@@ -55,7 +55,7 @@ worker retries once and returns no stale hits.
 
 By default, `serve` starts one lexical worker per available CPU, with a
 minimum of two and a maximum of three. `--embed` adds one dedicated
-hybrid worker. To set the total explicitly, add `"maxConcurrentQueries": 4`
+vector worker. To set the total explicitly, add `"maxConcurrentQueries": 4`
 at the top level of `library.json` and restart the daemon. The range is
 2–16 (3–16 with `--embed`); zero or omission selects the default.
 Extra workers can improve burst latency but retain more open indexes.
@@ -80,7 +80,7 @@ doesn't identify the cause.
 
 ### Hybrid search
 
-For hybrid search and automatic suggestions, use a separate library
+For hybrid search, semantic search and automatic suggestions, use a separate library
 with fresh cache paths and a [local encoder profile](search.md#embedding-profiles).
 Save the library as `trial.json` alongside `library.json`.
 
@@ -111,13 +111,28 @@ that filters a hit. `suggest-hybrid` uses its own candidate list.
 The legacy `["suggest-hybrid",query]` request has a 200 ms deadline.
 Its reply can include `lexical` and `vector` evidence for different passage ordinals.
 Both [hybrid recall modes](recall.md#hybrid-references) send `v3` with the
-remaining budget. All three commands share a hybrid worker, queue and readers.
+remaining budget. All vector lookups share a worker, queue and readers.
 A busy encoder can delay or expire a suggestion.
 Ordinary socket searches and `suggest` stay lexical.
 Keep the encoder and its loopback interface isolated from other users.
 The daemon sends it text from vector-enabled collections and incoming
-hybrid prompts. Stop the trial and switch back to the original socket
+hybrid and semantic queries. Stop the trial and switch back to the original socket
 to resume using the original caches.
+
+### Semantic search
+
+If hybrid search rejects a natural-language question, retry the same text
+with `find-semantic`. Use `explore-semantic` for adjacent passages.
+
+```sh
+"$h" query "$socket" find-semantic 'Which platform for the 07:30 train?'
+"$h" query "$socket" explore-semantic 'Which platform for the 07:30 train?'
+```
+
+Both use the daemon's encoder and the same three-second manual deadline.
+Every collection must support vectors. Like [CLI `--semantic`](search.md#embedding-profiles),
+these commands skip keyword parsing and rank by cosine alone. If you meant
+to use filters or other operators, correct the hybrid query instead.
 
 ## Watch for changes
 

@@ -5,7 +5,7 @@ import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { metrics } from "../plugin/metrics"
-import { createLookup, readArgs } from "../plugin/lookup"
+import { createLookup, LookupError, readArgs } from "../plugin/lookup"
 import { manual } from "./host"
 
 const failure = "Harkback lookup failed."
@@ -101,24 +101,36 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
     expect(basic.memory_explore.input).not.toHaveProperty("includeReserve")
     expect(basic.memory_explore.description).not.toContain("includeReserve")
     expect(basic.memory_search.description).not.toContain("Prefer hybrid")
+    for (const tool of [basic.memory_search, basic.memory_explore]) {
+      expect(tool.description).not.toContain("semantic")
+      await expect(tool.execute({ query, mode: "semantic" }, {})).rejects.toThrow("No Harkback encoder")
+    }
     await daemon((peer, request) => {
       hybrid.push(JSON.parse(request).slice(1))
       peer.end('{"hits":[]}\n')
     }, async hybridSocket => {
       const { memory_search: search, memory_explore: explore, memory_read: read } = await manual({ socket, hybridSocket })
-      expect(search.input.mode).toEqual(["lexical", "hybrid", "updates"])
-      expect(explore.input.mode).toEqual(["lexical", "hybrid"])
+      expect(search.input.mode).toEqual(["lexical", "semantic", "hybrid", "updates"])
+      expect(explore.input.mode).toEqual(["lexical", "semantic", "hybrid"])
       expect(explore.input).toHaveProperty("includeReserve")
       expect(explore.input.includeReserve.description).toContain("Hybrid only")
       expect(explore.description).not.toContain("includeReserve")
       expect(search.input).not.toHaveProperty("includeReserve")
+      // Some providers cap tool descriptions at 1,024 characters.
+      for (const tool of [search, explore, read]) expect(tool.description.length).toBeLessThanOrEqual(1024)
       expect(search.description).toContain("Prefer hybrid")
+      expect(search.description).toContain("use memory_read to start at the beginning")
       expect(search.description).toContain("2–16 plain terms")
       expect(search.description).toContain("fewer, more distinctive terms")
       expect(search.description).toContain("source language if known")
       expect(search.description).toContain("earlier_user.parts[0].message_id as context")
       expect(explore.description).toContain("earlier_user")
-      for (const tool of [search, explore]) expect(tool.description).not.toContain("Semantic mode")
+      for (const tool of [search, explore]) {
+        expect(tool.description).toContain('retry it unchanged with mode "semantic"')
+        expect(tool.description).toContain("Semantic mode skips earlier_user")
+      }
+      expect(explore.description).toContain("compare several sources")
+      expect(read.description).toContain("only library and source to read from the beginning")
       expect(read.input).toHaveProperty("after")
       const ctx = { signal: new AbortController().signal }
       await search.execute({ query }, ctx)
@@ -336,7 +348,35 @@ test("per-reference quotes preserve a second chat and link the first user's word
   })
 })
 
-test("by default only explicit manual hybrid searches use the second socket", async () => {
+test("a rejected hybrid question needs an explicit semantic retry on the vector socket", async () => {
+  const calls: string[][] = []
+  const query = "  D’où part le train\nde 07:30 ?  "
+  const ctx = { sessionID: "active", signal: new AbortController().signal }
+  await daemon(peer => peer.end('{"hits":[]}\n'), async socket => {
+    await daemon((peer, request) => {
+      const args = JSON.parse(request)
+      calls.push(args)
+      peer.end(args[1].endsWith("-hybrid")
+        ? '{"error":"lookup failed","code":"invalid_query","detail":"private"}\n'
+        : '{"hits":[{"library":"chat","source":"older"}]}\n')
+    }, async hybridSocket => {
+      const { memory_search: search, memory_explore: explore } = await manual({ socket, hybridSocket })
+      const rejected = search.execute({ query, mode: "hybrid" }, ctx)
+      await expect(rejected).rejects.toBeInstanceOf(LookupError)
+      await expect(rejected).rejects.toMatchObject({ code: "invalid_query" })
+      await expect(rejected).rejects.toThrow('retry it unchanged with mode "semantic"')
+      await expect(rejected).rejects.not.toThrow("private")
+      expect(calls).toEqual([["v2", "find-hybrid", query]])
+      for (const tool of [search, explore]) {
+        const result = await tool.execute({ query, mode: "semantic" }, ctx)
+        expect(JSON.parse(result.content).hits).toEqual([{ library: "chat", source: "older" }])
+      }
+      expect(calls).toEqual([["v2", "find-hybrid", query], ["v2", "find-semantic", query], ["v2", "explore-semantic", query]])
+    })
+  })
+})
+
+test("by default only explicit manual vector searches use the second socket", async () => {
   const primary: string[][] = []
   const hybrid: string[][] = []
   await daemon((peer, request) => {
@@ -351,7 +391,8 @@ test("by default only explicit manual hybrid searches use the second socket", as
     }, async hybridSocket => {
       const lookup = createLookup({ socket, hybridSocket })
       const query = 'été\n"bleu"'
-      for (const command of ["find-hybrid", "explore-hybrid"] as const) {
+      const commands = ["find-hybrid", "explore-hybrid", "find-semantic", "explore-semantic"] as const
+      for (const command of commands) {
         expect(await lookup(command, [query])).toEqual({ hits: [{ title: "hybrid" }] })
         await expect(lookup(command, [query, "--hybrid", "9932"])).rejects.toThrow(failure)
         await expect(createLookup({ socket })(command, [query])).rejects.toThrow(failure)
@@ -360,7 +401,7 @@ test("by default only explicit manual hybrid searches use the second socket", as
         expect(await lookup(command, [query])).toEqual({ hits: [] })
       }
       expect(await lookup("read", ["notes", "Plan.md"])).toEqual({ messages: [] })
-      expect(hybrid).toEqual([["find-hybrid", query], ["explore-hybrid", query]])
+      expect(hybrid).toEqual(commands.map(command => [command, query]))
       expect(primary).toEqual([
         ["find", query], ["explore-all", query], ["suggest", query], ["suggest-hybrid", query],
         ["read", "notes", "Plan.md"],
@@ -369,7 +410,7 @@ test("by default only explicit manual hybrid searches use the second socket", as
   })
 })
 
-test("hybrid failures are private and never retry on the primary socket", async () => {
+test("vector failures are private and never retry on the primary socket", async () => {
   let primary = 0
   let hybrid = 0
   await daemon(peer => {
@@ -383,12 +424,15 @@ test("hybrid failures are private and never retry on the primary socket", async 
       const lookup = createLookup({ socket, hybridSocket })
       const query = ["private query"]
       await expect(lookup("find-hybrid", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
+      await expect(lookup("find-semantic", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
       await chmod(dirname(hybridSocket), 0o710)
       await expect(lookup("explore-hybrid", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
+      await expect(lookup("explore-semantic", query)).rejects.toThrow(/^Harkback lookup failed\.$/)
       await chmod(dirname(hybridSocket), 0o700)
-      expect(hybrid).toBe(1)
+      expect(hybrid).toBe(2)
       const offline = createLookup({ socket, hybridSocket: hybridSocket + ".missing" })
       await expect(offline("find-hybrid", query)).rejects.toThrow("Harkback: Unavailable.")
+      await expect(offline("find-semantic", query)).rejects.toThrow("Harkback: Unavailable.")
       expect(primary).toBe(0)
       expect(await offline("find", ["tram"])).toEqual({ hits: [] })
     })
@@ -488,6 +532,7 @@ case "$*" in
   "read /index chat thread --after u1 --cursor two") echo '{"library":"chat","source":"thread","messages":[]}'; exit 0 ;;
   "find /index tram --semantic @/my profile.json"|"find /index tram --hybrid @/my profile.json") [ "$#" = 5 ] || exit 1 ;;
   "find /index tram --semantic 9932"|"find /index tram --hybrid 9932"|"find /index tram"|"find-hybrid /index tram") ;;
+  "explore-all /index tram --semantic 9932") ;;
   "explore-all /index tram --hybrid 9932") echo '{"hits":[{"library":"chat","source":"a"}],"reserve":{"library":"chat","source":"b"}}'; exit 0 ;;
   *) exit 1 ;;
 esac
@@ -504,6 +549,12 @@ echo '{"hits":[]}'
     }
     const options = { binary, library: "/index", port: 9932 }
     const noEncoder = await manual({ binary, library: "/index" })
+    expect(noEncoder.memory_search.input.mode).toEqual(["lexical", "updates"])
+    expect(noEncoder.memory_explore.input.mode).toEqual(["lexical"])
+    for (const tool of [noEncoder.memory_search, noEncoder.memory_explore]) {
+      expect(tool.description).not.toContain("semantic")
+      await expect(tool.execute({ query: "tram", mode: "semantic" }, {})).rejects.toThrow("No Harkback encoder")
+    }
     expect(noEncoder.memory_explore.input).not.toHaveProperty("includeReserve")
     const lookup = createLookup(options)
     await expect(lookup("suggest", ["ski boots"], undefined, performance.now())).rejects.toThrow("Timed out")
@@ -522,6 +573,7 @@ echo '{"hits":[]}'
     for (const tool of [search, explore]) expect(tool.description).toContain("Semantic mode skips earlier_user")
     const ctx = { signal: new AbortController().signal }
     await search.execute({ query: "tram", mode: "hybrid" }, ctx)
+    await explore.execute({ query: "tram", mode: "semantic" }, ctx)
     await expect(explore.execute({ query: "tram", mode: "semantic", includeReserve: true }, ctx)).rejects.toThrow("includeReserve")
     const expanded = await explore.execute({ query: "tram", mode: "hybrid", includeReserve: true }, ctx)
     expect(JSON.parse(expanded.content)).toMatchObject({ hits: [{ source: "a" }], reserve: { source: "b" } })
@@ -587,6 +639,7 @@ test("by default a reserve only fills a filtered slot", async () => {
       reserve = spare
       expect(await run("absent")).toEqual(hits)
       expect(await run("active", "lexical")).toEqual([other])
+      expect(await run("active", "semantic")).toEqual([other])
       expect(await run("active")).toEqual([other, spare])
       expect(await run("older")).toEqual([active])
       reserve = other
@@ -629,6 +682,7 @@ test("explicit hybrid exploration can show one unused reserve separately", async
     }
     await expect(search.execute(input, ctx)).rejects.toThrow("includeReserve")
     await expect(explore.execute({ ...input, mode: "lexical" }, ctx)).rejects.toThrow("includeReserve")
+    await expect(explore.execute({ ...input, mode: "semantic" }, ctx)).rejects.toThrow("includeReserve")
     await expect(explore.execute({ query: input.query, includeReserve: true }, ctx)).rejects.toThrow("includeReserve")
     expect(calls).toEqual(Array(8).fill(["v2", "explore-hybrid", input.query]))
   })
@@ -672,6 +726,8 @@ test("only legacy rejections resend the identical manual command on the same soc
       const lookup = createLookup({ socket, hybridSocket })
       expect(await lookup("find-hybrid", ["route"])).toEqual({ hits: [] })
       expect(calls).toEqual([["v2", "find-hybrid", "route"], ["find-hybrid", "route"]])
+      await expect(lookup("find-semantic", ["route"])).rejects.toThrow(failure)
+      expect(calls.slice(2)).toEqual([["v2", "find-semantic", "route"]])
       expect(primary).toBe(0)
     })
   })
@@ -748,7 +804,7 @@ test("plugin metrics count filtered results and the first nonempty read of a sug
   }, async socket => {
     const metricsDir = join(dirname(socket), "metrics")
     const hooks: Record<string, Function[]> = { prompt: [], context: [] }
-    const tools = await manual({ socket, autoRecall: "references", metricsDir }, hooks)
+    const tools = await manual({ socket, hybridSocket: socket, autoRecall: "references", metricsDir }, hooks)
     const sessionID = "active"
     const ctx = { sessionID, signal: new AbortController().signal }
     for (const prompt of hooks.prompt) await prompt({ sessionID, messageID: "m", prompt: { text } })
@@ -757,6 +813,8 @@ test("plugin metrics count filtered results and the first nonempty read of a sug
     const result = await tools.memory_search.execute({ query: text }, ctx)
     expect(JSON.parse(result.content).hits).toEqual([])
     expect(result.metadata.matches).toBe(0)
+    await tools.memory_search.execute({ query: text, mode: "semantic" }, ctx)
+    await tools.memory_explore.execute({ query: text, mode: "semantic" }, ctx)
     const read = tools.memory_read.execute
     await expect(read({ ...ref, source: sessionID }, ctx)).rejects.toThrow("Stale reference")
     await read({ ...ref, after: "u" }, ctx)
@@ -768,6 +826,8 @@ test("plugin metrics count filtered results and the first nonempty read of a sug
     expect(rows.map(({ ms, ...fields }) => fields)).toEqual([
       { kind: "auto", outcome: "ok", count: 1 },
       { kind: "search", mode: "lexical", outcome: "empty", count: 0 },
+      { kind: "search", mode: "semantic", outcome: "empty", count: 0 },
+      { kind: "explore", mode: "semantic", outcome: "empty", count: 0 },
       { kind: "read", self: true, outcome: "failed", reason: "stale" },
       { kind: "read", self: false, outcome: "empty", count: 0, opened: false },
       { kind: "read", self: false, outcome: "ok", count: 1, opened: true },

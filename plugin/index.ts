@@ -58,11 +58,12 @@ export default Plugin.define({
     const { autoRecall, socket, hybridSocket, followupRecall, recallTimeoutMs } = ctx.options
     const lookup = createLookup(ctx.options)
     const encoder = encoderArgument(ctx.options)
-    const modes = socket === undefined ? ["lexical", "semantic", "hybrid"] as const
-      : hybridSocket === undefined ? ["lexical"] as const : ["lexical", "hybrid"] as const
-    const hasHybrid = hybridSocket !== undefined || encoder !== undefined
-    const preference = hasHybrid ? " Prefer hybrid for these follow-ups." : ""
-    const semanticNote = socket === undefined ? " Semantic mode skips earlier_user." : ""
+    const hasVectors = hybridSocket !== undefined || encoder !== undefined
+    const modes = hasVectors ? ["lexical", "semantic", "hybrid"] as const : ["lexical"] as const
+    const preference = hasVectors ? " Prefer hybrid for follow-ups." : ""
+    const semanticNote = hasVectors
+      ? ' If hybrid rejects a plain question, retry it unchanged with mode "semantic" when every collection has vectors. Semantic mode skips earlier_user and ignores operators.'
+      : ""
     const hybrid = autoRecall === "hybrid-references" ? autoRecall : autoRecall === "experimental-hybrid"
     if (autoRecall !== undefined && typeof autoRecall !== "boolean" && autoRecall !== "references" && !hybrid) {
       throw new Error('Harkback autoRecall must be a boolean, "references", "hybrid-references" or "experimental-hybrid".')
@@ -126,7 +127,7 @@ export default Plugin.define({
       const details: Pick<Metric, "self" | "mode"> = kind === "read" ? { self: args[1] === sessionID }
         : kind === "updates" ? {} : {
           mode: command.endsWith("-hybrid") || args[1] === "--hybrid" ? "hybrid"
-            : args[1] === "--semantic" ? "semantic" : "lexical",
+            : command.endsWith("-semantic") || args[1] === "--semantic" ? "semantic" : "lexical",
         }
       const opened = kind === "read" && history.reading(sessionID, args[0], args[1])
       try {
@@ -160,10 +161,10 @@ export default Plugin.define({
 
     await ctx.tool.transform((editor) => {
       for (const [name, command, description] of [
-        ["memory_search", "find", `When a new finding could change your advice, search for past constraints or plausible causes beyond the symptom. For vague follow-ups include the topic, alternative and intent.${preference} Compare hits. If none fit, retry with fewer, more distinctive terms. Use the source language if known. If only a reply matches, try memory_explore. With 2–16 plain terms a reply can include earlier_user.${semanticNote} Pass earlier_user.parts[0].message_id as context to memory_read to verify the original. Mode "updates" finds the user’s words across chats. All terms must match one user fragment. If truncated, a limit was reached or a source changed. Check newer mentions in context for corrections.`],
-        ["memory_explore", "explore-all", `Repeat a search with the same query and mode (except updates) to see neighboring passages and broader earlier_user matches.${semanticNote} Check for later corrections before citing a decision.`],
+        ["memory_search", "find", `Search for past constraints or causes that could change your advice. For vague follow-ups include the topic, alternative and intent.${preference}${semanticNote} If one source fits, use memory_read to start at the beginning. Compare several with memory_explore. If none fit, try fewer, more distinctive terms. Use the source language if known. With 2–16 plain terms a reply may include earlier_user. Verify it with memory_read, passing earlier_user.parts[0].message_id as context. Mode "updates" searches across chats. All terms must match one user fragment. If truncated, narrow the query or retry after sync. Check later mentions for corrections.`],
+        ["memory_explore", "explore-all", `To compare several sources, repeat the same query and mode (except updates) for neighboring passages and broader earlier_user matches.${semanticNote} Check for later corrections before citing a decision.`],
       ] as const) {
-        const canExpand = command === "explore-all" && hasHybrid
+        const canExpand = command === "explore-all" && hasVectors
         const fields = {
           query: Schema.NonEmptyString,
           mode: Schema.optionalKey(Schema.Literals(command === "find" ? [...modes, "updates"] as const : modes)),
@@ -189,8 +190,8 @@ export default Plugin.define({
               if (command !== "find") throw new Error("Use updates only with memory_search.")
               return run("updates", [query], signal, sessionID)
             }
-            if (mode === "hybrid" && hybridSocket !== undefined) {
-              return run(command === "find" ? "find-hybrid" : "explore-hybrid", [query], signal, sessionID, includeReserve)
+            if (hybridSocket !== undefined && (mode === "semantic" || mode === "hybrid")) {
+              return run(command === "find" ? `find-${mode}` : `explore-${mode}`, [query], signal, sessionID, includeReserve)
             }
             if (encoder === undefined) throw new Error("No Harkback encoder configured.")
             const flag = mode === "semantic" ? "--semantic" : "--hybrid"
@@ -201,7 +202,7 @@ export default Plugin.define({
 
       editor.add({
         name: "memory_read",
-        description: `Read a source page. ${currentChat} Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after only for later user messages in this indexed source; it skips earlier evidence. Use turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
+        description: `Read a source page. ${currentChat} If a hit omits earlier context, pass only library and source to read from the beginning. Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after only for later user messages in this indexed source; it skips earlier evidence. Use turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
         input: read,
         options: { codemode: false },
         async execute(input, { signal, sessionID }) {
