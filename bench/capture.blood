@@ -243,6 +243,8 @@ priv struct Ranking {
     @std.Json(omit_empty: true) whole_terms: Vec<str> = []
     @std.Json(omit_empty: true) related: Vec<str> = []
     @std.Json(omit_empty: true) expanded: Vec<str> = []
+    @std.Json(omit_empty: true) whole_coverage: Vec<str> = []
+    @std.Json(omit_empty: true) supported: Vec<str> = []
 }
 
 priv fn positions(index: tallyho.Index, request: tallyho.PassageQuery) -> Vec<str> fails { tallyho.Error } {

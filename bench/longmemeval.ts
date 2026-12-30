@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { parseArgs } from "node:util"
 import { controlled, manualSearch } from "./controlled"
 import { translatedQuestions } from "./translations"
-import { rank, type Ranking } from "./rank"
+import { feedbackMethods, rank, type Ranking } from "./rank"
 import { published } from "./published"
 
 type Turn = { role: string; content: string; has_answer?: boolean }
@@ -129,6 +129,7 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
     hybridVs: pairs(), balancedVs: compare ? pairs() : undefined,
     manualVs: manual ? pairs() : undefined, manualBalancedVs: manual ? pairs() : undefined,
     relatedVs: feedback ? pairs() : undefined, expandedVs: feedback ? pairs() : undefined,
+    supportedVs: feedback ? pairs() : undefined,
     rejected: manual ? 0 : undefined,
     byTypeAtFive: {} as Record<string, Record<string, number>>,
     cap: limit === undefined ? undefined : { bytes: limit, clipped: 0, targets: 0, questions: 0 },
@@ -150,7 +151,7 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
     }
     if (labels.some(i => !documents[i].trim())) throw Error("Empty target")
     const own = await capture?.(documents, row.question)
-    if (feedback && (!own?.related || !own.expanded || !own.passage_terms || !own.whole_terms)) {
+    if (feedback && feedbackMethods.some(method => !own?.[method])) {
       throw Error("Missing session feedback rankings")
     }
     const results: Record<string, number[]> = { ...own }
@@ -179,7 +180,7 @@ export async function evaluate(data: Question[], unit: Unit, options: Evaluation
         const key = `${method}@${k}`
         totals.ndcg[key] = (totals.ndcg[key] ?? 0) + ndcg(order, labels, k)
         if (!own) continue
-        for (const target of ["hybrid", "balanced", "manual", "manualBalanced", "related", "expanded"] as const) {
+        for (const target of ["hybrid", "balanced", "manual", "manualBalanced", "related", "expanded", "supported"] as const) {
           const paired = totals[`${target}Vs`]
           if (!paired || method === target || !(target in current)) continue
           for (const measure of ["any", "all"]) {

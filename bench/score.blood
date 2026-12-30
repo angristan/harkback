@@ -169,6 +169,7 @@ priv struct SessionVector {
     terms: Set<str> = Set.new()
     lexical: f64 = 0.0
     combined: f64 = 0.0
+    covered: f64 = 0.0
 }
 
 priv fn descending(a: Candidate, b: Candidate) -> std.Ordering {
@@ -198,6 +199,10 @@ priv fn relative_score(extent: Extent, value: f64) -> f64 {
 
 priv fn session_idf(total: u64, count: u64) -> f64 {
     std.f64.ln((total.to_f64() + 0.5) / (count.to_f64() + 0.5))
+}
+
+priv fn similarity(row: SessionVector, leader: SessionVector) -> f64 {
+    if row.source == leader.source { 1.0 } else { cosine(row.vector, leader.vector) }
 }
 
 // Use only new terms from the leading session that occur in another
@@ -244,25 +249,36 @@ priv fn session_feedback(mut result: Ranking, mut rows: Vec<SessionVector>, page
         }
     }
     let mass = 0.0
+    let available = 0.0
     let words = Extent {}
     for term in query.items_view() {
-        let weight = session_idf(n, counts.lookup(term) ?? 0)
+        let count = counts.lookup(term) ?? 0
+        let weight = session_idf(n, count)
         mass += weight
+        if count > 0 { available += weight }
         for row in mut rows { if row.terms.contains(term) { row.lexical += weight } }
     }
     for row in rows { include_score(mut words, row.lexical) }
     let first: u64 = 0
+    let best: u64 = 0
     for i in 0..n {
         rows[i].combined = relative_score(passage, rows[i].passage) + relative_score(words, rows[i].lexical)
         if rows[i].combined > rows[first].combined { first = i }
+        // Measure the fraction of searchable query information in this
+        // session. The one-nat floor limits the effect of common words.
+        rows[i].covered = relative_score(whole, rows[i].whole) + rows[i].lexical / std.num.max(1.0, available)
+        if rows[i].covered > rows[best].covered { best = i }
     }
     result.passage_terms = session_order(rows) { row => row.combined }
     result.whole_terms = session_order(rows) { row => relative_score(whole, row.whole) + relative_score(words, row.lexical) }
-    // One feedback step from the same leader for both comparisons.
-    let leader = rows[first]
-    result.related = session_order(rows) { row =>
-        row.combined + if row.source == leader.source { 1.0 } else { cosine(row.vector, leader.vector) }
+    result.whole_coverage = session_order(rows) { row => row.covered }
+    // Each starting order supplies its own leader for one feedback step.
+    result.supported = session_order(rows) { row =>
+        // A rounded dot product must not break a tie with the leader.
+        row.covered + std.num.clamp(similarity(row, rows[best]), -1.0, 1.0)
     }
+    let leader = rows[first]
+    result.related = session_order(rows) { row => row.combined + similarity(row, leader) }
     let extra = expansion(leader.terms, query, counts)
     result.expanded = session_order(rows) { row =>
         let support = 0.0

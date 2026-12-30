@@ -2,9 +2,9 @@ import { isAbsolute, join } from "node:path"
 import { withScratch } from "./capture"
 
 export const methods = ["keyword", "vector", "balanced", "hybrid"] as const
-const feedback = ["passage_terms", "whole_terms", "related", "expanded"] as const
+export const feedbackMethods = ["passage_terms", "whole_terms", "related", "expanded", "whole_coverage", "supported"] as const
 export type Ranking = Record<(typeof methods)[number], number[]> &
-  Partial<Record<"whole" | (typeof feedback)[number], number[]>>
+  Partial<Record<"whole" | (typeof feedbackMethods)[number], number[]>>
 type Step = { documents: string[]; queries: string[]; whole?: boolean; feedback?: boolean }
 
 // Send one question at a time. Never expose a second question or a future
@@ -70,7 +70,7 @@ export function rankings(steps: Step[], output: string, depth: 50 | 100 = 50) {
     const raw = JSON.parse(line)
     const { end, count } = limits[i]
     const result = {} as Ranking
-    const expected = steps[0]?.whole ? [...methods, "whole", ...(steps[0].feedback ? feedback : [])] as const : methods
+    const expected = steps[0]?.whole ? [...methods, "whole", ...(steps[0].feedback ? feedbackMethods : [])] as const : methods
     for (const method of expected) {
       const row = raw[method]
       if (!Array.isArray(row) || row.length > count || (method !== "keyword" && row.length !== count) ||

@@ -481,6 +481,10 @@ test "rank uses one query vector and keeps literal, semantic and fused positions
         assert result.whole_terms == ["0", "2"]
         assert result.related == ["0", "2"]
         assert result.expanded == ["0", "2"]
+        // A single match in two sessions weighs less than one nat. Its
+        // full relative score would put the keyword winner first on a tie.
+        assert result.whole_coverage == ["2", "0"]
+        assert result.supported == ["2", "0"]
         assert http.ClientStubCtrl.request_count() == 2
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response { model: "test", data: [
@@ -534,9 +538,44 @@ test "one session can support another by meaning or by a shared term" {
     let terms = Set.new<str>()
     let _ = terms.insert_str_view("ferry")
     let result = Ranking { keyword: [], vector: [], balanced: [], hybrid: [] }
+    let other = rows.clone()
     session_feedback(mut result, mut rows, page, ["city", "Ferry tram", "tram", "boat"], terms)?
     assert result.passage_terms == ["1", "0", "2", "3"]
     assert result.whole_terms == ["1", "0", "3", "2"]
     assert result.related == ["1", "3", "0", "2"]
     assert result.expanded == ["1", "2", "0", "3"]
+    assert result.whole_coverage == ["1", "0", "3", "2"]
+    assert result.supported == ["1", "3", "0", "2"]
+
+    // Both searchable terms occur together in session 2. A missing
+    // term cannot dilute its coverage, and a repetition cannot add to it.
+    // It ties the whole-vector winner, which wins by source ID and
+    // supplies the feedback vector even though passage scoring picks 2.
+    let _ = terms.insert_str_view("tram")
+    let _ = terms.insert_str_view("absent")
+    session_feedback(mut result, mut other, page, ["city", "Ferry", "Ferry ferry tram", "boat"], terms)?
+    assert result.passage_terms[0] == "2"
+    assert result.whole_coverage == ["0", "2", "1", "3"]
+    assert result.supported == ["0", "3", "1", "2"]
+}
+
+test "identical whole vectors keep source order when the query matches no terms" {
+    let vector = unit([5.0, 1.0])?
+    assert cosine(vector, vector) > 1.0
+    let rows: Vec<SessionVector> = []
+    let page = tallyho.PassagePage { generation: 1, scope: "local", candidates: 2, exact_fallback: false }
+    for source in ["10", "2"] {
+        rows.push(SessionVector { source: source.clone(), vector: vector.clone(), whole: 0.0 })
+        let score = tallyho.PassageEvidence { ordinal: 0, rank: rows.len(), score: 0.0, contribution: 0.0 }
+        page.hits.push(tallyho.PassageHit {
+            id: source.clone(), source: source.clone(), score: 0.0, lexical: .None, vector: .Some(score),
+            passage: tallyho.PassageChunk { ordinal: 0, text: "", parts: [] }
+        })
+    }
+    let terms = Set.new<str>()
+    let _ = terms.insert_str_view("absent")
+    let result = Ranking { keyword: [], vector: [], balanced: [], hybrid: [] }
+    session_feedback(mut result, mut rows, page, Vec.filled<str>(11, "city"), terms)?
+    assert result.whole_coverage == ["10", "2"]
+    assert result.supported == ["10", "2"]
 }
