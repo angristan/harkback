@@ -4,6 +4,8 @@ On LongMemEval-S, manual `find-hybrid` at the default `1:1` retrieved
 **all required sessions on 377 of 419 questions** in its first five
 results, using only the user's messages. The literal-term benchmark
 reached **378** at `1:8`. Ranking each turn separately gave **306**.
+An [experiment combining sessions and individual turns](sessions.md)
+reached **399** with access to the full candidate list.
 
 These measurements answer different questions:
 
@@ -104,7 +106,7 @@ calls ChromaDB directly. We compared rankings without running either system.
 the same exclusions.
 
 [Hotmemory reports](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L15-L69)
-a higher session all@5: **94.75%** (397/419) with `text-embedding-3-small`
+session all@5 of **94.75%** (397/419) with `text-embedding-3-small`
 and 90.45% with its blend. Its [user-only targets](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/bench/data.py#L68-L131)
 and [binary scoring](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/bench/metrics.py#L38-L49)
 match this metric. We couldn't rescore its rankings because they aren't
@@ -255,6 +257,10 @@ The benchmark holds the entire candidate set in memory. The CLI and
 daemon index passages and don't use this feedback step. Retrieving the
 right sessions doesn't tell us which messages a reader saw or whether
 it answered correctly.
+
+Add [`--turns`](sessions.md#run-the-comparison) to compare session
+rankings using individual turns. We [simulated passage selection](sessions.md#which-messages-would-a-reader-see)
+separately to check how much of the evidence a reader would see.
 
 ### Ranking setup
 

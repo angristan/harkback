@@ -20,8 +20,9 @@ a single collection the same count went from 382 to 383.
 [French passages](#french-passages) · [Mixed languages](#one-collection-with-six-source-languages) ·
 [LoCoMo](#locomo) · [LongMemEval](#longmemeval) · [Cosine](#when-does-cosine-alone-help) ·
 [Fictional cases](#fictional-conversations) · [Notes](#short-notes) ·
-[Multiple collections](#multiple-collections) · [Current engine](#direct-comparison-across-eight-collections) ·
+[Multiple collections](#multiple-collections) · [Two winning passages](#when-keyword-and-vector-search-choose-different-passages) ·
 [Filtered results](#replacing-a-hidden-result) · [One more source](#asking-for-one-more-source) ·
+[Follow-up reads](#how-much-does-one-more-read-help) ·
 [Timings](#warm-search-times) · [Reproduce](#reproduce)
 
 ## How to read the results
@@ -30,11 +31,11 @@ An arrow usually compares manual `find-hybrid` on the
 [previous engine](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1)
 and the [engine frozen for the holdout](https://github.com/angristan/harkback/commit/270c42a1b555f348bb70da8b37ddcee20835375f).
 Both used the same text and encoder. Paired runs reopened the same
-index. We tested two later changes separately:
-[comparing vector matches](#when-the-whole-question-is-one-clause) and
-[replacing a hidden result](#replacing-a-hidden-result). Both affect
-manual searches across collections. See the [direct comparison](#direct-comparison-across-eight-collections)
-for the combined effect.
+index. The [direct comparison](#direct-comparison-across-eight-collections)
+combines two later changes: [comparing vector matches](#when-the-whole-question-is-one-clause)
+and [replacing a hidden result](#replacing-a-hidden-result). We tested
+[agreement across passages](#when-keyword-and-vector-search-choose-different-passages)
+separately.
 
 A single number in a comparison column means the total stayed the same.
 Individual results can still differ. The weights are **keyword : vector**.
@@ -610,7 +611,7 @@ cosine scores can still need a tie-breaker.
 ### Direct comparison across eight collections
 
 We replayed the [previous engine](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1)
-and the [current engine](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
+and the [engine with the reserve](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
 directly on the same indexes, with eight collections and seed `a`.
 LongMemEval has 419 questions with user labels. LoCoMo has 1,297,
 with each history searched separately. Only the five ranked hits
@@ -633,14 +634,14 @@ sources. The last column repeats the coverage check at `1:8`.
 | LoCoMo | Chinese → Chinese | Qwen3 | 154 → 505 | 522 → 690 | 219 / 51 | 243 → 329 | 522 → 690 |
 
 Across the 18,078 repeated comparisons at both weights, we followed
-all 11,660 `earlier_user` citations from the current engine's ranked
+all 11,660 `earlier_user` citations from the newer engine's ranked
 search and exploration results. We recovered every full user message
 in 11,670 contextual read pages. This checks the references, including
 those in unrelated results.
 
 ### Replacing a hidden result
 
-The [current engine](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
+The [reserve change](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
 keeps the first five hits in order. A client can use a separate
 [reserve](../docs/search.md#filtering-a-page) when it hides a source,
 as the OpenCode plugin does for the active chat. The engine normally
@@ -760,6 +761,117 @@ includes the different actions the reader chose. It doesn't isolate
 the cost of `reserve`. The pilot measures one decision on selected
 cases. It can't estimate live demand or tell us how the advice changed.
 
+### When keyword and vector search choose different passages
+
+On English LoCoMo, keyword and vector search sometimes chose different
+passages from the same source. Giving that source credit for
+[the terms covered by both passages](../docs/search.md#how-results-are-ordered)
+recovered **31 to 45 more complete source sets** across the eight runs
+below. The scoring step reuses the passages already retrieved and
+requires no index lookups or encoder requests.
+
+We compared the [previous ranking](https://github.com/angristan/harkback/commit/5e5fb40cbcad80941071845e3d0960b89cd60b34)
+with [the revised ranking](https://github.com/angristan/harkback/commit/b3fba2bfa583f52866bb4261f0710f3a87596086)
+on the same indexes, using Blood 0.0.28 and EmbeddingGemma 2. Each row
+reuses the same 1,297 questions. We split each history separately or
+pooled all 234 sessions first, then assigned sessions to eight collections.
+**Sources** counts questions with all required sources in the first
+five. **Search** and **explore** require every byte of every labeled
+message in those hits, merging overlapping [citation ranges](evidence.ts).
+These columns exclude the reserve.
+
+| Histories | Seed | Weights | Sources | Gained / lost | Search | Explore |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Separate | `a` | `1:1` | 822 → 853 | 41 / 10 | 553 → 577 | 740 → 766 |
+| Separate | `a` | `1:8` | 821 → 852 | 41 / 10 | 552 → 576 | 738 → 762 |
+| Separate | `b` | `1:1` | 823 → 855 | 41 / 9 | 561 → 585 | 744 → 771 |
+| Separate | `b` | `1:8` | 823 → 855 | 41 / 9 | 561 → 585 | 743 → 768 |
+| Pooled | `a` | `1:1` | 796 → 841 | 48 / 3 | 542 → 576 | 719 → 755 |
+| Pooled | `a` | `1:8` | 792 → 837 | 48 / 3 | 538 → 573 | 715 → 753 |
+| Pooled | `b` | `1:1` | 793 → 835 | 51 / 9 | 535 → 563 | 716 → 747 |
+| Pooled | `b` | `1:8` | 792 → 833 | 49 / 8 | 534 → 561 | 714 → 743 |
+
+With separate histories, seed `a` and `1:8`, first hits rose from
+572 to 611 and source [nDCG@5](retrieval.md#which-documents-did-search-find)
+from 0.6175 to 0.6420. The net changes in complete exploration results
+by history were **−2, +1, +5, +5, +4, +3, +1, +7**. The first history
+lost ground under both seeds. Counts of complete sources and messages
+held steady in all three language combinations involving Chinese at
+seed `a`. For English questions over separate Chinese histories, nDCG@5
+slipped from 0.6028 to 0.6027.
+
+We tried several scoring rules on the eight-way splits before fixing
+this one. We then checked two and four collections, an uneven split
+with about half the sessions in one collection, and a pooled index
+partitioned by history. Across these English layouts and both weights,
+complete sources gained 20–49 and complete exploration gained 19–45.
+The layouts share questions and histories.
+
+**LongMemEval-S.** With both sides indexed and only user labels scored,
+English complete sources stayed at 205/214 in development and rose
+from 191 to 192/205 in [evaluation](retrieval.md#can-one-session-help-find-another)
+at seed `a`, eight collections, both weights. At `1:8` exploration held
+at 145/205. At `1:1` it gained one. Evaluation sources also gained one
+at seed `b` (two gains, one loss). At `1:8` and seed `a`, Chinese,
+Korean and Hebrew evaluation totals stayed at 188/205, 183/205 and
+11/13. Chinese lost one first hit in development. Scoring both roles
+on all 470 answerable questions gave 444 → 445 complete English source
+sets at `1:8`, with 337 complete exploration results in both runs.
+
+**Checks and cost.** The 40 paired replays covered 31,190 queries,
+including repeats and 123 hybrid rejections. We followed 27,212
+`earlier_user` citations in the revised hybrid hits and 378 in reserves.
+Automatic candidates and selected excerpts matched in 1,264 separate
+comparisons with one or four collections. All 16 identifier controls
+stayed first. A separate check paired 55,512 searches and explorations
+on the same indexes. Encoder call counts matched throughout. The
+largest reserialized page including the reserve was 35,321 bytes.
+
+The extra work is tokenizing the retained passages when the two
+methods disagree. We timed one repeated two-term query with ten
+two-passage sources per collection and a stub encoder. Median warm
+`find-hybrid` time at `1:8` rose from 1.45 to 3.26 ms with eight
+collections (64 samples per engine) and from 5.04 to 12.51 ms with
+32 (36 samples each).
+
+### How much does one more read help?
+
+We kept the revised five hits at `1:8`, seed `a`, eight collections.
+Each `+` column adds a separate action to `explore-hybrid` and counts
+questions with every labeled message visible in full. **Reserve** adds
+the optional sixth source. The [read commands](../docs/library.md#read-the-source)
+use the first result and only the first response page. We anchored
+`--context` and `--after` on `earlier_user` when available, otherwise
+on the winning passage's first message. **From start** reads the source
+without a filter.
+
+| English questions | Explore | + reserve | + context | + later user messages | + from start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LongMemEval evaluation, 205 | 145 | 145 | 152 | 155 | 163 |
+| LoCoMo separate, 1,297 | 762 | 803 | 765 | 777 | 786 |
+| LoCoMo pooled, 1,297 | 753 | 778 | 755 | 768 | 777 |
+
+LongMemEval favors reading from the start. It cost about 7,655 extra
+JSON bytes per question on average, versus 1,132 for `--after`. On
+separate LoCoMo histories, the reserve recovered 41 complete sets at
+1,832 extra bytes per question. Reading the first page of each of the
+top two sources recovered 40 at 6,261 bytes.
+
+We also tested adding up to two unseen exchanges from the five hits,
+within 1,536 extra JSON bytes. We chose intact passages starting with
+a user message by cosine, using the fifth strongest retained source
+cosine as the floor. A control took the earliest eligible passage from
+each chosen source within the same byte allowance, without the floor.
+On English evaluation questions both recovered 14 sets, with three
+unique to each. In Chinese the counts were 10 vs 11 and in Korean
+20 vs 13. Only 18 of 233 extra English exchanges carried a missing
+label. On separate English LoCoMo histories, the prototype recovered
+six complete sets. The earliest passage recovered four and the passage
+closest in the conversation to an existing match recovered eight.
+The inconsistent gains and extra text kept this prototype out of
+exploration. [Ranking individual turns](sessions.md#which-messages-would-a-reader-see)
+is a separate offline experiment.
+
 ### A private archive
 
 We replayed four English and four French queries against a frozen
@@ -769,11 +881,11 @@ we verified the message ID, role and cited UTF-8 bytes against the
 original. At `1:1` and `1:8`, the CLI and socket returned the same pages.
 
 These counts compare the [previous engine](https://github.com/angristan/harkback/commit/1faed8ef368c02f0c5ee861d492a895063221eb1)
-with the [current engine and plugin](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
+with the [engine and plugin using the reserve](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
 **after active-chat filtering**. Search and exploration gave the same
 counts.
 
-| Weights | English, previous → current | French, previous → current |
+| Weights | English, previous → reserve | French, previous → reserve |
 | --- | ---: | ---: |
 | `1:1` | 0 → 3 | 2 → 2 |
 | `1:8` | 0 → 4 | 2 → 2 |
@@ -836,7 +948,7 @@ the agent's reading time. Each cell covers six passes over the eight
 original queries. Each engine went first three times per query. We
 used nearest-rank percentiles.
 
-| Command | Previous p50 / p95 (ms) | Current p50 / p95 (ms) |
+| Command | Previous p50 / p95 (ms) | With reserve p50 / p95 (ms) |
 | --- | ---: | ---: |
 | `find-hybrid` | 95.7 / 107.8 | 94.9 / 106.2 |
 | `explore-hybrid` | 106.1 / 118.0 | 106.2 / 123.6 |
@@ -975,10 +1087,30 @@ done
 ```
 
 For the [direct comparison](#direct-comparison-across-eight-collections),
-set `h` to the [current engine](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
+set `h` to the [engine with the reserve](https://github.com/angristan/harkback/commit/fcc145397c55531a6eb9c152b5fe1ec96735394c)
 and repeat the first `earlier.ts` commands with `--collections 8` and
 the specified question and history languages. Keep `--baseline "$old"`,
 use the default seed and search each history separately.
+
+For the [two-passage comparison](#when-keyword-and-vector-search-choose-different-passages),
+set `before` and `after` to the two CLIs linked in that section. Run
+the following with the current driver. Read `sourceAll`, `sourceNdcgAt5`
+and `wholeAll` under `baseline` and `current` for `find-hybrid` and
+`explore-hybrid`. Paired results include `byHistory` for LoCoMo.
+
+```sh
+for seed in a b; do
+  for w in 1:1 1:8; do
+    set -- --encoder "$encoder" --weights "$w" --baseline "$before" \
+      --verify-reads --collections 8 --partition-seed "$seed"
+    bun bench/earlier.ts "$after" locomo "$loc" "$@"
+    bun bench/earlier.ts "$after" locomo "$loc" "$@" --pool
+    for fold in dev test; do
+      bun bench/earlier.ts "$after" longmemeval "$long" "$@" --fold "$fold"
+    done
+  done
+done
+```
 
 ### Reproducing the replacement tests
 
@@ -1046,7 +1178,7 @@ replacement collection or source, including a change between an empty
 slot and a filled one. The report omits source IDs and excerpts.
 
 ```sh
-h=/path/to/current/harkback
+h=/path/to/engine-with-reserve/harkback
 control=/path/to/ordinary-reserve/harkback
 ko=/path/to/train.jsonl
 cn=/path/to/results.jsonl

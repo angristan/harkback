@@ -16,6 +16,7 @@ on port 9932.
 [Archive snapshots](#testing-against-an-archive-snapshot) · [Plugin suggestions](#what-the-plugin-suggested)
 · [Agent search decisions](agent-recall.md) · [Automatic selection and reader evaluation](selection.md)
 · [Source selection, document retrieval and earlier messages](retrieval.md)
+· [Whole sessions and individual turns](sessions.md)
 · [Cross-language searches](multilingual.md) · [Query reformulation](retrieval.md#should-the-agent-translate-a-weak-query)
 
 ## Keyword, semantic and hybrid search
