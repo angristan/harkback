@@ -172,6 +172,8 @@ had its own index, with one chat per session, speaker A as the user
 and B as the assistant. We kept both sides and omitted names as speaker
 prefixes, dates, titles and captions. We aligned the same **1,297**
 questions and evidence IDs across the English and Chinese releases.
+For session-level comparisons with [published English rankings](rankings.md),
+we also checked the number of sessions each question required.
 
 ### EmbeddingGemma 2
 
@@ -836,6 +838,10 @@ collections (64 samples per engine) and from 5.04 to 12.51 ms with
 
 ### How much does one more read help?
 
+For the choice **immediately after search**, see the
+[comparison of reading and exploring](reading.md). The table below
+starts one step later, with exploration already open.
+
 We kept the revised five hits at `1:8`, seed `a`, eight collections.
 Each `+` column adds a separate action to `explore-hybrid` and counts
 questions with every labeled message visible in full. **Reserve** adds
@@ -857,6 +863,14 @@ separate LoCoMo histories, the reserve recovered 41 complete sets at
 1,832 extra bytes per question. Reading the first page of each of the
 top two sources recovered 40 at 6,261 bytes.
 
+For English LoCoMo, keeping the initial search alongside exploration
+added no labeled bytes in either layout. Some passages appeared twice
+even within one hit, for instance as both a neighbor and a second match.
+Replacing exact repeats with an ordinal reference in a copy of the results
+would save 1,261,217 of 11,961,345 JSON bytes on separate histories
+and 1,372,848 of 12,046,613 pooled (10.5% and 11.4%). The public
+response still includes the full passages.
+
 We also tested adding up to two unseen exchanges from the five hits,
 within 1,536 extra JSON bytes. We chose intact passages starting with
 a user message by cosine, using the fifth strongest retained source
@@ -869,7 +883,8 @@ label. On separate English LoCoMo histories, the prototype recovered
 six complete sets. The earliest passage recovered four and the passage
 closest in the conversation to an existing match recovered eight.
 The inconsistent gains and extra text kept this prototype out of
-exploration. [Ranking individual turns](sessions.md#which-messages-would-a-reader-see)
+exploration. We then tried [adding individual messages](messages.md)
+to the same five hits. [Ranking sessions by their strongest turns](sessions.md#which-messages-would-a-reader-see)
 is a separate offline experiment.
 
 ### A private archive
@@ -1064,7 +1079,8 @@ or `--questions "$zh"` to translate the questions, or both. Add
 `--pool` to search all eight histories together. For LongMemEval
 use `--questions "$he"` or another translation; add
 `--original` for its paired English subset. Use `--all-roles` for
-the separate sensitivity analysis.
+the separate sensitivity analysis. For user labels, `--fold test-unseen`
+excludes [groups whose labeled user text appeared in development user messages](sessions.md#how-much-text-do-the-splits-share).
 
 For either dataset, `--collections 8` splits sessions into up to eight
 collections. `--partition-seed` changes the assignment (default `a`).
@@ -1097,6 +1113,20 @@ set `before` and `after` to the two CLIs linked in that section. Run
 the following with the current driver. Read `sourceAll`, `sourceNdcgAt5`
 and `wholeAll` under `baseline` and `current` for `find-hybrid` and
 `explore-hybrid`. Paired results include `byHistory` for LoCoMo.
+
+On exploration pages, `combinedWholeAll` counts complete sets across
+the initial search and exploration, `combinedWhole` counts whole
+labeled messages, and `combinedCoveredBytes` counts their labeled
+bytes, including partial messages. All three merge overlapping ranges
+and exclude the reserve. `explore.hybrid.combinedWholeAll` reports
+paired gains and losses. Within each exploration hit, `repeatedPassages`
+counts exact repeats after the first copy. `repeatedTextBytes` counts
+their raw text bytes. `referenceSavings` estimates the reduction in
+`hitsBytes` if each repeat were replaced by its ordinal alone.
+
+Add [`--followups`](reading.md#run-the-read-comparison) with `--encoder`
+to score first-page reads. `--verify-reads` separately follows cursors
+to check whether each `earlier_user` citation leads back to the original.
 
 ```sh
 for seed in a b; do

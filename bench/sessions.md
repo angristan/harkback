@@ -80,6 +80,28 @@ by smallest question ID). Two-sided exact sign tests on groups with
 nonzero changes gave *p* = 1.0 and 0.0215 respectively. These exploratory
 comparisons share histories and have no correction for multiple tests.
 
+### How much text do the splits share?
+
+The [split](longmemeval.ts) keeps questions that share labeled user
+messages together. An unlabeled message in a development history can
+still be a target in evaluation. This happened on **58 of 205** English
+questions, covering 65 of 417 labeled user messages.
+
+As a sensitivity check, `--fold test-unseen` drops an evaluation group
+if any of its labeled user messages matches a user message anywhere in
+development, byte for byte. It keeps **147 questions in 144 groups**.
+On those questions `joint_supported` scored **142/147** and `supported`
+**141/147**, with the same two gains and one loss as on the full split.
+`chunk_mix` also scored 142. On this subset the [published rankings](#published-comparisons)
+scored 137 for ICM v2 and 135 for MemPalace. At ten, ICM v2 and
+`joint_supported` tied at 144. Hotmemory's aggregate scores don't
+identify which questions it missed.
+
+Every evaluation history shares at least one session with development,
+matching the sequence of roles and message texts exactly. The check
+covers exact user text only. It allows paraphrases, shared distractors
+and matches in assistant replies.
+
 ### Published comparisons
 
 The first two rows use the [published top ten](retrieval.md#comparisons-on-the-same-questions)
@@ -96,10 +118,15 @@ We converted its rounded recall rates to counts.
 | `joint_supported` | 381 | 415 | 399 | 0.9549 | 412 |
 
 At five, `joint_supported` gained 23 complete sets and lost one against
-ICM, and gained 47 and lost six against MemPalace. Against Hotmemory,
-the two-question lead at five reverses at ten. Hotmemory used
-`text-embedding-3-small` with an 8,191-token limit. Its per-question
-rankings are unavailable, but its [category scores](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L60-L69)
+ICM, and gained 47 and lost six against MemPalace. The published
+[mnem top five](https://github.com/Uranid/mnem/blob/2a8a36985dbcf107378a76daeeef7154691220e7/benchmarks/results/v0.1.0/jsonl/longmemeval-500q.jsonl)
+matched MemPalace raw in order on all 500 questions. We counted that
+ranking once.
+
+Against Hotmemory, the two-question lead at five reverses at ten.
+Hotmemory used `text-embedding-3-small` with an 8,191-token limit.
+Its [per-question rankings](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/bench/README.md#L47-L50)
+are unavailable, but its [category scores](https://github.com/hotdata-dev/hotmemory/blob/1bca56cd605f43f6a2849a6a9189eb66bf79e3f2/docs/benchmarks.md#L60-L69)
 show where the difference came from.
 
 | English questions | Count | Hotmemory vector all@5 | `joint_supported` all@5 | Difference |
@@ -187,7 +214,8 @@ source sets at five, `supported` → `joint_supported`. Pooling puts all
 On separate English histories, `joint_supported` gained 44 complete
 sets and lost 30, with net changes of −3, +2, +2, +1, +3, +6, +2 and +1.
 `chunk_mix` reached 1,016 and `joint_coverage` 1,015. The extra turn
-vectors and feedback didn't always pay off.
+vectors and feedback didn't always pay off. For the manual commands,
+see the [comparison with published LoCoMo rankings](rankings.md).
 
 With English questions and histories, selecting two matching passages
 per session exposed all labeled messages on **589** questions. Reading from
@@ -222,10 +250,26 @@ original numbering, including gaps for skipped questions and sessions.
 ```sh
 bun -e '
   import assert from "node:assert/strict"
-  import { examples, longMemEval } from "./bench/longmemeval"
+  import { examples, longMemEval, retrievalFold, retrievalGroups } from "./bench/longmemeval"
   const data = await longMemEval(Bun.argv[1])
+  const split = name => retrievalFold(data, data, name)
+  const dev = split("dev"), test = split("test"), subset = new Set(split("test-unseen"))
+  const groups = retrievalGroups([...subset]).questions
+  const key = session => JSON.stringify(session.map(t => [t.role, t.content]))
+  const sessions = new Set(dev.flatMap(q => q.haystack_sessions.map(key)))
+  const users = q => q.haystack_sessions.flat().filter(t => t.role === "user")
+  const texts = new Set(dev.flatMap(q => users(q).map(t => t.content)))
+  const labels = q => users(q).filter(t => t.has_answer)
+  const reused = t => texts.has(t.content)
+  console.log({
+    sharedSessions: test.filter(q => q.haystack_sessions.some(s => sessions.has(key(s)))).length,
+    direct: test.filter(q => labels(q).some(reused)).length,
+    reused: test.flatMap(labels).filter(reused).length, targets: test.flatMap(labels).length,
+    excluded: test.length - subset.size, groups: new Set(groups.values()).size,
+  })
   const { methods, rows } = await Bun.file("bench/results/longmemeval-s.json").json()
   const hits = methods.map(() => 0)
+  const unseen = methods.map(() => 0)
   let used = 0
   for (const [i, question] of data.entries()) {
     if (question.question_id.includes("_abs")) continue
@@ -238,11 +282,15 @@ bun -e '
       assert.equal(order.length, 10)
       assert.equal(new Set(order).size, 10)
       assert(order.every(id => Number.isInteger(id) && documents[id]?.trim()))
-      if (labels.every(id => order.slice(0, 5).includes(id))) hits[j]++
+      if (labels.every(id => order.slice(0, 5).includes(id))) {
+        hits[j]++
+        if (subset.has(question)) unseen[j]++
+      }
     }
   }
   assert.equal(used, rows.length)
-  console.log(Object.fromEntries(methods.map((name, j) => [name, hits[j]])))
+  console.log({ questions: used, subset: subset.size })
+  console.table(methods.map((method, j) => ({ method, all: hits[j], unseen: unseen[j] })))
 ' "$long"
 ```
 

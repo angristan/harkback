@@ -212,7 +212,9 @@ the smallest question ID with SHA-256. An even first big-endian 32-bit
 word assigned the group to development. We tried several scoring rules
 there and fixed each reported method before evaluating it. We had
 already seen evaluation results for related and expanded when we chose
-supported. Earlier benchmarks used the full dataset too.
+supported. Earlier benchmarks used the full dataset too. Some evaluation
+targets appear as distractors in development. See the [overlap check](sessions.md#how-much-text-do-the-splits-share)
+for the smaller `--fold test-unseen` subset.
 
 **How the [scores](score.blood) work.** Count each distinct query term
 once per session. A term in `d` of `N` nonblank sessions weighs
@@ -712,6 +714,7 @@ gh api repos/rtk-ai/icm/git/blobs/1f4fe85e936877e433052f0286a27e8e64f0fec8 \
 gh api repos/MemPalace/mempalace/git/blobs/805c2542693d6e2dd0d10b3b9e497b2026781ce1 \
   --jq .content | base64 -d > "$raw"
 bun bench/longmemeval.ts --published "$long" "$icm" "$raw"
+bun bench/longmemeval.ts --published --fold test-unseen "$long" "$icm" "$raw"
 bun bench/longmemeval.ts --controlled --manual "$h" \
   "$capture" 9932 "$long" session "$icm" "$raw"
 ```

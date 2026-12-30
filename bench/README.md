@@ -17,6 +17,8 @@ on port 9932.
 · [Agent search decisions](agent-recall.md) · [Automatic selection and reader evaluation](selection.md)
 · [Source selection, document retrieval and earlier messages](retrieval.md)
 · [Whole sessions and individual turns](sessions.md)
+· [LoCoMo session rankings](rankings.md)
+· [Reading or exploring after search](reading.md) · [Choosing extra messages](messages.md)
 · [Cross-language searches](multilingual.md) · [Query reformulation](retrieval.md#should-the-agent-translate-a-weak-query)
 
 ## Keyword, semantic and hybrid search

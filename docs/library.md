@@ -126,6 +126,12 @@ natural-language question that still fails, try
 `read` verifies the adapter and revision, then reconstructs the messages.
 Choose one filter, or omit it to page through the full source.
 
+If several hits look promising, [explore the same query](../bench/reading.md)
+to see more of each. If you know which source to check, `--context` starts
+at the cited message. To look further back, omit the filter and read
+from the beginning. In OpenCode, call `memory_read` with just `library`
+and `source` for the first page.
+
 | Filter | Returns |
 | --- | --- |
 | `--message ID` | One message. |
