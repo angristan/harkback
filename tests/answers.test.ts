@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { annotation, asOf, occurrences } from "../bench/answer-data"
-import { measure, summarize, visibility, type Capture } from "../bench/answers"
+import { comparison, measure, summarize, visibility, type Capture } from "../bench/answers"
 import { originals, visibleRanges, type EvidenceHit } from "../bench/evidence"
 import { LookupError } from "../plugin/lookup"
 
@@ -99,4 +99,40 @@ test("ranking changes, encoder failures and one-sided rejections stop the paired
   await expect(run("invalid_query")).rejects.toThrow("Inconsistent")
   const altered = measure(async command => ({ hits: command === "find-hybrid" ? [hit] : [] }), snapshot, true)
   await expect(altered(probe, "q")).rejects.toThrow("order")
+})
+
+test("retries keep the rejected question unchanged and the reader capture empty", async () => {
+  const calls: string[][] = []
+  const saved: Capture[] = []
+  const run = comparison(async (command, args) => {
+    calls.push([command, ...args])
+    if (command === "read") return { library: "lib", source: "s", messages: session.messages.map(({ id, user, text }) =>
+      ({ id, text, role: user ? "user" : "assistant", start: 0, end: Buffer.byteLength(text) })) }
+    throw new LookupError("invalid_query")
+  }, snapshot, true, { encoder: "9932", cli: async (command, args) => {
+    calls.push([command, ...args])
+    return { hits: [hit] }
+  } })
+  const question = "α: β?"
+  expect(await run(probe, question, saved)).toMatchObject({
+    initial: { rejected: true, all: false }, keyword: { rejected: true },
+    semantic: { rejected: false, all: true, search: { visible: false }, start: { visible: true } },
+  })
+  expect(saved).toEqual([{ history: 3, index: 4, order: [], search: [], expanded: [] }])
+  expect(calls).toEqual([
+    ["find-hybrid", question], ["explore-hybrid", question], ["find", question], ["explore-all", question],
+    ["find", question, "--semantic", "9932"], ["explore-all", question, "--semantic", "9932"], ["read", "lib", "s"],
+  ])
+})
+
+test("a valid empty search never triggers a retry; an incomplete semantic page fails the diagnostic", async () => {
+  const empty = async () => ({ hits: [] })
+  const retry = { cli: empty, encoder: "9932" }
+  const ok = await comparison(empty, snapshot, true, retry)(probe, "x")
+  expect(ok.initial.rejected).toBe(false)
+  expect(ok.semantic).toBeUndefined()
+  const rejected = async () => { throw new LookupError("invalid_query") }
+  await expect(comparison(rejected, snapshot, true, retry)(probe, "x")).rejects.toThrow("Incomplete semantic")
+  const fail = async () => { throw new LookupError("encoder") }
+  await expect(comparison(rejected, snapshot, true, { ...retry, cli: fail })(probe, "x")).rejects.toThrow("Encoder")
 })

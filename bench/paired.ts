@@ -72,20 +72,34 @@ export function paired(groups: number[][], left: number[], right: number[]) {
       all.some(i => !Number.isSafeInteger(i) || i < 0) ||
       a.size !== left.length || b.size !== right.length) throw Error("Invalid paired positions")
   if (left.some(i => !ids.has(i)) || right.some(i => !ids.has(i))) throw Error("Unknown question position")
-  let gains = 0, losses = 0
-  const deltas = groups.map(group => {
-    let net = 0
+  return pairedCounts(groups.map(group => {
+    let gains = 0, losses = 0
     for (const id of group) {
       const d = Number(a.has(id)) - Number(b.has(id))
       if (d > 0) gains++
       if (d < 0) losses++
-      net += d
     }
-    return net
-  })
+    return { size: group.length, gains, losses }
+  }))
+}
+
+// Per-history counts suffice when individual question positions are
+// unavailable. Include ties in size, even in histories with no changes.
+export function pairedCounts(groups: { size: number; gains: number; losses: number }[]) {
+  let total = 0, gains = 0, losses = 0
+  for (const group of groups) {
+    const { size, gains: won, losses: lost } = group
+    if (![size, won, lost].every(Number.isSafeInteger) || size <= 0 ||
+        won < 0 || lost < 0 || won + lost > size) throw Error("Invalid paired counts")
+    total += size
+    gains += won
+    losses += lost
+  }
+  if (!total || !Number.isSafeInteger(total)) throw Error("Invalid paired sample size")
+  const deltas = groups.map(group => group.gains - group.losses)
   const net = gains - losses
   return {
-    gains, losses, net, points: 100 * net / all.length, p: signTest(deltas, net),
-    interval: interval(groups.map(group => group.length), deltas),
+    gains, losses, net, points: 100 * net / total, p: signTest(deltas, net),
+    interval: interval(groups.map(group => group.size), deltas),
   }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { paired } from "../bench/paired"
+import { paired, pairedCounts } from "../bench/paired"
 
 test("group flips preserve simultaneous gains and losses and include ties in the tail probability", () => {
   const groups = [[0, 1, 2], [3, 4], [5], [6]]
@@ -44,4 +44,16 @@ test("unknown or repeated question positions cannot silently change the denomina
   expect(() => paired([[0]], [], [1])).toThrow("Unknown")
   expect(() => paired([[0]], [0, 0], [])).toThrow("Invalid")
   expect(() => paired([[0]], [], [0, 0])).toThrow("Invalid")
+})
+
+test("per-history counts preserve changes in both directions and ties", () => {
+  const counts = [
+    { size: 3, gains: 2, losses: 1 }, { size: 2, gains: 1, losses: 1 },
+    { size: 1, gains: 1, losses: 0 }, { size: 1, gains: 0, losses: 0 },
+  ]
+  expect(pairedCounts(counts)).toEqual(paired([[0, 1, 2], [3, 4], [5], [6]], [0, 1, 3, 5, 6], [2, 4, 6]))
+  expect(() => pairedCounts([])).toThrow("Invalid")
+  for (const [size, gains, losses] of [[0, 0, 0], [1, 1, 1], [1, -1, 0], [1, 0, 0.5], [NaN, 0, 0]]) {
+    expect(() => pairedCounts([{ size, gains, losses }])).toThrow("Invalid")
+  }
 })

@@ -142,6 +142,13 @@ the last four count visibility, with `both` the intersection of `start`
 and `expanded`. `location` uses labels to split single-source hits by
 rank. The reader never sees this split.
 
+For a separate diagnostic, add `--retry-rejected` to the `1:1` runs.
+On `invalid_query` only, replay the identical question by keyword and
+with `--semantic`. The latter passes the public question on the CLI.
+`afterRejection` counts each alternative separately, including the
+evidence after reading or exploring its own results. The primary scores
+and saved reader inputs still treat the original rejection as a miss.
+
 ### Run the blinded pilot
 
 `--save` writes just positions for the pilot. The next steps create
