@@ -7,12 +7,12 @@ import { candidates, replayEncoder, withIndex } from "../bench/capture"
 import { controlled, firstPage, ftsQuery } from "../bench/controlled"
 import { LookupError } from "../plugin/lookup"
 import { changes, conversation, expandedEvidence, filteredEvidence, manualEvidence, pageBytes, partition, pool, primaryDigest,
-  replacementChanges, sourceEvidence, tiedLeaders, verifyReads } from "../bench/earlier"
+  replacementChanges, sourceEvidence, summarizeRun, tiedLeaders, verifyReads } from "../bench/earlier"
 import { alignTranslations } from "../bench/translations"
 import { checkDialogs, verifyCapture } from "../bench/locomo-data"
 import { chooseSource, distinctQuestions, selectionChange } from "../bench/compare"
 import { gates, growthOrder } from "../bench/growth"
-import { clipSession, evaluate, examples, ndcg, recalls } from "../bench/longmemeval"
+import { clippedTurns, clipSession, evaluate, examples, ndcg, recalls } from "../bench/longmemeval"
 import { assess, location, medianFirstRecent, paired, questionOrder, scorePairs, sources, spanMatches } from "../bench/msbench"
 import { align } from "../bench/published"
 import { rank, rankings } from "../bench/rank"
@@ -37,6 +37,39 @@ test("manual comparisons retain blank positions, reject dropped results and coun
   expect(await firstPage(reject, "q", ids)).toEqual([])
   const down = async () => { throw new LookupError("unavailable") }
   await expect(firstPage(down, "q", ids)).rejects.toThrow("Unavailable")
+})
+
+test("turn feedback shares the joined cap and sends only the visible user text", async () => {
+  const row = {
+    question_id: "q", question: "where", question_type: "test",
+    haystack_session_ids: ["answer", "other", "empty"],
+    haystack_sessions: [
+      [{ role: "user", content: "川", has_answer: true }, { role: "assistant", content: "excluded" },
+        { role: "user", content: "été", has_answer: false }, { role: "user", content: "later", has_answer: false }],
+      [{ role: "user", content: "A" }, { role: "user", content: "B" }], [],
+    ],
+  }
+  const { documents } = examples(row, "session")
+  for (let limit = 0; limit <= 16; limit++) {
+    const capped = documents.map(text => clipSession(text, limit))
+    expect(clippedTurns(row, capped).map(parts => parts.join(" "))).toEqual(capped)
+  }
+  const options = { limit: 6, compare: true, feedback: true, turns: true }
+  const order = [0, 1]
+  const scores = { keyword: [], vector: order, whole: order, hybrid: order, balanced: order,
+    passage_terms: order, whole_terms: order, related: order, expanded: order, whole_coverage: order, supported: [1, 0] }
+  const result = await evaluate([row], "session", { ...options, capture: async (texts, query, turns) => {
+    expect(query).toBe("where")
+    expect(texts).toEqual(["川 é", "A B", ""])
+    expect(turns).toEqual([["川", "é"], ["A", "B"], []])
+    return { ...scores, joint_supported: order, chunk_mix: [1, 0], joint_coverage: order }
+  } })
+  expect(result.jointVs!["supported/all@1"]).toEqual({ gains: 1, losses: 0 })
+  expect(result.jointVs!["chunk_mix/all@1"]).toEqual({ gains: 1, losses: 0 })
+  expect(result.jointVs!["joint_coverage/all@5"]).toEqual({ gains: 0, losses: 0 })
+  await expect(evaluate([row], "session", { ...options, capture: async () => scores })).rejects.toThrow("Missing turn rankings")
+  await expect(evaluate([row], "turn", options)).rejects.toThrow("controlled session")
+  await expect(evaluate([row], "session", { turns: true })).rejects.toThrow("controlled session")
 })
 
 test("paired session scores cap both rankers, keep rejections and respect the manual page limit", async () => {
@@ -185,11 +218,30 @@ test("manual comparisons separate gains, losses and recoveries with broader cont
 test("several gold messages can point to the same source, and the source alone earns no message credit", () => {
   const sources = new Map([["a", "s1"], ["b", "s1"], ["c", "s2"]])
   const hits = [{ source: "s3" }, { source: "s1" }]
-  expect(sourceEvidence(hits, ["a", "b"], sources)).toEqual({ sourceFirst: 0, sourceAny: 1, sourceAll: 1 })
-  expect(sourceEvidence(hits, ["a", "c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 1, sourceAll: 0 })
-  expect(sourceEvidence([], ["c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 0, sourceAll: 0 })
+  expect(sourceEvidence(hits, ["a", "b"], sources)).toEqual({ sourceFirst: 0, sourceAny: 1, sourceAll: 1, sourceNdcgAt5: 1 })
+  expect(sourceEvidence(hits, ["a", "c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 1, sourceAll: 0, sourceNdcgAt5: 0.5 })
+  expect(sourceEvidence([], ["c"], sources)).toEqual({ sourceFirst: 0, sourceAny: 0, sourceAll: 0, sourceNdcgAt5: 0 })
+  expect(() => sourceEvidence([hits[1], hits[1]], ["b"], sources)).toThrow("Duplicate source")
   expect(() => sourceEvidence(hits, ["unknown"], sources)).toThrow()
   expect(() => sourceEvidence(hits, [], sources)).toThrow()
+})
+
+test("source ranking discounts late hits and ignores the unranked reserve", () => {
+  const hits = ["a", "b", "c", "d", "e", "f"].map(source => ({ source }))
+  const sources = new Map([["one", "c"], ["two", "f"]])
+  expect(sourceEvidence(hits, ["one", "two"], sources).sourceNdcgAt5).toBeCloseTo(0.5 / Math.log2(3), 9)
+})
+
+test("source nDCG includes rejected queries in each command and category", () => {
+  const totals = {
+    find: { n: 4, rejected: 2, sourceNdcgAt5: 1.5 },
+    "find-hybrid": { n: 4, rejected: 4, sourceNdcgAt5: 0 },
+  }
+  const byType = { find: { a: { n: 3, sourceNdcgAt5: 1.5 }, b: { n: 1, sourceNdcgAt5: 0 } } }
+  summarizeRun({ totals, byType, times: { find: [3, 1] } })
+  expect(totals.find).toMatchObject({ sourceNdcgAt5: 0.375, p50Ms: 1, p95Ms: 3 })
+  expect(totals["find-hybrid"]).toEqual({ n: 4, rejected: 4, sourceNdcgAt5: 0 })
+  expect([byType.find.a.sourceNdcgAt5, byType.find.b.sourceNdcgAt5]).toEqual([0.5, 0])
 })
 
 test("filtered results count a replacement only on pages with a non-target to hide", () => {
@@ -536,6 +588,24 @@ printf '%s\\n' '${full}'
     for (const key of ["passage_terms", "whole_terms", "related", "expanded", "whole_coverage", "supported"]) {
       expect(() => rankings(feedback, JSON.stringify({ ...signals, [key]: ids.slice(1) }), 100)).toThrow()
     }
+    const turns = ids.map(id => [id])
+    const joint = [{ ...feedback[0], turns }]
+    const combined = { ...signals, joint_supported: ids, joint_coverage: ids, chunk_mix: ids }
+    expect(() => rankings(joint, JSON.stringify(signals), 100)).toThrow()
+    for (const key of ["joint_supported", "joint_coverage", "chunk_mix"]) {
+      expect(() => rankings(joint, JSON.stringify({ ...combined, [key]: ids.slice(1) }), 100)).toThrow()
+    }
+    await expect(rank(binary, "test", [{ ...whole[0], turns }], 100)).rejects.toThrow("same session text")
+    await expect(rank(binary, "test", [{ ...joint[0], turns: turns.toReversed() }], 100)).rejects.toThrow("same session text")
+    await writeFile(binary, `#!/bin/sh
+IFS= read -r request
+printf '%s\\n' "$request" > "$0.inputs"
+printf '%s\\n' '${JSON.stringify(combined)}'
+`)
+    expect((await rank(binary, "test", joint, 100))[0].joint_supported).toHaveLength(61)
+    expect(JSON.parse(await readFile(binary + ".inputs", "utf8"))).toEqual({
+      documents: [], turns, query: "all", depth: 100, feedback: true, whole: true,
+    })
     await expect(rank(binary, "test", [{ ...sessions[0], feedback: true }], 100)).rejects.toThrow("whole-session vectors")
     await expect(rank(binary, "test", whole)).rejects.toThrow("one complete checkpoint")
     await expect(rank(binary, "test", [...whole, ...sessions], 100)).rejects.toThrow("one complete checkpoint")

@@ -499,6 +499,50 @@ test "rank uses one query vector and keeps literal, semantic and fused positions
     }
 }
 
+test "a turn checkpoint reconstructs one history and never joins its individual passages" {
+    let long = std.text.repeat("川", 513)
+    let step = Checkpoint { query: "q", documents: [], whole: true, feedback: true,
+        turns: [["été", " ", "海"], [], [long.clone(), ""]] }
+    prepare_step(mut step, 0)?
+    assert step.documents == ["été   海", "", "$long "]
+    let plan = turn_passages(step.turns)?
+    assert plan.inputs.len() == 4
+    assert plan.inputs[0].text == "été" && plan.inputs[1].text == "海"
+    assert plan.inputs[2].source == "2" && plan.inputs[2].text.len() == 1536
+    assert plan.inputs[3].ordinal == 1 && plan.inputs[3].text == "川"
+    let duplicate = try prepare_step(mut step, 0)
+    assert duplicate.is_err()
+    step.documents = []
+    step.feedback = false
+    let invalid = try prepare_step(mut step, 0)
+    assert invalid.is_err()
+}
+
+test "blank sessions and clipped turns match the JavaScript driver's whitespace rules" {
+    assert blank_document("\u{feff} \u{2003}\u{3000}\u{a0}\t")
+    assert !blank_document("\u{0085}") && !blank_document("\u{200b}")
+    let turns: Vec<Vec<str>> = [["abc", "\u{3000}"], ["\u{feff}"], [" été "]]
+    let plan = turn_passages(turns)?
+    assert plan.inputs.len() == 2
+    assert plan.inputs[0].source == "0" && plan.inputs[0].text == "abc"
+    assert plan.inputs[1].source == "2" && plan.inputs[1].text == " été "
+}
+
+test "turn peaks compare every passage including negative similarities" {
+    provide { http.Client.Stub(.empty()) } {
+        let encoder = configured(Profile { port: 1234, model: "test", dimensions: 2 })?
+        let query = tallyho.Embedding { field: "dense", model: encoder.space.clone(), values: [1.0, 0.0] }
+        http.ClientStubCtrl.on_post("/v1/embeddings", 200, std.json.encode(Response { model: "test", data: [
+            Row { index: 0, embedding: [-1.0, 0.0] }, Row { index: 1, embedding: [-1.0, 1.0] },
+            Row { index: 2, embedding: [1.0, 0.0] }
+        ] }))
+        let scores = turn_peaks(encoder, [["one", "two"], [], ["three"]], query)?
+        assert scores.len() == 2 && scores.get("2")? == 1.0
+        assert scores.get("0")? > -0.71 && scores.get("0")? < -0.70
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
 test "session feedback adds only the rarest shared new terms in first-mention order" {
     let counts = Map.new<str, u64>()
     let leader = Set.new<str>()
@@ -546,6 +590,7 @@ test "one session can support another by meaning or by a shared term" {
     assert result.expanded == ["1", "2", "0", "3"]
     assert result.whole_coverage == ["1", "0", "3", "2"]
     assert result.supported == ["1", "3", "0", "2"]
+    assert result.joint_supported.is_empty() && result.chunk_mix.is_empty()
 
     // Both searchable terms occur together in session 2. A missing
     // term cannot dilute its coverage, and a repetition cannot add to it.
@@ -553,10 +598,17 @@ test "one session can support another by meaning or by a shared term" {
     // supplies the feedback vector even though passage scoring picks 2.
     let _ = terms.insert_str_view("tram")
     let _ = terms.insert_str_view("absent")
-    session_feedback(mut result, mut other, page, ["city", "Ferry", "Ferry ferry tram", "boat"], terms)?
+    let peaks = Map.new<str, f64>()
+    for i in 0..4 { peaks.insert("$i", if i == 1 || i == 2 { 0.2 } else { -0.4 }) }
+    session_feedback(mut result, mut other, page, ["city", "Ferry", "Ferry ferry tram", "boat"], terms, peaks)?
     assert result.passage_terms[0] == "2"
     assert result.whole_coverage == ["0", "2", "1", "3"]
     assert result.supported == ["0", "3", "1", "2"]
+    // The strongest turn changes the leader. Feedback must follow 2
+    // even though the whole-session ranking starts with 0.
+    assert result.joint_coverage == ["2", "1", "0", "3"]
+    assert result.joint_supported == ["2", "1", "3", "0"]
+    assert result.chunk_mix == ["2", "1", "0", "3"]
 }
 
 test "identical whole vectors keep source order when the query matches no terms" {
@@ -575,7 +627,12 @@ test "identical whole vectors keep source order when the query matches no terms"
     let terms = Set.new<str>()
     let _ = terms.insert_str_view("absent")
     let result = Ranking { keyword: [], vector: [], balanced: [], hybrid: [] }
-    session_feedback(mut result, mut rows, page, Vec.filled<str>(11, "city"), terms)?
+    let peaks = Map.new<str, f64>()
+    for row in rows { peaks.insert_str_view(row.source, -0.5) }
+    session_feedback(mut result, mut rows, page, Vec.filled<str>(11, "city"), terms, peaks)?
     assert result.whole_coverage == ["10", "2"]
     assert result.supported == ["10", "2"]
+    assert result.joint_coverage == ["10", "2"]
+    assert result.joint_supported == ["10", "2"]
+    assert result.chunk_mix == ["10", "2"]
 }

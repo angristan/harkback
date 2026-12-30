@@ -231,6 +231,7 @@ priv struct Checkpoint {
     depth: u64 = 50
     whole: bool = false
     feedback: bool = false
+    turns: Vec<Vec<str>> = []
 }
 @derive(std.Json)
 priv struct Ranking {
@@ -245,12 +246,30 @@ priv struct Ranking {
     @std.Json(omit_empty: true) expanded: Vec<str> = []
     @std.Json(omit_empty: true) whole_coverage: Vec<str> = []
     @std.Json(omit_empty: true) supported: Vec<str> = []
+    @std.Json(omit_empty: true) chunk_mix: Vec<str> = []
+    @std.Json(omit_empty: true) joint_coverage: Vec<str> = []
+    @std.Json(omit_empty: true) joint_supported: Vec<str> = []
 }
 
 priv fn positions(index: tallyho.Index, request: tallyho.PassageQuery) -> Vec<str> fails { tallyho.Error } {
     let result: Vec<str> = []
     for hit in tallyho.search_passages(index, request)?.hits { result.push(hit.source.clone()) }
     move result
+}
+
+// Match the driver's String.trim(): it includes the BOM and excludes
+// NEXT LINE. Blood's str.trim() only handles ASCII whitespace.
+priv fn blank_document(text: str) -> bool {
+    for scalar: u32 in text.chars() {
+        if scalar == 0x0085 || (scalar != 0xfeff && !std.text.is_whitespace(std.text.Char(scalar))) { return false }
+    }
+    true
+}
+
+priv fn document_vector(encoder: Encoder, move values: Vec<f64>) -> Vec<f64> fails { tallyho.Error, EncoderError } {
+    let doc = tallyho.Embedding { field: "dense", model: encoder.space.clone(), values: move values }
+    let stored = tallyho.decode_embedding(tallyho.embedding_field_as(doc, encoder.storage)?)?
+    unit(move stored.values)?
 }
 
 // One content vector per session, as in Hotmemory's vector comparison.
@@ -260,7 +279,7 @@ priv fn whole_sessions(encoder: Encoder, texts: Vec<str>, query: tallyho.Embeddi
     -> Vec<SessionVector> needs { http.Client } fails { tallyho.Error, EncoderError } {
     let plan = tallyho.PassagePlan { generation: 0 }
     for i in 0..texts.len() {
-        if !texts[i].trim().is_empty() {
+        if !blank_document(texts[i]) {
             plan.inputs.push(tallyho.PassageInput { source: "$i", ordinal: 0, text: texts[i].clone() })
         }
     }
@@ -269,20 +288,53 @@ priv fn whole_sessions(encoder: Encoder, texts: Vec<str>, query: tallyho.Embeddi
     let vectors: Vec<SessionVector> = []
     let rows = documents(encoder, plan)?
     for values in move rows {
-        let doc = tallyho.Embedding { field: "dense", model: encoder.space.clone(), values: move values }
-        let stored = tallyho.decode_embedding(tallyho.embedding_field_as(doc, encoder.storage)?)?
-        let vector = unit(move stored.values)?
+        let vector = document_vector(encoder, move values)?
         let input = plan.inputs[vectors.len()]
         vectors.push(SessionVector { source: input.source.clone(), whole: cosine(vector, query.values), vector: move vector })
     }
     move vectors
 }
 
+// Keep turn boundaries even when several short messages would fit in
+// one passage. Long turns use the same splitter as the ordinary index.
+priv fn turn_passages(turns: Vec<Vec<str>>) -> tallyho.PassagePlan fails { tallyho.Error } {
+    let plan = tallyho.PassagePlan { generation: 0 }
+    for i in 0..turns.len() {
+        let messages: Vec<tallyho.PassageMessage> = []
+        for j in 0..turns[i].len() {
+            if blank_document(turns[i][j]) { continue }
+            messages.push(tallyho.PassageMessage { id: "$j", role: "user", text: turns[i][j].clone() })
+        }
+        if messages.is_empty() { continue }
+        for chunk in move tallyho.split_passages(messages, tallyho.PassageOptions {})? {
+            plan.inputs.push(tallyho.PassageInput { source: "$i", ordinal: chunk.ordinal, text: move chunk.text })
+        }
+    }
+    move plan
+}
+
+priv fn turn_peaks(encoder: Encoder, turns: Vec<Vec<str>>, query: tallyho.Embedding)
+    -> Map<str, f64> needs { http.Client } fails { tallyho.Error, EncoderError } {
+    let plan = turn_passages(turns)?
+    let scores = Map.new<str, f64>()
+    let rows = documents(encoder, plan)?
+    let i: u64 = 0
+    for values in move rows {
+        let source = plan.inputs[i].source
+        let vector = document_vector(encoder, move values)?
+        let prior = scores.lookup(source) ?? std.f64.NEG_INFINITY
+        scores.insert_str_view(source, std.num.max(prior, cosine(vector, query.values)))
+        i += 1
+    }
+    move scores
+}
+
 priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder, depth: u64, sessions: Vec<str> = [],
-                      feedback: bool = false) -> Ranking
+                      feedback: bool = false, turns: Vec<Vec<str>> = []) -> Ranking
     needs { http.Client } fails { tallyho.Error, EncoderError } {
     if depth != 50 && depth != 100 { fail tallyho.Error.Invalid }
     if feedback && sessions.is_empty() { fail tallyho.Error.Invalid }
+    if !turns.is_empty() && (!feedback || turns.len() != sessions.len()) { fail tallyho.Error.Invalid }
     let request = tallyho.PassageQuery { scope: "local", k: depth, context: 0 }
     let terms = Set.new<str>()
     for token in tallyho.tokenize(text, tallyho.Tokenizer {})? {
@@ -293,6 +345,8 @@ priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder, depth: 
     let keyword = positions(index, request)?
     let embedding = query_embedding(encoder, text)?
     let rows = if sessions.is_empty() { Vec.new<SessionVector>() } else { whole_sessions(encoder, sessions, embedding)? }
+    let peaks = if turns.is_empty() { Map.new<str, f64>() } else { turn_peaks(encoder, turns, embedding)? }
+    if !turns.is_empty() && peaks.len() != rows.len() { fail tallyho.Error.Invalid }
     request.embedding = .Some(move embedding)
     let balanced = positions(index, request)?
     request.vector_weight = 8.0
@@ -302,7 +356,7 @@ priv fn rank_question(index: tallyho.Index, text: str, encoder: Encoder, depth: 
     let result = Ranking { keyword: move keyword, vector: [], balanced: move balanced, hybrid: move hybrid }
     for hit in page.hits { result.vector.push(hit.source.clone()) }
     if !rows.is_empty() { result.whole = session_order(rows) { row => row.whole } }
-    if feedback { session_feedback(mut result, mut rows, page, sessions, terms)? }
+    if feedback { session_feedback(mut result, mut rows, page, sessions, terms, peaks)? }
     move result
 }
 
@@ -325,6 +379,18 @@ priv fn next_question() -> Option<Checkpoint> needs { std.sys.Stdio }
     }
 }
 
+// Accept the text once. Rebuild the joined documents for every other
+// method from the exact same clipped turns, including empty positions.
+priv fn prepare_step(mut step: Checkpoint, offset: u64) fails { tallyho.Error } {
+    if step.depth != 50 && step.depth != 100 { fail .Invalid }
+    if step.feedback && !step.whole { fail .Invalid }
+    if !step.turns.is_empty() {
+        if !step.feedback || !step.documents.is_empty() || step.turns.len() > step.depth { fail .Invalid }
+        for session in step.turns { step.documents.push(std.text.join(session, " ")) }
+    }
+    if step.whole && (offset != 0 || step.documents.is_empty() || step.documents.len() > step.depth) { fail .Invalid }
+}
+
 priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, std.json.Bad, tallyho.Error, EncoderError } {
     let encoder = encoder_arg(args[1])?
@@ -333,15 +399,14 @@ priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client 
     let offset: u64 = 0
     loop {
         let .Some(step) = next_question()? else { break }
-        if step.feedback && !step.whole { fail tallyho.Error.Invalid }
-        if step.whole && (offset != 0 || step.documents.is_empty() || step.documents.len() > step.depth) { fail tallyho.Error.Invalid }
+        prepare_step(mut step, offset)?
         let batch = tallyho.PassageBatch {
             scope: "local", model: encoder.space.clone(), dimensions: encoder.width, storage: encoder.storage
         }
         for text in step.documents {
             let id = "$offset"
             offset += 1
-            if text.trim().is_empty() { continue }
+            if blank_document(text) { continue }
             batch.sources.push(tallyho.PassageSource { id: move id,
                 messages: [tallyho.PassageMessage { id: "body", role: "user", text: text.clone() }] })
         }
@@ -353,7 +418,7 @@ priv fn rank_run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, http.Client 
         let index = tallyho.open_index(root)?
         defer tallyho.close(move index)
         let sessions = if step.whole { move step.documents } else { Vec.new<str>() }
-        let ranking = rank_question(index, step.query, encoder, step.depth, sessions, step.feedback)?
+        let ranking = rank_question(index, step.query, encoder, step.depth, sessions, step.feedback, step.turns)?
         std.sys.Stdio.write_out("${std.json.encode(ranking)}\n")?
     }
 }

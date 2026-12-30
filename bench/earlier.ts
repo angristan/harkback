@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { opencode, withIndex, type Lookup, type Session } from "./capture"
 import { coverage, originals, type EvidenceHit } from "./evidence"
-import { examples, longMemEval, retrievalFold } from "./longmemeval"
+import { examples, longMemEval, ndcg, retrievalFold } from "./longmemeval"
 import { firstQuestion, locomo, parallelDialogs } from "./locomo-data"
 import { translatedQuestions } from "./translations"
 import { LookupError, readArgs } from "../plugin/lookup"
@@ -220,11 +220,14 @@ export function sourceEvidence(hits: { source: string }[], gold: string[], sourc
     target.add(source)
   }
   if (!target.size) throw Error("Empty label set")
-  const returned = new Set(hits.map(h => h.source))
+  const order = hits.map(h => h.source)
+  const returned = new Set(order)
+  if (returned.size !== order.length) throw Error("Duplicate source in replay")
   return {
     sourceFirst: Number(target.has(hits[0]?.source)),
     sourceAny: Number(hits.some(h => target.has(h.source))),
     sourceAll: Number([...target].every(id => returned.has(id))),
+    sourceNdcgAt5: ndcg(order, [...target], 5),
   }
 }
 
@@ -439,13 +442,20 @@ async function replay(binary: string, data: History[], options: Options) {
       }
     }, runs.length)
   }
-  for (const { times, totals } of before ? [before, after] : [after]) {
-    for (const [command, samples] of Object.entries(times)) {
-      samples.sort((a, b) => a - b)
-      for (const p of [50, 95]) totals[command][`p${p}Ms`] = samples[Math.ceil(samples.length * p / 100) - 1]
-    }
-  }
+  if (before) summarizeRun(before)
+  summarizeRun(after)
   return { before, after, indexed }
+}
+
+export function summarizeRun({ totals, byType, times }: Pick<Run, "totals" | "byType" | "times">) {
+  // Include rejections as zero even when a command has no timing samples.
+  for (const group of [totals, ...Object.values(byType)]) {
+    for (const counts of Object.values(group)) counts.sourceNdcgAt5 /= counts.n
+  }
+  for (const [command, samples] of Object.entries(times)) {
+    samples.sort((a, b) => a - b)
+    for (const p of [50, 95]) totals[command][`p${p}Ms`] = samples[Math.ceil(samples.length * p / 100) - 1]
+  }
 }
 
 if (import.meta.main) {
