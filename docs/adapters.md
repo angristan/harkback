@@ -10,11 +10,9 @@ and can mark a partial list complete.
 * [Hermes and OpenClaw](../adapters/history.md) read selected SQLite events.
   Hermes supports opt-in compacted originals. OpenClaw accepts compressed
   events and splits large sessions into fixed sequence ranges.
-* [Codex and Vibe](../adapters/rollouts.md) read file exports. Check the
-  supported layouts before indexing. In particular, Vibe needs a
-  self-contained projection with at most one matching journal.
-* [Session snapshots](session-exports.md) cover Pi, Claude Code, large Codex
-  rollouts and Vibe stores with separate chunks and multiple generations.
+* [Pi, Claude Code, Codex and Vibe](sessions.md) read session directories.
+  The separate [Vibe projection reader](../adapters/rollouts.md#vibe) accepts
+  detached, self-contained snapshots.
 
 The inventory and changed sources must fit in memory and one Tallyho batch.
 Lua's per-call limits do not cover SQL. The following sections describe
@@ -103,6 +101,44 @@ Retry when the vault is quiet. These checks assume a trusted local directory;
 they cannot provide an atomic filesystem snapshot or protect against
 deliberate path swaps. Traversal is limited to 64 levels and 100,000 entries.
 The Lua VM or Tallyho batch size can impose lower limits.
+
+## Session directories
+
+Return `{input = "sessions", suffixes = {".jsonl"}}` to process large
+logs in batches. [Coding sessions](sessions.md) lists the supported formats.
+The [file traversal rules](#obsidian) apply. The adapter has no filesystem
+access. All paths are relative to the collection root.
+
+1. `discover(rows)` receives `{id}` records matching the listed suffixes.
+   Set `directories = true` to also receive directory names ending in `/`.
+   Return `{complete = true, items = {{id = path}, ...}}` with a primary
+   file for each session. Selection can depend on the inventory. Keep
+   per-session extraction independent of other sessions.
+2. `begin(id)` resets the adapter's state for one primary file.
+3. `consume(file)` receives `file.id` and either `file.data` for a JSON
+   document or `file.rows` for a batch of `.jsonl` or `.jsonl.zst` rows.
+   `file.last` marks the final batch, including an empty file. Return nil
+   or a completion envelope listing additional files in processing order.
+   Each request has an `id` and may include `sha256` (lowercase hex digest
+   after removing one final LF) or `fields` (top-level JSON keys to pass
+   to Lua). For compact JSONL, `line_hash` names a top-level SHA-256
+   field. Harkback hashes each line without that member and its preceding
+   comma. Only visible regular files in the inventory are eligible.
+   Repeated requests within one session are rejected.
+4. `finish()` returns `{complete = true, items = {{id = source_id,
+   items = messages}, ...}}`. Each message has `id`, `role` (`user` or
+   `assistant`), `text` and an optional `timestamp` (RFC 3339 or Unix time
+   in seconds or milliseconds). Use an empty list for a filtered session.
+   Source IDs must be unique across the collection.
+
+The host checks revisions for all requested files, including those for
+filtered sessions. Each group can read up to 16,384 files and 512 MiB of
+decoded input, with a 256 MiB limit per file before and after decompression.
+JSONL batches close at 256 records or 1 MiB. A larger line gets its own
+batch with a 32 MiB limit. The value and depth limits below still apply.
+JSONL replaces unpaired UTF-16 surrogates with U+FFFD, which allows clipped
+tool output. For `fields` requests the host parses the whole document and
+applies the value limit to the selected fields.
 
 ## ZIP archives
 

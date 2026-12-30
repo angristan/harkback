@@ -30,9 +30,9 @@ test "Codex indexes visible events once and rolls back attachment turns" {
             {"type":"session_meta","payload":{"id":"child","source":{"subagent":"review"}}}
             {"type":"event_msg","payload":{"type":"user_message","message":"hiddenpayload"}}
         """)?
-        assert sync(f)?.discovered == 2
+        assert sync(f)?.discovered == 1
         let hit = hits(f, "Montmartre")?[0]
-        assert hit.source == name
+        assert hit.source == "root"
         assert hit.passage.text == "Où ?\nMontmartre."
         assert hit.passage.parts[0].role == "user" && hit.passage.parts[0].message_id == "record:3"
         assert hit.passage.parts[1].role == "assistant" && hit.passage.parts[1].message_id == "record:6"
@@ -93,14 +93,19 @@ test "Codex plain rollouts supersede compressed siblings and reject broken frame
             45,82,78,200,86,83,82,22,106,74,15,58,242,81,254
         ])?
         assert sync(f)?.extracted == 1
-        assert hits(f, "evergreen")?[0].source == "rollout-tree.jsonl.zst"
+        assert hits(f, "evergreen")?[0].source == "z"
         write(path, """
             {"type":"session_meta","payload":{"id":"z"}}
             {"type":"event_msg","payload":{"type":"user_message","message":"Sycamore"}}
         """)?
+        let catalog = "${f.root}/library"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "code")?] }))?
+        reject(["read", catalog.clone(), "code", "z"])?
+        let before = std.json.decode<Updates>(invoke(["updates", catalog.clone(), "evergreen"], 0)?)?
+        assert before.truncated && before.hits.is_empty()
         assert sync(f)?.discovered == 1
         assert hits(f, "evergreen")?.is_empty()
-        assert hits(f, "sycamore")?[0].source == "rollout-tree.jsonl"
+        assert hits(f, "sycamore")?[0].source == "z"
         std.sys.Fs.remove(path)?
         std.sys.Fs.write("$path.zst", [40, 181, 47, 253, 4, 88])?
         reject_sync(f)?
@@ -259,5 +264,20 @@ test "a journal cannot replace a top-level session with a child or clear history
             reject_sync(f)?
             assert hits(f, "riverside")?.len() == 1
         }
+    }
+}
+
+test "large Pi logs tolerate an unpaired UTF-16 surrogate in a clipped tool result" {
+    provide { std.sys.Host } {
+        let f = rollouts("pi-large", "pi")?
+        let path = "${f.source}/old.jsonl"
+        let log = "{\"type\":\"session\",\"id\":\"legacy\"}\n"
+        let payload = std.text.repeat("x", 16_777_216)
+        log.push("{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":\"$payload\\ud800\"}}\n")
+        log.push("{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"Lighthouse\"}}\n")
+        write(path, log)?
+        assert sync(f)?.discovered == 1
+        let hit = hits(f, "lighthouse")?[0]
+        assert hit.passage.text == "Lighthouse" && hit.passage.parts[0].message_id == "record:3"
     }
 }

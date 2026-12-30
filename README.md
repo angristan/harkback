@@ -31,9 +31,8 @@ follows the active branch of each conversation in the ZIP. The
 as its ID and preserves the Markdown byte for byte.
 
 Adapters also ship for [OpenCode](docs/adapters.md#opencode),
-[Hermes and OpenClaw](adapters/history.md), and [Codex and Vibe](adapters/rollouts.md).
-The [session exporter](docs/session-exports.md) reads Pi and Claude Code,
-large Codex rollouts and multi-file Vibe histories.
+[Hermes and OpenClaw](adapters/history.md), and [Pi, Claude Code, Codex and Vibe](docs/sessions.md).
+The session adapters read large logs and multi-file histories directly.
 Harkback loads adapters at runtime, so adding one requires no rebuild.
 
 ### Local search

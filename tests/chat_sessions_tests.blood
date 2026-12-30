@@ -1,0 +1,182 @@
+namespace integration
+
+test "Pi legacy logs count all records across batches and ignore agent files" {
+    provide { std.sys.Host } {
+        let f = rollouts("pi-legacy", "pi")?
+        std.sys.Fs.make_dir_all("${f.source}/project/run/subagents")?
+        std.sys.Fs.create_dir("${f.source}/subagents")?
+        for ignored in ["agent-child.jsonl", "project/agent-child.jsonl", "subagents/log.jsonl",
+                        "project/run/subagents/log.jsonl", "project/history.json"] {
+            write("${f.source}/$ignored", "unrelated")?
+        }
+        let changes = std.text.repeat("{\"type\":\"model_change\"}\n", 1024)
+        write("${f.source}/old.jsonl", """
+            {"type":"session","id":"legacy"}
+            {"type":"message","message":{"role":"user","content":"Where?"}}
+            ${changes}{"type":"message","message":{"role":"assistant","content":"Grenoble"}}
+        """)?
+        write("${f.source}/project/v1.jsonl", """
+            {"type":"session","id":"early","version":1}
+            {"type":"model_change"}
+            {"type":"message","id":"ignored","message":{"role":"user","content":"Funicular"}}
+        """)?
+        write("${f.source}/child.jsonl", """
+            {"type":"session","id":"child","isSubagent":true}
+            {"type":"message","message":{"role":"user","content":"hiddenpayload"}}
+        """)?
+        let _ = sync(f)?
+        let hit = hits(f, "grenoble")?[0]
+        assert hit.source == "legacy" && hit.passage.text == "Where?\nGrenoble"
+        assert hit.passage.parts[0].message_id == "record:2"
+        assert hit.passage.parts[1].message_id == "record:1027"
+        let early = hits(f, "funicular")?[0]
+        assert early.source == "early" && early.passage.parts[0].message_id == "record:3"
+        assert hits(f, "hiddenpayload")?.is_empty()
+        assert sync(f)?.extracted == 0
+    }
+}
+
+test "Pi v3 follows the active branch through compaction and retains original message dates" {
+    provide { std.sys.Host } {
+        let f = rollouts("pi-branch", "pi")?
+        write("${f.source}/tree.jsonl", """
+            {"type":"session","id":"tree","version":3}
+            {"type":"message","id":"u","parentId":null,"timestamp":111,"message":{"role":"user","timestamp":123.125,"content":[{"type":"text","text":"Où ?"},{"type":"image","text":"hiddenpayload"}]}}
+            {"type":"message","id":"old","parentId":"u","message":{"role":"assistant","content":"hiddenpayload"}}
+            {"type":"compaction","id":"c","parentId":"u","summary":"hiddenpayload"}
+            {"type":"message","id":"t","parentId":"c","message":{"role":"toolResult","content":"hiddenpayload"}}
+            {"type":"message","id":"h","parentId":"t","display":false,"message":{"role":"user","content":"hiddenpayload"}}
+            {"type":"message","id":"m","parentId":"h","message":{"role":"assistant","hidden":true,"content":"hiddenpayload"}}
+            {"type":"message","id":"a","parentId":"m","timestamp":"2024-01-01T00:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Gare"},{"type":"thinking","text":"hiddenpayload"},{"type":"toolCall","text":"hiddenpayload"},{"type":"text","hidden":true,"text":"hiddenpayload"},{"type":"text","text":"Montparnasse"}]}}
+            {"type":"custom_message","id":"x","parentId":"a","content":"hiddenpayload"}
+        """)?
+        let _ = sync(f)?
+        assert hits(f, "hiddenpayload")?.is_empty()
+        let catalog = "${f.root}/library"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "pi")?] }))?
+        let args: Vec<str> = ["read", catalog.clone(), "pi", "tree", "--context", "u"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert page.messages.len() == 2 && page.messages[0].text == "Où ?"
+        assert page.messages[0].created_ms == .Some(123125)
+        assert page.messages[1].id == "a" && page.messages[1].text == "Gare\nMontparnasse"
+        assert page.messages[1].created_ms == .Some(1704067200000)
+    }
+}
+
+test "Pi v2 gaps split linear runs by first entry while resets and forks select a single branch" {
+    provide { std.sys.Host } {
+        let f = rollouts("pi-gaps", "pi")?
+        let path = "${f.source}/split.jsonl"
+        let log = """
+            {"type":"session","id":"chat","version":2}
+            {"type":"model_change","id":"start","parentId":null}
+            {"type":"message","id":"u","parentId":"start","message":{"role":"user","content":"Alpine question"}}
+            {"type":"message","id":"a","parentId":"missing","message":{"role":"assistant","content":"Coastal reply"}}
+            {"type":"message","id":"b","parentId":"gone","message":{"role":"user","content":"Lakeside"}}
+        """
+        write(path, log)?
+        let _ = sync(f)?
+        let first = hits(f, "alpine")?[0]
+        assert first.source == "chat:fragment:start" && first.passage.text == "Alpine question"
+        let middle = hits(f, "coastal")?[0]
+        assert middle.source == "chat:fragment:a" && middle.passage.text == "Coastal reply"
+        assert hits(f, "lakeside")?[0].source == "chat"
+        for parent in ["null", "\"missing\"", "\"u\""] {
+            write(path, log.replace("\"gone\"", parent))?
+            let _ = sync(f)?
+            assert hits(f, "coastal")?.is_empty()
+            let active = hits(f, "lakeside")?[0]
+            assert active.source == "chat"
+            if parent == "\"u\"" {
+                assert hits(f, "alpine")?[0].source == "chat"
+            } else {
+                assert hits(f, "alpine")?.is_empty()
+            }
+        }
+    }
+}
+
+test "Claude Code preserves human text across compaction and drops injected and synthetic messages" {
+    provide { std.sys.Host } {
+        let f = rollouts("claude-visible", "claude")?
+        let spaces = r"\u00a0\u2002"
+        std.sys.Fs.make_dir_all("${f.source}/project/chat/subagents")?
+        write("${f.source}/project/chat/subagents/child.jsonl", "unrelated")?
+        write("${f.source}/project/agent-child.jsonl", "unrelated")?
+        write("${f.source}/project/log.jsonl", """
+            {"type":"user","sessionId":"chat","uuid":"u","parentUuid":null,"timestamp":"2024-01-01T00:00:00Z","origin":{"kind":"human"},"message":{"role":"user","content":"<task-notification> example"}}
+            {"type":"assistant","sessionId":"chat","uuid":"old","parentUuid":"u","message":{"role":"assistant","content":"hiddenpayload"}}
+            {"type":"system","uuid":"boundary","parentUuid":null,"logicalParentUuid":"u"}
+            {"type":"user","sessionId":"chat","uuid":"c","parentUuid":"boundary","isCompactSummary":true,"message":{"role":"user","content":"hiddenpayload"}}
+            {"type":"user","sessionId":"chat","uuid":"t","parentUuid":"c","message":{"role":"user","content":[{"type":"text","text":"hiddenpayload"},{"type":"tool_result","content":"hiddenpayload"}]}}
+            {"type":"user","sessionId":"chat","uuid":"p","parentUuid":"t","toolUseResult":null,"message":{"role":"user","content":"hiddenpayload"}}
+            {"type":"user","sessionId":"chat","uuid":"i","parentUuid":"p","message":{"role":"user","content":"  $spaces<local-command-stdout>hiddenpayload"}}
+            {"type":"user","sessionId":"chat","uuid":"j","parentUuid":"i","message":{"role":"user","content":"[Request interrupted by user] hiddenpayload"}}
+            {"type":"user","sessionId":"chat","uuid":"k","parentUuid":"j","origin":{"kind":"task-notification"},"message":{"role":"user","content":"hiddenpayload"}}
+            {"type":"user","sessionId":"chat","uuid":"s","parentUuid":"k","promptSource":"system","message":{"role":"user","content":"hiddenpayload"}}
+            {"type":"user","sessionId":"chat","uuid":"m","parentUuid":"s","isMeta":true,"message":{"role":"user","content":"hiddenpayload"}}
+            {"type":"assistant","sessionId":"chat","uuid":"e","parentUuid":"m","isApiErrorMessage":true,"message":{"role":"assistant","content":"hiddenpayload"}}
+            {"type":"assistant","sessionId":"chat","uuid":"y","parentUuid":"e","message":{"model":"<synthetic>","role":"assistant","content":"hiddenpayload"}}
+            {"type":"assistant","sessionId":"chat","uuid":"a","parentUuid":"y","message":{"role":"assistant","content":[{"type":"text","text":"Answer"},{"type":"tool_use","text":"hiddenpayload"},{"type":"text","display":false,"text":"hiddenpayload"},{"type":"text","text":"  intact."}]}}
+            {"type":"assistant","sessionId":"other","uuid":"side","parentUuid":"u","isSidechain":true,"message":{"role":"assistant","content":"hiddenpayload"}}
+            {"type":"assistant","sessionId":"other","uuid":"agent","agentId":"sub","message":{"role":"assistant","content":"hiddenpayload"}}
+            {"type":"last-prompt","uuid":"metadata","lastPrompt":"hiddenpayload"}
+        """)?
+        let _ = sync(f)?
+        assert hits(f, "hiddenpayload")?.is_empty()
+        let catalog = "${f.root}/library"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "claude")?] }))?
+        let args: Vec<str> = ["read", catalog.clone(), "claude", "chat", "--context", "u"]
+        let page = std.json.decode<Reading>(invoke(args, 0)?)?
+        assert page.messages.len() == 2 && page.messages[0].text == "<task-notification> example"
+        assert page.messages[0].created_ms == .Some(1704067200000)
+        assert page.messages[1].id == "a" && page.messages[1].text == "Answer\n  intact."
+        assert page.messages[1].created_ms.is_none()
+    }
+}
+
+test "Claude Code stops at missing parents and rejects mixed sessions, duplicates and cycles" {
+    provide { std.sys.Host } {
+        let f = rollouts("claude-gaps", "claude")?
+        let path = "${f.source}/log.jsonl"
+        let good = """
+            {"type":"user","sessionId":"chat","uuid":"u","parentUuid":null,"message":{"role":"user","content":"Discarded"}}
+            {"type":"assistant","sessionId":"chat","uuid":"a","parentUuid":"missing","message":{"role":"assistant","content":"Connected"}}
+        """
+        write(path, good)?
+        let _ = sync(f)?
+        assert hits(f, "discarded")?.is_empty()
+        assert hits(f, "connected")?[0].passage.text == "Connected"
+        let previous = read(f.state)?
+        for bad in [
+            good.replace("\"missing\"", "\"a\""),
+            good.replace("\"a\"", "\"u\""),
+            good.replace("\"chat\",\"uuid\":\"a\"", "\"other\",\"uuid\":\"a\"")
+        ] {
+            write(path, bad)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+    }
+}
+
+test "Pi rejects unsupported versions, duplicate IDs and cycles without losing the index" {
+    provide { std.sys.Host } {
+        let f = rollouts("pi-errors", "pi")?
+        let path = "${f.source}/log.jsonl"
+        let good = """
+            {"type":"session","id":"chat","version":3}
+            {"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"Meridian"}}
+            {"type":"model_change","id":"m","parentId":"u"}
+        """
+        write(path, good)?
+        let _ = sync(f)?
+        let previous = read(f.state)?
+        for bad in ["", good.replace("3", "4"), good.replace("\"m\"", "\"u\""), good.replace("null", "\"m\"")] {
+            write(path, bad)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+        assert hits(f, "meridian")?.len() == 1
+    }
+}

@@ -46,19 +46,28 @@ local function message(event)
     end
 end
 
-function read(file)
-    local rows, items, starts = file.rows, {}, {}
-    local user_format
-    assert(#rows > 0 and rows[1].type == "session_meta")
-    for i, row in ipairs(rows) do
+local items, starts, user_format, session, skip, i
+
+function begin(id)
+    items, starts, user_format, session, skip, i = {}, {}, nil, nil, false, 0
+end
+
+function consume(file)
+    if skip then return end
+    for _, row in ipairs(file.rows) do
+        i = i + 1
+        assert(session or row.type == "session_meta")
         local event = row.payload
         assert(type(row.type) == "string" and row.type ~= "" and type(event) == "table")
         if row.type == "session_meta" then
             assert(type(event.id) == "string" and event.id ~= "")
+            assert(not session or session == event.id)
+            session = event.id
             local source = event.source
-            if (type(source) == "table" and (source.subagent or source.internal)) or
+            if (type(source) == "table" and (source.subagent ~= nil or source.internal ~= nil)) or
                 (event.thread_source and event.thread_source ~= "user") then
-                return {complete = true, items = {}}
+                skip = true
+                return
             end
         elseif row.type == "event_msg" then
             assert(type(event.type) == "string" and event.type ~= "")
@@ -80,16 +89,21 @@ function read(file)
                         -- Attachment-only requests still start a rollback boundary.
                         starts[#starts + 1] = #items + 1
                         local _, last = text:find("## My request for Codex:", 1, true)
-                        if last then text = text:sub(last + 1):match("^%s*(.-)%s*$") end
+                        if last then text = text:sub(last + 1):gsub("^%s+", "") end
                     end
                     if text:find("%S") then
-                        items[#items + 1] = {id = id or "record:" .. i, role = role, text = text}
+                        items[#items + 1] = {id = id or "record:" .. i, role = role, text = text, timestamp = row.timestamp}
                     end
                 end
             end
         end
     end
-    return {complete = true, items = items}
 end
 
-return {input = "files", format = "jsonl"}
+function finish()
+    assert(session)
+    if skip or #items == 0 then return {complete = true, items = {}} end
+    return {complete = true, items = {{id = session, items = items}}}
+end
+
+return {input = "sessions", suffixes = {".jsonl", ".jsonl.zst"}}

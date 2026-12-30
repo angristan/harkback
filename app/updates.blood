@@ -71,10 +71,37 @@ priv fn collect_hits(state: State, item: Collection, move hits: Vec<UpdateHit>,
     if state.directory {
         let files: Vec<FileStamp> = []
         walk(state.database, "", 0, mut files)?
-        discover_files(files, mut vm, mut now)?
+        if input_kind(config, true)? != "sessions" { discover_files(files, mut vm, mut now)? }
         let after: Vec<FileStamp> = []
         walk(state.database, "", 0, mut after)?
         if files != after { out.truncated = true; return }
+        if input_kind(config, true)? == "sessions" {
+            let inv = inventory(files, mut vm, config)?
+            let sources = Map.new<str, u64>()
+            let groups = Map.new<str, u64>()
+            for i in 0..state.sources.len() { sources.insert_str_view(state.sources[i].id, i) }
+            for i in 0..state.groups.len() {
+                let group = state.groups[i]
+                if group.files.is_empty() { fail .Corrupt }
+                groups.insert_str_view(group.files[0], i)
+            }
+            for hit in move hits {
+                if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+                let .Some(i) = sources.lookup(hit.source) else { fail .Corrupt }
+                let mark = state.sources[i]
+                let .Some(g) = groups.lookup(mark.origin) else { fail .Corrupt }
+                if !inv.chosen.contains(mark.origin) ||
+                   group_revision(files, inv, state.groups[g].files) != mark.revision {
+                    out.truncated = true
+                    continue
+                }
+                for date in mark.dates {
+                    if date.id == hit.passage.parts[0].message_id { hit.created_ms = .Some(date.ms); break }
+                }
+                out.hits.push(move hit)
+            }
+            return
+        }
         for hit in move hits {
             if same_revision(state, now, hit.source)? { out.hits.push(move hit) }
             else { out.truncated = true }

@@ -1,8 +1,8 @@
 # Search synthetic Codex and Vibe exports
 
 Give each adapter a separate cache and a directory containing only its
-synthetic inputs. Search hits cite the source's relative path and a message
-ID. Text ranges count UTF-8 bytes after joining visible blocks with newlines.
+synthetic inputs. Search hits cite a source and a message ID. For complete histories, see
+[session directories](../docs/sessions.md). Text ranges count UTF-8 bytes after joining visible blocks with newlines.
 
 ```sh
 harkback sync ./codex-cache adapters/codex.lua ./synthetic-codex
@@ -13,8 +13,8 @@ harkback search ./vibe-cache Montmartre
 ## Codex
 
 [The adapter](codex.lua) selects `rollout-*.jsonl` and `rollout-*.jsonl.zst`
-recursively. When both exist, the plain file wins. Changing the physical
-filename changes the source ID.
+recursively. When both exist, the plain file wins. The source ID comes from the
+session header and survives compression or a rename.
 
 Each rollout starts with `session_meta`. Legacy `user_message` and
 `agent_message` events use `record:N` (one-based JSONL position). Completed

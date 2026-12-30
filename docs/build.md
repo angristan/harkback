@@ -52,8 +52,8 @@ nix-build nix/plugin-tests.nix --no-out-link
 `bsqlite` to create disposable OpenCode databases and keep a writer open
 while the CLI reads the WAL. They also create synthetic Markdown vaults
 and verify that replacing a Lua adapter leaves the binary's SHA-256 unchanged.
-The same job runs the [session exporter](session-exports.md) tests with
-Python 3.14 and verifies a citation against the CLI.
+The [session tests](sessions.md) cover large logs, branch selection,
+compressed rollouts, recovery journals and citation reads.
 
 `nix/plugin-tests.nix` uses Bun from the pinned Nixpkgs to test the packaged
 OpenCode plugin and benchmark helpers. The tests mock the OpenCode host

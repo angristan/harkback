@@ -10,6 +10,8 @@ priv struct Mark {
     id: str
     revision: str
     @std.Json(omit_empty: true) checkpoint: Option<str> = .None
+    @std.Json(omit_empty: true) origin: str = ""
+    @std.Json(omit_empty: true) dates: Vec<UserTime> = []
     companion: str = ""
     @std.Json(omit_empty: true) span: Option<Span> = .None
     @std.Json(omit_empty: true) title: Option<str> = .None
@@ -25,6 +27,7 @@ priv struct State {
     encoder: str = ""
     generation: u64 = 0
     manifest: str = ""
+    @std.Json(omit_empty: true) groups: Vec<SessionGroup> = []
     sources: Vec<Mark> = []
     pending: Vec<str> = []
 }
@@ -126,6 +129,8 @@ priv fn input_kind(config: lua.Value, directory: bool) -> str fails { tallyho.Er
     let input = if config.get_view("input").is_some() { field(config, "input")? } else { "sqlite" }
     if input == "zip" {
         if directory || field(config, "format")? != "json-array" { fail .Invalid }
+    } else if input == "sessions" {
+        if !directory { fail .Invalid }
     } else if input != (if directory { "files" } else { "sqlite" }) { fail .Invalid }
     move input
 }
@@ -137,6 +142,7 @@ priv fn scan_source(input: str, path: str, mut vm: lua.Vm, config: lua.Value, ol
         next.archive = .Some(archive_stamp(path)?)
         return scan_zip(path, mut vm, old, mut next, mut report, mut records)?
     }
+    if input == "sessions" { return scan_sessions(path, mut vm, config, old, mut next, mut report)? }
     if input == "files" { return scan_files(path, mut vm, config, old, mut next, mut report)? }
     scan_db(path, mut vm, config, old, mut next, mut report)?
 }
@@ -180,7 +186,7 @@ priv fn sync(root: str, adapter: str, source_path: str, full: bool, encoder: Enc
     let state = "$root/state.json"
     if batch.sources.is_empty() && batch.deletes.is_empty() {
         report.index.generation = old.generation
-        if old.adapter != next.adapter || next.archive.is_some() {
+        if old.adapter != next.adapter || next.archive.is_some() || (input == "sessions" && old.groups != next.groups) {
             save_records(root, records, next)?
             next.manifest = manifest(root)?
             next.generation = old.generation

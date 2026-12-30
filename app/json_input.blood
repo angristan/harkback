@@ -56,10 +56,10 @@ priv fn json_value(node: std.json.DocNode, mut budget: JsonBudget) -> lua.Value 
     .Table(move entries)
 }
 
-priv fn parse_json(bytes: [u8], mut budget: JsonBudget) -> lua.Value fails { tallyho.Error } {
+priv fn parse_json(bytes: [u8], mut budget: JsonBudget, surrogates: std.json.Surrogates = .Reject) -> lua.Value fails { tallyho.Error } {
     if bytes.len() > budget.bytes { fail .Limit }
     budget.bytes -= bytes.len()
-    let options = std.json.ParseOptions { max_depth: 64, surrogates: .Reject }
+    let options = std.json.ParseOptions { max_depth: 64, surrogates }
     let doc = std.json.Doc.parse_bytes_with(bytes, options) catch { _ => fail tallyho.Error.Invalid }
     json_value(doc.root(), mut budget)?
 }
@@ -101,9 +101,9 @@ priv fn zstd_io(mut child: std.sys.IoChild, bytes: [u8], limit: u64)
     move output
 }
 
-priv fn decompress_json(bytes: [u8], limit: u64)
+priv fn decompress_json(bytes: [u8], limit: u64, compressed_limit: u64 = JSON_BYTES)
     -> std.bytes.Bytes needs { std.sys.Process } fails { tallyho.Error } {
-    if bytes.len() > JSON_BYTES { fail .Limit }
+    if bytes.len() > compressed_limit { fail .Limit }
     let cmd = std.sys.command("@zstd@")
     cmd.args = ["-dcq", "-M16MB"]
     cmd.env = .Some([])

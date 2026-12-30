@@ -1,0 +1,252 @@
+namespace integration
+
+priv fn vibe_hash(text: str) -> str {
+    let bytes = std.crypto.sha256(text)
+    std.enc.hex_str(bytes)
+}
+
+priv fn signed_record(mut link: str, sequence: u64, kind: str, payload: str) -> str {
+    let previous = if link.is_empty() { "null" } else { "\"$link\"" }
+    let head = "{\"recovery_journal_record_version\":1,\"sequence\":$sequence,\"previous_record_sha256\":$previous"
+    let tail = ",\"type\":\"$kind\",\"payload\":"
+    tail.push(std.text.replace(payload, "\n", ""))
+    tail.push("}")
+    link = vibe_hash("$head$tail")
+    "$head,\"record_sha256\":\"$link\"$tail\n"
+}
+
+priv struct VibeSnapshot {
+    entries: str = "[]"
+    chunks: str = "null"
+    kind: str = "root"
+    lifetime: str = "persistent"
+    parent: str = "null"
+}
+
+// Generation 9 starts at sequence 7. The manifest authenticates the exact
+// bytes preceding each file's final LF, including any interior whitespace.
+priv fn publish_vibe(f: Fixture, snapshot: VibeSnapshot) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = "${f.source}/unified/chat"
+    let folder = "$root/generations/0000000000000009"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.make_dir_all("$root/journal")?
+    let runtime = """
+        {"session_id":"chat","snapshot_sequence":7,"runtime_state_version":3,
+         "identity":{"kind":"${snapshot.kind}","session_id":"chat"},
+         "session_metadata":{"parent_session_id":${snapshot.parent}},"storage_lifetime":"${snapshot.lifetime}"}
+    """
+    let projection = """
+        {"session_id":"chat","snapshot_sequence":7,"projection_state_version":1,"watermark":5,
+         "snapshot":{"session":{"id":"chat"},"history":{"range":"latest","entries":${snapshot.entries}}}}
+    """
+    let manifest = """
+        {"session_id":"chat","snapshot_sequence":7,"manifest_version":1,"generation":"0000000000000009",
+         "runtime_state":{"path":"runtime-state.json","sha256":"${vibe_hash(runtime)}"},
+         "projection_state":{"path":"projection-state.json","sha256":"${vibe_hash(projection)}","chunks":${snapshot.chunks}},
+         "recovery_journal_segment":{"path":"journal/0000000000000008.jsonl","first_sequence":8}}
+    """
+    write("$folder/runtime-state.json", "$runtime\n")?
+    write("$folder/projection-state.json", "$projection\n")?
+    write("$folder/manifest.json", "$manifest\n")?
+    write("$root/journal/0000000000000008.jsonl", "")?
+    write("$root/CURRENT", """
+        {"store_format":"mistral.vibe.unified-session-store/v1","session_id":"chat","snapshot_sequence":7,
+         "generation":"0000000000000009","manifest_sha256":"${vibe_hash(manifest)}"}
+    """)?
+}
+
+priv fn read_vibe(f: Fixture, session: str) -> Vec<Fragment>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let catalog = "${f.root}/library.json"
+    write(catalog, std.json.encode(Catalog { sources: [link(f, "vibe")?] }))?
+    let raw = invoke(["read", catalog.clone(), "vibe", session.clone()], 0)?
+    let page = std.json.decode<Reading>(raw)?
+    move page.messages
+}
+
+test "Vibe legacy uses metadata IDs, original line numbers and message timestamps" {
+    provide { std.sys.Host } {
+        let f = rollouts("vibe-store-legacy", "vibe-store")?
+        for folder in ["session_old", "session_child", "session_temp", "unified/.staging"] {
+            std.sys.Fs.make_dir_all("${f.source}/$folder")?
+        }
+        write("${f.source}/unified/.staging/CURRENT", "unpublished")?
+        write("${f.source}/session_child/meta.json", "{\"parent_session_id\":\"original\"}")?
+        write("${f.source}/session_temp/meta.json", "{\"storage_lifetime\":\"ephemeral\"}")?
+        write("${f.source}/session_old/meta.json", "{\"session_id\":\"original\"}")?
+        let log = """
+            {"message_id":"same","role":"user","content":"Harbour","timestamp":"2023-11-14T22:13:20Z"}
+            {"role":"tool","content":"hiddenpayload"}
+            {"role":"user","content":"hiddenpayload","injected":true}
+            {"role":"assistant","tool_calls":[]}
+        """
+        if !log.ends_with("\n") { log.push("\n") }
+        log.push(std.text.repeat("{\"role\":\"assistant\",\"content\":null}\n", 1024))
+        log.push("{\"message_id\":\"same\",\"role\":\"assistant\",\"content\":\"Lighthouse\"}")
+        write("${f.source}/session_old/messages.jsonl", log)?
+        let _ = sync(f)?
+        let messages = read_vibe(f, "original")?
+        assert messages.len() == 2
+        assert messages[0].id == "line:1" && messages[0].text == "Harbour"
+        assert (messages[0].created_ms ?? 0) == 1700000000000
+        assert messages[1].id == "line:1029" && messages[1].text == "Lighthouse"
+        assert messages[1].created_ms.is_none()
+        assert hits(f, "hiddenpayload")?.is_empty()
+    }
+}
+
+test "Vibe CURRENT selects ordered chunks and replays only the active journal" {
+    provide { std.sys.Host } {
+        let f = rollouts("vibe-store-chunks", "vibe-store")?
+        let root = "${f.source}/unified/chat"
+        std.sys.Fs.make_dir_all("$root/chunks")?
+        std.sys.Fs.make_dir_all("$root/generations/0000000000000010")?
+        write("$root/generations/0000000000000010/manifest.json", "unpublished")?
+        let first = """
+            [{"id":"u","type":"message","role":"user","createdAt":1700000000000,"content":[{"type":"text","text":"Harbour"}]},
+             {"id":"tool","type":"tool_call","text":"hiddenpayload"}]
+        """
+        let second = """
+            [{"id":"a","type":"message","role":"assistant","content":[{"type":"text","text":"obsoletepayload"}]},
+             {"id":"b","type":"message","role":"user","content":[{"type":"text","text":"Bridge"}]}]
+        """
+        for chunk in [first.clone(), second.clone()] {
+            write("$root/chunks/${vibe_hash(chunk)}.json", "$chunk\n")?
+        }
+        let chunks = "[\"${vibe_hash(first)}\",\"${vibe_hash(second)}\"]"
+        publish_vibe(f, VibeSnapshot { chunks: move chunks, kind: "fork" })?
+        write("$root/journal/0000000000000010.jsonl", "unpublished")?
+        // The next projection depends on a link from an earlier JSONL batch.
+        let journal = ""
+        let chain = ""
+        for sequence in 8..264 {
+            journal.push(signed_record(mut chain, sequence, "core_input", "{\"text\":\"hiddenpayload\"}"))
+        }
+        journal.push(signed_record(mut chain, 264, "projection_delta", """
+            {"watermark":6,"delta":[
+             {"op":"replace_entry","id":"a","entry":{"id":"a","type":"message","role":"assistant","content":[{"type":"text","text":"Café"}]}},
+             {"op":"remove_entry","id":"tool"},
+             {"op":"set_envelope","state":{"session":{"id":"chat"},"history":{"range":"latest","entries":[]}}},
+             {"op":"append_entry","entry":{"id":"c","type":"message","role":"assistant","content":[{"type":"text","text":"Lighthouse"}]}}
+            ]}
+        """))
+        write("$root/journal/0000000000000008.jsonl", journal)?
+        let _ = sync(f)?
+        let messages = read_vibe(f, "chat")?
+        assert messages.len() == 4
+        assert messages[0].id == "u" && (messages[0].created_ms ?? 0) == 1700000000000
+        assert messages[1].id == "a" && messages[1].text == "Café"
+        assert messages[2].id == "b" && messages[2].text == "Bridge"
+        assert messages[3].id == "c" && messages[3].text == "Lighthouse"
+        assert hits(f, "hiddenpayload")?.is_empty()
+        assert hits(f, "obsoletepayload")?.is_empty()
+        let previous = read(f.state)?
+        write("$root/chunks/${vibe_hash(first)}.json", "[]\n")?
+        reject_sync(f)?
+        assert read(f.state)? == previous
+    }
+}
+
+test "Vibe store filters injected and uncommitted text, child and ephemeral sessions" {
+    provide { std.sys.Host } {
+        let f = rollouts("vibe-store-visibility", "vibe-store")?
+        let entries = """
+            [{"id":"x","type":"message","role":"user","content":[{"type":"text","text":"hiddenpayload"},{"type":"image","_meta":{"vibe.injected":true}}]},
+             {"id":"y","type":"message","role":"user","hidden":true,"content":[{"type":"text","text":"hiddenpayload"}]},
+             {"id":"z","type":"message","role":"context","content":[{"type":"text","text":"hiddenpayload"}]},
+             {"id":"d","type":"message","role":"assistant","generationStatus":"in_progress","content":[{"type":"text","text":"hiddenpayload"}]},
+             {"id":"e","type":"message","role":"assistant","outcome":{"type":"cancelled"},"content":[{"type":"text","text":"hiddenpayload"}]},
+             {"id":"u","type":"message","role":"user","outcome":{"type":"committed"},"content":[
+               {"type":"text","text":"hiddenpayload","visible":false},
+               {"type":"text","text":"hiddenpayload","isHidden":true},
+               {"type":"text","text":"hiddenpayload","is_hidden":true},
+               {"type":"text","text":"hiddenpayload","display":false},
+               {"type":"text","text":"hiddenpayload","_meta":{"vibe.hookContext":true}},
+               {"type":"text","text":"hiddenpayload","_meta":{"vibe.loopInstructions":true}},
+               {"type":"image","text":"hiddenpayload"},
+               {"type":"text","text":"hiddenpayload","_meta":{"vibe.hookOriginalText":"Original"}},
+               {"type":"text","text":" 　"},
+               {"type":"text","text":"Question"}]}]
+        """
+        publish_vibe(f, VibeSnapshot { entries: move entries })?
+        let _ = sync(f)?
+        let messages = read_vibe(f, "chat")?
+        assert messages.len() == 1 && messages[0].text == "Original\nQuestion"
+        assert hits(f, "hiddenpayload")?.is_empty()
+        for excluded in [
+            VibeSnapshot { kind: "subagent" }, VibeSnapshot { lifetime: "ephemeral" }, VibeSnapshot { parent: "\"root\"" }
+        ] {
+            publish_vibe(f, excluded)?
+            std.sys.Fs.remove("${f.source}/unified/chat/generations/0000000000000009/projection-state.json")?
+            let _ = sync(f)?
+            assert hits(f, "original")?.is_empty()
+        }
+    }
+}
+
+test "Vibe store carries journal links and history resets across recovery records" {
+    provide { std.sys.Host } {
+        let f = rollouts("vibe-store-resets", "vibe-store")?
+        let entries = "[{\"id\":\"u\",\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Harbour\"}]}]"
+        publish_vibe(f, VibeSnapshot { entries: entries.clone() })?
+        let _ = sync(f)?
+        assert hits(f, "harbour")?.len() == 1
+        let journal = "${f.source}/unified/chat/journal/0000000000000008.jsonl"
+        let chain = ""
+        let log = signed_record(mut chain, 8, "projection_advanced", """
+            {"watermark":6,"snapshot":{"session":{"id":"chat"},"history":{"range":"latest","entries":[{"type":"tool_call","id":"middle"}]}}}
+        """)
+        log.push(signed_record(mut chain, 9, "session_relocated", """
+            {"watermark":7,"delta":[
+             {"op":"remove_entry","id":"middle"},
+             {"op":"set_history_entries","entries":[{"id":"new","type":"message","role":"user","content":[{"type":"text","text":"Sunset"}]}]}
+            ]}
+        """))
+        write(journal, log)?
+        let catalog = "${f.root}/library"
+        write(catalog, std.json.encode(Catalog { sources: [link(f, "vibe")?] }))?
+        reject(["read", catalog.clone(), "vibe", "chat"])?
+        let stale = std.json.decode<Updates>(invoke(["updates", catalog.clone(), "Harbour"], 0)?)?
+        assert stale.truncated && stale.hits.is_empty()
+        let _ = sync(f)?
+        assert hits(f, "harbour")?.is_empty()
+        assert hits(f, "sunset")?[0].passage.parts[0].message_id == "new"
+        let previous = read(f.state)?
+        let fork = std.text.repeat("b", 64)
+        let empty = ""
+        let first = ""
+        let duplicate = ""
+        for bad in [
+            "{", log.replace("Sunset", "Tampered"),
+            signed_record(mut fork, 8, "core_input", "{}"),
+            signed_record(mut empty, 8, "unknown", "{}"),
+            signed_record(mut first, 8, "projection_delta", "{\"watermark\":6,\"delta\":[{\"op\":\"remove_entry\",\"id\":\"missing\"}]}"),
+            signed_record(mut duplicate, 8, "projection_delta", "{\"watermark\":6,\"delta\":[{\"op\":\"append_entry\",\"entry\":{\"id\":\"u\",\"type\":\"tool_call\"}}]}")
+        ] {
+            write(journal, bad)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+        for snapshot in [
+            VibeSnapshot { chunks: "[\"../escape\"]" }, VibeSnapshot { entries: entries.clone(), chunks: "[]" },
+            VibeSnapshot { entries: "[{\"type\":\"tool_call\",\"id\":\"t\"},{\"type\":\"tool_call\",\"id\":\"t\"}]" }
+        ] {
+            publish_vibe(f, snapshot)?
+            reject_sync(f)?
+            assert read(f.state)? == previous
+        }
+        publish_vibe(f, VibeSnapshot { entries: move entries })?
+        let pointer = "${f.source}/unified/chat/CURRENT"
+        let current = read(pointer)?
+        write(pointer, current.replace("0000000000000009", "../escape"))?
+        reject_sync(f)?
+        write(pointer, current)?
+        std.sys.Fs.remove(pointer)?
+        reject_sync(f)?
+        assert read(f.state)? == previous
+        write(pointer, current)?
+        std.sys.Fs.remove(journal)?
+        reject_sync(f)?
+        assert read(f.state)? == previous
+    }
+}

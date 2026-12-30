@@ -33,6 +33,7 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
     let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
     let now = State { adapter: state.adapter.clone(), database: state.database.clone() }
     if state.directory {
+        if input_kind(config, true)? == "sessions" { return read_session(state, prior, mut vm, config, mut times)? }
         let before: Vec<FileStamp> = []
         walk(state.database, "", 0, mut before)?
         discover_files(before, mut vm, mut now)?

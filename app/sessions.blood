@@ -1,0 +1,315 @@
+namespace harkback
+
+// A primary file can expand to several conversations or none. Remember the
+// exact dependency list even for filtered sessions so an unchanged tree
+// never needs to be decoded again on an incremental sync.
+@derive(std.Json, Eq)
+priv struct SessionGroup {
+    files: Vec<str> = []
+    revision: str = ""
+    first: u64
+    count: u64 = 0
+}
+
+@derive(std.Json)
+priv struct UserTime { id: str, ms: u64 }
+
+priv struct Inventory {
+    files: Map<str, u64>
+    chosen: Set<str>
+    selected: Vec<str> = []
+}
+
+priv fn strings(value: lua.Value) -> Vec<str> fails { tallyho.Error } {
+    let .Table(entries) = value else { fail .Invalid }
+    let result: Vec<str> = []
+    for entry in entries {
+        let .Some(s) = entry.value.to_str() else { fail .Invalid }
+        if s.is_empty() { fail .Invalid }
+        result.push(move s)
+    }
+    move result
+}
+
+priv fn inventory(snapshot: Vec<FileStamp>, mut vm: lua.Vm, config: lua.Value)
+    -> Inventory fails { tallyho.Error } {
+    let .Some(list) = config.get_view("suffixes") else { fail .Invalid }
+    let suffixes = strings(list)?
+    let rows: Vec<lua.Entry> = []
+    let result = Inventory { files: Map.new<str, u64>(), chosen: Set.new<str>() }
+    for i in 0..snapshot.len() {
+        let file = snapshot[i]
+        if file.info.kind is .Dir {
+            if !file.id.is_empty() && config.get_view("directories").is_some() {
+                append_json(mut rows, .Table([property("id", "${file.id}/")]))
+            }
+            continue
+        }
+        result.files.insert_str_view(file.id, i)
+        for suffix in suffixes {
+            if file.id.ends_with(suffix) {
+                append_json(mut rows, .Table([property("id", file.id)]))
+                break
+            }
+        }
+    }
+    for entry in transform(mut vm, "discover", .Table(move rows))? {
+        let id = field(entry.value, "id")?
+        if !result.files.contains(id) || !result.chosen.insert_str_view(id) { fail .Invalid }
+        result.selected.push(move id)
+    }
+    move result
+}
+
+priv fn group_revision(snapshot: Vec<FileStamp>, inv: Inventory, paths: Vec<str>) -> str {
+    let stamp = ""
+    for path in paths {
+        let .Some(i) = inv.files.lookup(path) else { return "" }
+        stamp.push("${digest(path)}:${file_stamp(snapshot[i].info)}\n")
+    }
+    digest(stamp)
+}
+
+priv struct SessionRequest {
+    id: str
+    sha256: str = ""
+    line_hash: str = ""
+    fields: Vec<str> = []
+}
+
+priv fn consume(mut vm: lua.Vm, move file: lua.Value, mut queue: Vec<SessionRequest>) fails { tallyho.Error } {
+    let result = vm.call("consume", [move file]) catch { _ => fail tallyho.Error.Invalid }
+    vm.collect()
+    if result is .Nil { return }
+    for entry in completed(result)? {
+        if queue.len() >= 16_384 { fail .Limit }
+        let request = SessionRequest { id: field(entry.value, "id")? }
+        if entry.value.get_view("sha256").is_some() { request.sha256 = field(entry.value, "sha256")? }
+        if entry.value.get_view("line_hash").is_some() { request.line_hash = field(entry.value, "line_hash")? }
+        if entry.value.get_view("fields") is .Some(keys) { request.fields = strings(keys)? }
+        queue.push(move request)
+    }
+}
+
+// Some manifests reference large runtime documents. Verify the whole
+// document, then pass just the requested top-level fields across the VM.
+priv fn document(bytes: [u8], keys: Vec<str>) -> lua.Value fails { tallyho.Error } {
+    let budget = JsonBudget {}
+    if keys.is_empty() { return parse_json(bytes, mut budget)? }
+    let options = std.json.ParseOptions { max_depth: 64, surrogates: .Reject }
+    let doc = std.json.Doc.parse_bytes_with(bytes, options) catch { _ => fail tallyho.Error.Invalid }
+    let root = doc.root()
+    if !root.is_object() { fail .Invalid }
+    let entries: Vec<lua.Entry> = []
+    let seen = Set.new<str>()
+    let fields = root.fields()
+    while fields.next(root) is .Some(member) {
+        let name = member.key_str()
+        if !seen.insert_str_view(name) { fail .Invalid }
+        for key in keys {
+            if key == name {
+                entries.push(lua.Entry { key: lua.Value.from_str(key), value: json_value(member.value, mut budget)? })
+                break
+            }
+        }
+    }
+    .Table(move entries)
+}
+
+// Verify a compact JSONL record over its original bytes, omitting only
+// the top-level checksum member. Re-encoding Lua numbers can change them.
+priv fn verify_line(line: [u8], key: str) fails { tallyho.Error } {
+    let member = std.json.Cursor.new(line).field(key) catch { _ => fail tallyho.Error.Invalid }
+    let at = member.offset()
+    let prefix = ",\"$key\":"
+    if at < prefix.len() || at + 66 > line.len() ||
+       !std.bytes.eq(line[at - prefix.len()..at], prefix) ||
+       line[at] != '"' || line[at + 65] != '"' { fail .Invalid }
+    let hash = std.crypto.Sha256.new()
+    hash.update(line[0..at - prefix.len()])
+    hash.update(line[at + 66..line.len()])
+    if !std.bytes.eq(std.enc.hex_str(hash.finish()), line[at + 1..at + 65]) { fail .Invalid }
+}
+
+priv fn feed(mut vm: lua.Vm, request: SessionRequest, bytes: [u8], mut queue: Vec<SessionRequest>) fails { tallyho.Error } {
+    let id = request.id
+    if !request.sha256.is_empty() {
+        let end = bytes.len()
+        if end > 0 && bytes[end - 1] == '\n' { end -= 1 }
+        if std.enc.hex_str(std.crypto.sha256(bytes[0..end])) != request.sha256 { fail .Invalid }
+    }
+    if !id.ends_with(".jsonl") && !id.ends_with(".jsonl.zst") {
+        if !request.line_hash.is_empty() { fail .Invalid }
+        let data = document(bytes, request.fields)?
+        consume(mut vm, .Table([property("id", id), lua.Entry {
+            key: lua.Value.from_str("data"), value: move data
+        }]), mut queue)?
+        return
+    }
+    if !request.fields.is_empty() { fail .Invalid }
+    let at: u64 = 0
+    loop {
+        let budget = JsonBudget { bytes: 33_554_432 }
+        let rows: Vec<lua.Entry> = []
+        let start = at
+        while at < bytes.len() && rows.len() < 256 {
+            let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+            // Isolate oversized rows rather than charging them to a near-full batch.
+            if !rows.is_empty() && end - start > 1_048_576 { break }
+            let line = bytes[at..end]
+            if !request.line_hash.is_empty() { verify_line(line, request.line_hash)? }
+            // A JS client may truncate tool output between UTF-16 code units.
+            append_json(mut rows, parse_json(line, mut budget, .Replace)?)
+            at = end + 1
+            if at - start >= 1_048_576 { break }
+        }
+        let last = at >= bytes.len()
+        consume(mut vm, .Table([property("id", id),
+            lua.Entry { key: lua.Value.from_str("rows"), value: .Table(move rows) },
+            lua.Entry { key: lua.Value.from_str("last"), value: .Bool(last) }
+        ]), mut queue)?
+        if last { break }
+    }
+}
+
+priv fn session_files(root: str, id: str, inv: Inventory, mut vm: lua.Vm, mut group: SessionGroup)
+    -> Vec<lua.Entry> needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let _ = vm.call("begin", [lua.Value.from_str(id)]) catch { _ => fail tallyho.Error.Invalid }
+    let queue: Vec<SessionRequest> = [SessionRequest { id: id.clone() }]
+    let seen = Set.new<str>()
+    let at: u64 = 0
+    let remaining: u64 = 536_870_912
+    while at < queue.len() {
+        let request = queue[at].clone()
+        at += 1
+        if !inv.files.contains(request.id) || !seen.insert_str_view(request.id) { fail .Invalid }
+        let path = "$root/${request.id}"
+        if (std.sys.Fs.resolve(path) catch { _ => fail tallyho.Error.Io }) != path { fail .Io }
+        let limit = std.num.min(remaining, 268_435_456u64)
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) catch { _ => fail tallyho.Error.Io }
+        if request.id.ends_with(".jsonl.zst") {
+            let decoded = decompress_json(bytes.view_of(), limit, limit)?
+            remaining -= decoded.len()
+            feed(mut vm, request, decoded.view_of(), mut queue)?
+        } else {
+            remaining -= bytes.len()
+            feed(mut vm, request, bytes.view_of(), mut queue)?
+        }
+        group.files.push(move request.id)
+    }
+    let result = vm.call("finish", []) catch { _ => fail tallyho.Error.Invalid }
+    vm.collect()
+    completed(result)?
+}
+
+priv fn timestamp(row: lua.Value) -> Option<u64> fails { tallyho.Error } {
+    let .Some(value) = row.get_view("timestamp") else { return .None }
+    if value is .Bool(false) { return .None }
+    if value is .Num(n) {
+        let ms = if n < 100000000000.0 { n * 1000.0 } else { n }
+        if !(ms >= 0.0 && ms <= 253402300799999.0) { fail .Invalid }
+        return .Some(ms.round_ties_even().to_u64())
+    }
+    let stamp = std.time.parse_rfc3339(field(row, "timestamp")?) catch { _ => fail tallyho.Error.Invalid }
+    if stamp.ns < 0 { fail .Invalid }
+    let ns = stamp.ns.to_u64()
+    let ms = ns / 1_000_000
+    let remainder = ns % 1_000_000
+    if remainder > 500_000 || (remainder == 500_000 && ms % 2 == 1) { ms += 1 }
+    .Some(ms)
+}
+
+priv fn session_rows(value: lua.Value) -> Vec<lua.Entry> fails { tallyho.Error } {
+    let .Some(rows) = value.get_view("items") else { fail .Invalid }
+    ordered_rows(rows)?
+}
+
+priv fn scan_sessions(root: str, mut vm: lua.Vm, config: lua.Value, old: State, mut next: State, mut report: Report)
+    -> tallyho.PassageBatch needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let before: Vec<FileStamp> = []
+    walk(root, "", 0, mut before)?
+    let inv = inventory(before, mut vm, config)?
+    let previous = Map.new<str, u64>()
+    if old.adapter == next.adapter && old.pending.is_empty() {
+        for i in 0..old.groups.len() {
+            let group = old.groups[i]
+            if group.files.is_empty() || group.first > old.sources.len() ||
+               group.count > old.sources.len() - group.first { fail .Corrupt }
+            previous.insert_str_view(group.files[0], i)
+        }
+    }
+    let batch = tallyho.PassageBatch { scope: "local" }
+    for id in inv.selected {
+        if previous.lookup(id) is .Some(i) {
+            let prior = old.groups[i]
+            if prior.revision == group_revision(before, inv, prior.files) {
+                let copy = prior.clone()
+                copy.first = next.sources.len()
+                for j in prior.first..prior.first + prior.count { next.sources.push(old.sources[j].clone()) }
+                next.groups.push(move copy)
+                continue
+            }
+        }
+        let group = SessionGroup { first: next.sources.len() }
+        let sessions = session_files(root, id, inv, mut vm, mut group)?
+        group.revision = group_revision(before, inv, group.files)
+        for session in sessions {
+            let rows = session_rows(session.value)?
+            if rows.is_empty() { continue }
+            let mark = Mark { id: field(session.value, "id")?, revision: group.revision.clone(), origin: id.clone() }
+            let source = messages(mark.id, rows, false)?
+            let keys = Set.new<str>()
+            for i in 0..rows.len() {
+                let message = source.messages[i]
+                if !keys.insert_str_view(message.id) { fail .Invalid }
+                if timestamp(rows[i].value)? is .Some(ms) {
+                    if message.role == "user" { mark.dates.push(UserTime { id: message.id.clone(), ms }) }
+                    if ms >= (mark.updated ?? 0) { mark.updated = .Some(ms) }
+                }
+            }
+            next.sources.push(move mark)
+            if next.sources.len() > 100_000 { fail .Limit }
+            include_source(mut batch, move source)
+            group.count += 1
+        }
+        next.groups.push(move group)
+    }
+    let after: Vec<FileStamp> = []
+    walk(root, "", 0, mut after)?
+    if before != after { fail .Io }
+    let _ = changes(old, next, mut batch, mut report)?
+    move batch
+}
+
+priv fn current_group(state: State, mark: Mark, files: Vec<FileStamp>, inv: Inventory) -> bool {
+    if !inv.chosen.contains(mark.origin) { return false }
+    for group in state.groups {
+        if !group.files.is_empty() && group.files[0] == mark.origin {
+            return group_revision(files, inv, group.files) == mark.revision
+        }
+    }
+    false
+}
+
+priv fn read_session(state: State, mark: Mark, mut vm: lua.Vm, config: lua.Value, mut times: Map<str, u64>)
+    -> tallyho.PassageSource needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let before: Vec<FileStamp> = []
+    walk(state.database, "", 0, mut before)?
+    let inv = inventory(before, mut vm, config)?
+    if !current_group(state, mark, before, inv) { fail .Uncertain }
+    let group = SessionGroup { first: 0 }
+    let sessions = session_files(state.database, mark.origin, inv, mut vm, mut group)?
+    if group_revision(before, inv, group.files) != mark.revision { fail .Uncertain }
+    let after: Vec<FileStamp> = []
+    walk(state.database, "", 0, mut after)?
+    if before != after { fail .Uncertain }
+    for session in sessions {
+        if field(session.value, "id")? != mark.id { continue }
+        let rows = session_rows(session.value)?
+        for row in rows {
+            if timestamp(row.value)? is .Some(ms) { times.insert(field(row.value, "id")?, ms) }
+        }
+        return messages(mark.id, rows, false)?
+    }
+    fail .Uncertain
+}

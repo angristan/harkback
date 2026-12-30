@@ -71,6 +71,10 @@ priv fn completed(result: lua.Value) -> Vec<lua.Entry> fails { tallyho.Error } {
     let .Some(done) = result.get_view("complete") else { fail .Invalid }
     if !(done is .Bool(true)) { fail .Invalid }
     let .Some(items) = result.get_view("items") else { fail .Invalid }
+    ordered_rows(items)?
+}
+
+priv fn ordered_rows(items: lua.Value) -> Vec<lua.Entry> fails { tallyho.Error } {
     let .Table(entries) = items else { fail .Invalid }
     // Table iteration order is unspecified. A gap must abort reconciliation.
     let ordered = entries.clone()
