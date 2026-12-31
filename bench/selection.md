@@ -199,9 +199,11 @@ arm used 24 distinct requests. This sample is too small to recommend a
 change to the default.
 
 LoCoMo note IDs are short. With two mixed-speaker chats, an eight-byte
-library name and 30-byte source and message IDs, the 300-byte limit
-leaves room for one quote of up to 42 bytes, including any JSON escaping.
-Two attributed quotes cannot fit in that case.
+library name and 30-byte source and message IDs, the plugin used in this
+probe could fit one quote of up to 42 bytes, including JSON escaping.
+The [current plugin](../docs/recall.md#hybrid-references) reserves both
+`context` IDs first. Those two references take 276 of the 300 bytes,
+leaving too little space for an attributed quote.
 
 **Answering.** We independently selected the first eight category 4
 questions per conversation by the same hash order, requiring one labeled

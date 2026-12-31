@@ -113,8 +113,11 @@ test("a semantic match across speakers shows the exchange without attributing it
       profileVector: { ordinal: 1, score: 0.9, rank: 1, eligible: true },
     }], async () => true, [], true, log.suggested, hybrid)
     hooks.prompt(prompt as any)
-    await hooks.context(context() as any)
-    expect(log.previews("s", "u")).toEqual([{ ref: { library: "chat", source: "thread" }, title: "", role: "", text }])
+    const event = context()
+    await hooks.context(event as any)
+    const ref = { library: "chat", source: "thread", context: "a" }
+    expect(JSON.parse(event.messages[0].content[0].text.split("\n")[1])).toEqual(ref)
+    expect(log.previews("s", "u")).toEqual([{ ref, title: "", role: "", text }])
   }
 })
 

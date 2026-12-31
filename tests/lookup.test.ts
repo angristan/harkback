@@ -132,6 +132,7 @@ test("manual follow-ups use explicit hybrid queries; updates and later user mess
         expect(tool.description).toContain("Semantic mode skips earlier_user")
       }
       expect(explore.description).toContain("compare several sources")
+      expect(read.description).not.toContain("When opening a suggestion")
       expect(read.description).toContain("only library and source to read from the beginning")
       expect(read.input).toHaveProperty("after")
       const ctx = { signal: new AbortController().signal }
@@ -376,19 +377,20 @@ test("hybrid references keep titles local and fall back only on transient failur
   })
 })
 
-test("per-reference quotes preserve a second chat and link the first user's words to a contextual read", async () => {
+test.each([15, 30])("reserve both chat contexts before quoting with %i-byte source IDs", async size => {
   const text = "guide vélo"
-  const quote = "Guide vélo : départ à la gare à midi !"
+  const quote = "Guide vélo : départ à 12h."
   const reply = "Guide vélo : 14 h."
   const library = "opencode"
-  const context = "u".repeat(30)
-  const refs = ["a", "b"].map(id => ({ library, source: id.repeat(30) }))
+  const refs = ["a", "b"].map(id => ({ library, source: id.repeat(size) }))
+  const contexts = ["u", "v"].map(id => id.repeat(30))
+  const [context] = contexts
   const corpus = { documents: 200, terms: text.split(" ").map(term => ({ term, documents: 2 })) }
   const hits = refs.map((ref, i) => {
     const user = i ? "Guide vélo à jour." : quote
     return {
       ...ref, passage: { ordinal: 1, text: `${user}\n${reply}`, parts: [
-        { role: "user", message_id: i ? "v".repeat(30) : context, start: 0, end: Buffer.byteLength(user) },
+        { role: "user", message_id: contexts[i], start: 0, end: Buffer.byteLength(user) },
         { role: "assistant", message_id: `reply${i}`, start: 0, end: Buffer.byteLength(reply) },
       ] },
       vector: { ordinal: 1, rank: i + 1, score: 0.96 - i / 100 },
@@ -405,18 +407,21 @@ test("per-reference quotes preserve a second chat and link the first user's word
       const rpc: Record<string, Function> = {}
       const tools = await manual({ socket, hybridSocket, autoRecall: "hybrid-references",
         recallPolicy: { snippets: "per-reference" } }, hooks, undefined, rpc)
+      expect(tools.memory_read.description).toContain("keep its context or message filter")
+      expect(tools.memory_read.description.length).toBeLessThanOrEqual(1024)
       const sessionID = "current", messageID = "q"
       const messages = [{ role: "user", id: messageID, content: [{ type: "text", text }] }]
       for (const prompt of hooks.prompt) await prompt({ sessionID, messageID, prompt: { text } })
       for (const hook of hooks.context) await hook({ sessionID, tools, messages })
       const block = messages[0].content[0].text
-      expect(Buffer.byteLength(block)).toBe(300)
+      expect(Buffer.byteLength(block)).toBe(size === 15 ? 300 : 276)
       const [first, second] = block.trim().split("\n").slice(1).map(s => JSON.parse(s))
-      expect(first).toEqual({ ...refs[0], context, role: "user", quote })
-      expect(second).toEqual(refs[1])
+      const expected = refs.map((ref, i) => ({ ...ref, context: contexts[i] }))
+      expect(first).toEqual(size === 15 ? { ...expected[0], role: "user", quote } : expected[0])
+      expect(second).toEqual(expected[1])
       const activity = await rpc.activity({ sessionID })
       expect(JSON.stringify(activity)).not.toContain(quote)
-      expect(activity[0].suggested).toEqual([{ ...refs[0], context }, refs[1]])
+      expect(activity[0].suggested).toEqual(expected)
       const result = await tools.memory_read.execute({ library, source: first.source, context: first.context },
         { sessionID, signal: new AbortController().signal })
       expect(reads).toEqual([["v2", "read", library, refs[0].source, "--context", context]])

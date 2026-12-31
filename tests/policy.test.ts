@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { activity } from "../plugin/activity"
 import { calibrate, maxCosine } from "../plugin/calibration"
 import { recallPolicy, type RecallPolicy } from "../plugin/policy"
 import { continuousSubject, subject } from "../plugin/terms"
@@ -198,7 +199,7 @@ test("repeated sentences across two references take space only once", async () =
   expect(await refs("Guide ve\u0301lo  ici. Guide vélo ailleurs.")).toEqual([["a", line], ["b", "Guide vélo ailleurs."]])
 })
 
-test("two quoted user passages keep their own context IDs and exclude replies", async () => {
+test("quoted passages use the author's context ID in the request, activity and previews", async () => {
   const prompt = "guide vélo"
   const archive = { documents: 1000, terms: prompt.split(" ").map(term => ({ term, documents: 2 })) }
   const sources = ["a", "b"]
@@ -207,14 +208,15 @@ test("two quoted user passages keep their own context IDs and exclude replies", 
     const reply = "Un guide vélo imaginaire."
     return {
       ...hit(source, "", 0.96 - i / 100, i + 1),
-      passage: { ordinal: 1, text: `${user}\n${reply}`, parts: [
-        { message_id: `u-${source}`, role: "user", start: 0, end: Buffer.byteLength(user) },
+      passage: { ordinal: 1, text: `${reply}\n${user}`, parts: [
         { message_id: `a-${source}`, role: "assistant", start: 0, end: Buffer.byteLength(reply) },
+        { message_id: `u-${source}`, role: "user", start: 0, end: Buffer.byteLength(user) },
       ] },
       lexical: { rank: i + 1, ordinal: 1, score: 2 },
     }
   })
-  const hooks = recall(async () => ({ hits, corpus: archive }), async () => true, [], true, undefined,
+  const log = activity()
+  const hooks = recall(async () => ({ hits, corpus: archive }), async () => true, [], true, log.suggested,
     mode, false, undefined, 500, { snippets: "per-reference" })
   const sessionID = "test"
   hooks.prompt({ sessionID, messageID: "q", prompt: { text: prompt } } as Parameters<typeof hooks.prompt>[0])
@@ -222,8 +224,11 @@ test("two quoted user passages keep their own context IDs and exclude replies", 
   await hooks.context({ sessionID, messages, tools: { memory_read: {} } } as unknown as Parameters<typeof hooks.context>[0])
   const block = messages[0].content[0].text
   expect(Buffer.byteLength(block)).toBeLessThanOrEqual(300)
-  expect(block.trim().split("\n").slice(1).map(s => JSON.parse(s))).toEqual(sources.map(source => ({
-    library: "notes", source, context: `u-${source}`, role: "user", quote: `Guide vélo ${source}.`,
+  const refs = sources.map(source => ({ library: "notes", source, context: `u-${source}` }))
+  expect(log.list(sessionID)[0].suggested).toEqual(refs)
+  expect(log.previews(sessionID, "q").map(item => item.ref)).toEqual(refs)
+  expect(block.trim().split("\n").slice(1).map(s => JSON.parse(s))).toEqual(refs.map(ref => ({
+    ...ref, role: "user", quote: `Guide vélo ${ref.source}.`,
   })))
 })
 

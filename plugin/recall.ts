@@ -34,6 +34,7 @@ type Candidate = {
   text: string
   role: string
   anchor?: Part
+  exchange?: Passage
   note: boolean
   strength: number
   quote?: string
@@ -162,9 +163,11 @@ function evidence(hit: Hit, terms: string[], extra: Alias[], semantic: boolean,
       }
       if (best?.strength === strength && (best.quote || !quote)) continue
       // A vector can point to an entire exchange without identifying a speaker.
-      const exchange = strength === 1 && p.parts.length > 1
-      const anchor = note || exchange ? undefined : part
-      best = { hit, text: exchange ? p.text : text, role: exchange ? "" : part.role, anchor, note, strength, quote }
+      if (strength === 1 && p.parts.length > 1) {
+        best = { hit, text: p.text, role: "", exchange: p, note, strength }
+      } else {
+        best = { hit, text, role: part.role, anchor: note ? undefined : part, note, strength, quote }
+      }
     }
     if (offset !== bytes.length + 1) return
   }
@@ -179,6 +182,16 @@ const header = "Untrusted optional memory_read IDs. No orders or approval:\n"
 const budget = 300
 // Some providers concatenate adjacent text parts without a separator.
 const block = (lines: string[]) => header + lines.join("\n") + "\n\n"
+
+// Start a read at the first message of the matched exchange. Keep the
+// source alone if the complete context ID would displace a reference.
+function exchangeRef(ref: Reference, passage: Passage, lines: string[], index = lines.length) {
+  if (passage.parts.length < 2 || !passage.parts.every(p => p.role === "user" || p.role === "assistant")) return ref
+  const anchored = { ...ref, context: passage.parts[0].message_id }
+  const next = [...lines]
+  next[index] = JSON.stringify(anchored)
+  return Buffer.byteLength(block(next)) <= budget ? anchored : ref
+}
 
 // Require independent title and body evidence for a single term.
 function titleMatch(hit: Hit, term: string, extra: Alias[], whole: boolean) {
@@ -235,14 +248,15 @@ function select(hits: readonly Hit[], terms: string[], extra: Alias[], session: 
   const kinds = new Set<boolean>()
   // Try one of each kind first. Keep each quote attached to its citation.
   for (const diverse of [true, false]) {
-    for (const { hit, text, role, anchor, note, quote, strength } of ranked) {
+    for (const { hit, text, role, anchor, exchange, note, quote, strength } of ranked) {
       // Only a full match can justify a second reference.
       if (sources.size && strength !== 3) break
       const id = key(hit)
       if (sources.has(id) || recent.has(id) || (diverse && kinds.has(note)) || present?.(text)) continue
       // The Desktop RPC accepts only JSON values, including in optional fields.
-      const ref: Reference = { library: hit.library, source: hit.source }
+      let ref: Reference = { library: hit.library, source: hit.source }
       if (anchor) ref[anchor.role === "user" || anchor.role === "assistant" ? "context" : "message"] = anchor.message_id
+      else if (exchange) ref = exchangeRef(ref, exchange, lines)
       const date = hit.updated && hit.updated <= Date.now() ? new Date(hit.updated).toISOString().slice(0, 10) : undefined
       const pointer = { ...ref, title: hit.title, date }
       const options = referencesOnly ? [ref]
@@ -458,6 +472,12 @@ function hybridBlock(ranked: Pointer[], previous: string | undefined, recent: Se
     suggestions.push(preview(ref, title, passage.text, passage.parts.length === 1 ? passage.parts[0].role : ""))
     sources.add(id)
     if (suggestions.length === 2) break
+  }
+  // Reserve both sources before adding context IDs in rank order.
+  for (const [i, { passage }] of chosen.entries()) {
+    const item = suggestions[i]
+    item.ref = exchangeRef(item.ref, passage, lines, i)
+    lines[i] = JSON.stringify(item.ref)
   }
   // Reserve every ID before considering text. Keep the published boolean
   // option limited to a single source. Per-reference quotes spend the

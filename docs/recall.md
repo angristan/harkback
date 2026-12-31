@@ -125,6 +125,8 @@ frequencies from the returned sources and requires half the total weight.
 ### Semantic matches
 
 For a query without numbers, similarity alone can supply a reference.
+When the match spans several chat messages, `context` starts the read
+at the first one if its ID fits. The match applies to the whole passage.
 With the EmbeddingGemma preset, the best vector hit must score at least
 0.80 cosine and lead the runner-up by at least 0.05. Both must appear in
 that collection's returned candidates. For custom models, the profile's
@@ -171,14 +173,21 @@ without file mentions or clipboard labels. A one-word prompt follows the
   [profile thresholds](search.md#candidates-for-automatic-recall).
 
 References are optional. Open one only if it could fill a gap in the current
-conversation. By default the plugin sends one qualifying reference to the
-model provider: the library, source ID or note path and an optional
-message or context ID. A second needs all subject words close together (at least
-two) or an exact code.
-With the preset, the top two vector hits in a collection can also qualify
-within 0.01 cosine of each other if both passages have keyword support,
-share a subject word with the prompt and include more than user text.
-By default, titles and excerpts stay local until read.
+conversation. Pass its `library`, `source` and any `message` or `context`
+filter to [`memory_read`](library.md#read-the-source). A single chat message
+gets a `message` ID. For an exchange, `context` starts at the first message
+of the matching passage. A note uses its relative path as `source`.
+
+The plugin reserves space for the selected sources, then adds `context`
+IDs in rank order within the 300-byte limit. If a `context` ID won't fit,
+the reference opens the source from the beginning. By default, titles
+and excerpts stay local until read.
+
+A second reference needs all subject words close together (at least two)
+or an exact code. With the preset, the top two vector hits in a collection
+can also qualify within 0.01 cosine of each other if both passages have
+keyword support, share a subject word with the prompt and include more
+than user text.
 
 Omit `port`, `embeddingProfile` and `recallAliases`.
 
@@ -210,14 +219,14 @@ Each setting is independent and off by default. For example:
 - `false` (default): send IDs only.
 - `true`: allow a quote when there's just one reference.
 - `"per-reference"`: allow a quote with each reference. The plugin fits
-  both IDs first, then tries each quote in rank order. A long ID or a
-  longer first quote can leave room for only one quote or none.
-  A mixed-speaker passage also needs room for a `context` ID. If the
-  same sentence qualifies twice, the plugin quotes it only once.
+  both references and their filters first, then tries each quote in
+  rank order. Long IDs can leave room for only one quote or none.
+  If the same sentence qualifies twice, the plugin quotes it only once.
 
 A quote is a verbatim user or note sentence of up to 144 UTF-8 bytes.
 It must match enough of a distinctive topic on its own, including at
-least two terms or an identifier. The plugin checks message boundaries,
+least two terms or an identifier. For a quoted exchange, `context` points
+to the quoted user message. The plugin checks message boundaries,
 skips obvious credentials and keeps the entire addition within 300 bytes.
 A quote can still expose private text. Verify the source before relying
 on it. Single-word title matches and keyword fallback send IDs alone.

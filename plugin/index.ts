@@ -61,6 +61,7 @@ export default Plugin.define({
     const hasVectors = hybridSocket !== undefined || encoder !== undefined
     const modes = hasVectors ? ["lexical", "semantic", "hybrid"] as const : ["lexical"] as const
     const preference = hasVectors ? " Prefer hybrid for follow-ups." : ""
+    const suggestion = autoRecall ? " When opening a suggestion, keep its context or message filter." : ""
     const semanticNote = hasVectors
       ? ' If hybrid rejects a plain question, retry it unchanged with mode "semantic" when every collection has vectors. Semantic mode skips earlier_user and ignores operators.'
       : ""
@@ -202,7 +203,7 @@ export default Plugin.define({
 
       editor.add({
         name: "memory_read",
-        description: `Read a source page. ${currentChat} If a hit omits earlier context, pass only library and source to read from the beginning. Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after only for later user messages in this indexed source; it skips earlier evidence. Use turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
+        description: `Read a source page. ${currentChat}${suggestion} If a hit omits earlier context, pass only library and source to read from the beginning. Pass one message_id as context to verify the original message, replies and next exchange. Check followup for revisions or a topic change. Use after only for later user messages in this indexed source; it skips earlier evidence. Use turn for a user message and replies, or message for one message. Repeat the same filter with next as cursor. created_ms is Unix time in milliseconds when known. ${warning}`,
         input: read,
         options: { codemode: false },
         async execute(input, { signal, sessionID }) {

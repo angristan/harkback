@@ -286,7 +286,7 @@ test("prefer the body to its title and allow new topics in a previously suggeste
   expect((await t.send("two", "summer cabin", ["one"]))[0].quote).toBe("The summer cabin opens in May.")
 })
 
-test("passage-level cosine alone cannot identify a message within an exchange", async () => {
+test("passage-level cosine points to the exchange without singling out one message", async () => {
   const h = hit("thread", "Où ?", "user")
   const reply = hit("thread", "Chez le spécialiste en montagne.", "assistant").passage
   h.passage.text += "\n" + reply.text
@@ -294,7 +294,11 @@ test("passage-level cosine alone cannot identify a message within an exchange", 
   h.vector = { rank: 1, ordinal: 0, score: 0.85 }
   const t = trial([h, runner])
   t.prompt()
-  expect(await t.send()).toEqual([{ library: "chat", source: "thread" }])
+  expect(await t.send()).toEqual([{ library: "chat", source: "thread", context: "m1" }])
+  h.passage.parts[0].message_id = "旅".repeat(90)
+  const long = trial([h, runner])
+  long.prompt()
+  expect(await long.send()).toEqual([{ library: "chat", source: "thread" }])
 })
 
 test("near-tied semantic candidates cannot nominate unrelated chats", async () => {
@@ -643,6 +647,46 @@ test("two full chat references still fit with UUID source and message IDs", asyn
     return h
   })
   expect(await hybridTrial([hits]).send("My ski boots")).toHaveLength(2)
+})
+
+test("hybrid context starts at the winning exchange, including an assistant reply", async () => {
+  const h = hit("thread", "Earlier subject", "user")
+  const passage = { ordinal: 3, text: "Which pair?\n" + sentence, parts: [
+    { role: "assistant", message_id: "a3", start: 0, end: 11 },
+    { role: "assistant", message_id: "a4", start: 0, end: sentence.length },
+  ] }
+  h.vector = { ordinal: 3, rank: 1, score: 0.96 }
+  for (const match of [{ other_passage: passage }, { second_match: { passage } }]) {
+    const row = { ...h, ...match }
+    for (const t of [hybridTrial([[row]]), experimental([[row]])]) {
+      expect(await t.send(question)).toEqual([{ library: "chat", source: "thread", context: "a3" }])
+    }
+  }
+  passage.parts[0].message_id = "../invalid"
+  expect(await hybridTrial([[{ ...h, other_passage: passage }]]).send(question)).toEqual([])
+})
+
+test("hybrid context preserves both sources when only one complete ID fits and skips notes", async () => {
+  const pair = (source: string, id: string, rank: number): Hit => ({
+    library: "chat", source, vector: { ordinal: 0, rank, score: 0.98 - rank / 100 },
+    passage: { ordinal: 0, text: sentence + "\nWhy?", parts: [
+      { role: "user", message_id: id, start: 0, end: sentence.length },
+      { role: "assistant", message_id: "reply", start: 0, end: 4 },
+    ] },
+  })
+  const a = pair("a".repeat(60), "旅".repeat(10), 1)
+  const b = pair("b".repeat(60), "b".repeat(32), 2)
+  const refs = [a, b].map(({ library, source }) => ({ library, source }))
+  expect(await hybridTrial([[a, b]]).send(question)).toEqual([
+    { ...refs[0], context: a.passage.parts[0].message_id }, refs[1],
+  ])
+  a.passage.parts[0].message_id = "旅".repeat(20)
+  expect(await hybridTrial([[a, b]]).send(question)).toEqual([
+    refs[0], { ...refs[1], context: b.passage.parts[0].message_id },
+  ])
+  a.passage.parts[0].role = "title"
+  a.passage.parts[1].role = "note"
+  expect(await hybridTrial([[a]]).send(question)).toEqual([refs[0]])
 })
 
 test("similar user questions need nearby subject words and keyword evidence on the same passage", async () => {
