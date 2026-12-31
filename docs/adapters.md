@@ -57,13 +57,24 @@ message queries.
 * `message_sql` also takes the message ID as `?2`. Use it only when the
   adapter can reconstruct that message independently. OpenClaw verifies
   the entire 256-sequence range before decoding the selected event.
+* With `verify_sql` and `message_sql`, you can add `window_sql` for
+  `--message`, `--turn` and `--context` reads. It verifies the same
+  source as `verify_sql`. For these rows, `discover` must also return
+  `candidates`, a dense array of `{id, role, created_ms}` in message
+  order, one entry per ID. `created_ms` is optional and follows the
+  `times_sql` rules. Include every readable message. An entry can still
+  turn out to be empty when `read` filters the rows for that ID.
+  Harkback uses this order only inside the read transaction. It checks
+  the anchor, fetches the page and looks ahead for the next visible
+  fragment and any user messages needed to establish the exchange.
 * For append-only changes, `discover` can include a `checkpoint` string
   of 1–128 bytes per source. OpenCode uses the last indexed sequence
   number. `prefix_sql` and `prefix_messages_sql` take the saved checkpoint
   as `?2` and must restrict both queries to exactly that prefix. After a
   revision mismatch, the host checks the prefix against the saved revision
   before reading from it. Both queries must preserve the usual visibility
-  rules and message order.
+  rules and message order. With `window_sql`, prefix verification must
+  supply the same `candidates` through the checkpoint.
 
 The host passes SQL text columns by name and omits nulls. All queries for
 one read run in one transaction. A failed query, invalid result or

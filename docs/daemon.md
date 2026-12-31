@@ -74,9 +74,10 @@ own [end-to-end deadline](recall.md#time-budget).
 
 `v2` and `v3` report `busy` for a full queue, `queue_timeout` for a
 request that expired before work began and `timeout` for a late result.
-A running operation can finish late. The daemon discards its result and
-tries to send the error without blocking. A dropped connection alone
-doesn't identify the cause.
+Reads check the remaining time between verification and message
+extractions. An individual SQL query or adapter call can still finish
+late. The daemon discards late results and tries to send the error
+without blocking. A dropped connection alone doesn't identify the cause.
 
 ### Hybrid search
 

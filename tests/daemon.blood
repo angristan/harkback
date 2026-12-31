@@ -37,6 +37,31 @@ test "optional evidence preserves the response budget and leaves CLI requests un
     assert lookback_deadline(3 * SECOND) == 3 * SECOND - SEND_NS
 }
 
+test "a manual read observes the worker deadline before source reconstruction" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let dir = std.r#test.TempDir.with_prefix("harkback-read-budget")?
+        defer { std.r#test.TempDir.close_quiet(move dir) }
+        let root = std.r#test.TempDir.path(dir)
+        let item = Collection { name: "notes", source: "$root/vault", adapter: "$root/file.lua", cache: "$root/cache" }
+        std.sys.Fs.create_dir(item.source)?
+        std.sys.Fs.write(item.adapter, std.bytes.of_str(FILE_ADAPTER))?
+        std.sys.Fs.write("${item.source}/a.md", std.bytes.of_str("Dover"))?
+        let _ = sync(item.cache, item.adapter, item.source, false, Encoder {})?
+        let lib = Library { sources: [item] }
+        let readers = Vec.new_linear<Reader>()
+        defer readers.drain_with(close_reader)
+        let args: Vec<str> = ["read", "notes", "a.md"]
+        let full = SearchContext {}
+        assert answer(lib, mut readers, args, Encoder {}, mut full)?.contains("Dover")
+        let expired = SearchContext { deadline: 0 }
+        let _ = answer(lib, mut readers, args, Encoder {}, mut expired) catch {
+            tallyho.Error.Limit => return,
+            e => fail e,
+        }
+        assert false
+    }
+}
+
 test "a warm manual search keeps its primary hit when only the send budget remains" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
         let dir = std.r#test.TempDir.with_prefix("harkback-budget")?

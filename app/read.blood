@@ -11,12 +11,50 @@ priv fn member(marks: Vec<Mark>, id: str) -> Mark fails { tallyho.Error } {
     move mark
 }
 
+@derive(Copy)
+priv enum ReadMode { Source, Message, Turn, Context, After }
+
+// A full reconstruction counts fragments from the start. A window can
+// resume directly at a candidate without decoding the preceding replies.
+@derive(Copy)
+priv enum ReadPosition { First, Full(u64), Window { index: u64, fragment: u64 } }
+
+priv fn read_position(key: str, cursor: str) -> ReadPosition fails { tallyho.Error } {
+    if cursor.is_empty() { return .First }
+    let pair = std.text.split_once(cursor, ":") catch { _ => fail tallyho.Error.Invalid }
+    if pair.before != key { fail .Uncertain }
+    if !pair.after.contains(":") {
+        return .Full(std.text.parse_u64(pair.after) catch { _ => fail tallyho.Error.Invalid })
+    }
+    let at = std.text.split_once(pair.after, ":") catch { _ => fail tallyho.Error.Invalid }
+    let index = std.text.parse_u64(at.before) catch { _ => fail tallyho.Error.Invalid }
+    let fragment = std.text.parse_u64(at.after) catch { _ => fail tallyho.Error.Invalid }
+    .Window { index, fragment }
+}
+
+priv struct ReadRequest {
+    mode: ReadMode
+    message: str
+    key: str
+    position: ReadPosition
+    deadline: u64
+}
+
+priv enum Original { Source(tallyho.PassageSource), Page(Reading) }
+
+priv fn read_budget(deadline: u64) fails { tallyho.Error } {
+    if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
+}
+
 // Only an indexed, still-current ID can be read. Resolve file paths from
 // fresh host discovery and bind SQL parameters within the same transaction.
-priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadMode, message: str,
-                        mut prefix: bool, mut times: Map<str, u64>) -> tallyho.PassageSource
+priv fn original_source(item: Collection, state: State, prior: Mark, request: ReadRequest,
+                        mut prefix: bool, mut times: Map<str, u64>) -> Original
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { tallyho.Error, SnapshotBusy } {
     let id = prior.id
+    let mode = request.mode
+    let message = request.message
+    read_budget(request.deadline)?
     let script = std.sys.Fs.read_text(item.adapter) catch { _ => fail tallyho.Error.Io }
     if digest(script) != state.adapter { fail .Uncertain }
     if state.archive is .Some(stamp) {
@@ -26,14 +64,16 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
             if row.times[i] is .Some(ms) { times.insert(row.source.messages[i].id.clone(), ms) }
         }
         if archive_stamp(state.database)? != stamp { fail .Uncertain }
-        return move row.source
+        return .Source(move row.source)
     }
     let vm = lua.Vm.new() catch { _ => fail tallyho.Error.Limit }
     vm.set_global("api_version", .Num(1.0)) catch { _ => fail tallyho.Error.Invalid }
     let config = vm.eval(script) catch { _ => fail tallyho.Error.Invalid }
     let now = State { adapter: state.adapter.clone(), database: state.database.clone() }
     if state.directory {
-        if input_kind(config, true)? == "sessions" { return read_session(state, prior, mut vm, config, mut times)? }
+        if input_kind(config, true)? == "sessions" {
+            return .Source(read_session(state, prior, mut vm, config, mut times)?)
+        }
         let before: Vec<FileStamp> = []
         walk(state.database, "", 0, mut before)?
         discover_files(before, mut vm, mut now)?
@@ -43,12 +83,19 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
         let after: Vec<FileStamp> = []
         walk(state.database, "", 0, mut after)?
         if before != after { fail .Uncertain }
-        return move source
+        return .Source(move source)
     }
+    read_budget(request.deadline)?
     let SqliteSnapshot { db, .. } = sqlite_snapshot(state.database)?
     defer bsqlite.Database.close(move db)
+    read_budget(request.deadline)?
     let target = if config.get_view("verify_sql").is_some() { id.clone() } else { "" }
-    discover(mut db, mut vm, config, mut now, target)?
+    // Choose once: even after an append the cursor must address the same
+    // ordered messages or the same full reconstruction as on page one.
+    let window = !target.is_empty() && !(mode is .Source || mode is .After) &&
+                 config.get_view("window_sql").is_some() && config.get_view("message_sql").is_some()
+    let candidates = discover(mut db, mut vm, config, mut now, target, "", window)?
+    read_budget(request.deadline)?
     let checkpoint = prior.checkpoint ?? ""
     if member(now.sources, id)?.revision != prior.revision {
         // An append need not invalidate a completed exchange. Reconstruct
@@ -56,11 +103,18 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
         if mode is .Source || mode is .After || !config.get_view("prefix_sql").is_some() { fail .Uncertain }
         if checkpoint.is_empty() { fail .Uncertain }
         let earlier = State { adapter: state.adapter.clone(), database: state.database.clone() }
-        discover(mut db, mut vm, config, mut earlier, id, checkpoint)?
+        candidates = discover(mut db, mut vm, config, mut earlier, id, checkpoint, window)?
+        read_budget(request.deadline)?
         if member(earlier.sources, id)?.revision != prior.revision { fail .Uncertain }
         prefix = true
     }
-    if config.get_view("times_sql").is_some() { times = message_times(mut db, config, id)? }
+    if candidates is .Some(order) {
+        return .Page(read_window(mut db, mut vm, config, item.name, id, order, request, prefix)?)
+    }
+    if config.get_view("times_sql").is_some() {
+        times = message_times(mut db, config, id)?
+        read_budget(request.deadline)?
+    }
     if prefix {
         let earlier_source = extract(mut db, mut vm, config, id, "prefix_messages_sql", checkpoint)?
         if mode is .Message && config.get_view("message_sql").is_some() {
@@ -68,14 +122,14 @@ priv fn original_source(item: Collection, state: State, prior: Mark, mode: ReadM
             // them relative to that same message after an append.
             earlier_source.messages = earlier_source.messages.filter { m => m.id == message }
         }
-        return move earlier_source
+        return .Source(move earlier_source)
     }
     if mode is .Message && config.get_view("message_sql").is_some() {
         let one = extract(mut db, mut vm, config, id, "message_sql", message)?
         if one.messages.len() != 1 || one.messages[0].id != message { fail .Missing }
-        return move one
+        return .Source(move one)
     }
-    extract(mut db, mut vm, config, id)?
+    .Source(extract(mut db, mut vm, config, id)?)
 }
 
 @derive(std.Json)
@@ -93,16 +147,35 @@ priv struct Reading {
     @std.Json(omit_empty: true) next: Option<str> = .None
 }
 
-@derive(Copy)
-priv enum ReadMode { Source, Message, Turn, Context, After }
+priv const PAGE_BYTES: u64 = 8192
 
-priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor: str) -> Reading
+priv fn read_fragments(messages: Vec<tallyho.PassageMessage>) -> Vec<tallyho.PassageChunk> fails { tallyho.Error } {
+    tallyho.split_passages(messages, tallyho.PassageOptions { max_bytes: PAGE_BYTES, max_messages: 1 })?
+}
+
+priv fn append_fragment(mut out: Reading, mut bytes: u64, chunk: tallyho.PassageChunk,
+                        created_ms: Option<u64>) -> bool {
+    if out.messages.len() == 16 || bytes + chunk.text.len() > PAGE_BYTES { return false }
+    let part = chunk.parts[0]
+    bytes += chunk.text.len()
+    out.messages.push(Fragment {
+        id: part.message_id.clone(), role: part.role.clone(), text: chunk.text.clone(),
+        start: part.start, end: part.end, created_ms
+    })
+    true
+}
+
+priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor: str,
+                deadline: u64 = std.u64.MAX) -> Reading
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { tallyho.Error, SnapshotBusy } {
+    read_budget(deadline)?
     // Publication briefly clears the adapter digest. Retry binding once,
     // before opening the source. A stale cursor or revision is final.
     let state = bound_state(item) catch {
         tallyho.Error.Uncertain => {
+            read_budget(deadline)?
             std.sys.Clock.sleep(std.time.millis(5))
+            read_budget(deadline)?
             bound_state(item)?
         },
         e => fail e,
@@ -116,22 +189,28 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
     if mode is .Context { fields.push("context") }
     if mode is .After { fields.push("after") }
     let key = digest(std.json.encode(fields))
-    let offset: u64 = 0
-    if !cursor.is_empty() {
-        let pair = std.text.split_once(cursor, ":") catch { _ => fail tallyho.Error.Invalid }
-        if pair.before != key { fail .Uncertain }
-        offset = std.text.parse_u64(pair.after) catch { _ => fail tallyho.Error.Invalid }
+    let request = ReadRequest {
+        mode, message: message.clone(), key: key.clone(), position: read_position(key, cursor)?, deadline
     }
     let prefix = false
     let times = Map.new<str, u64>()
     // Invalid adapter output or SQL is a source failure, not a bad selector.
-    let source = original_source(item, state, prior, mode, message, mut prefix, mut times) catch {
+    let original = original_source(item, state, prior, request, mut prefix, mut times) catch {
         tallyho.Error.Invalid => fail tallyho.Error.Corrupt,
         e => fail e,
     }
+    let source = match move original {
+        .Page(page) => return move page,
+        .Source(full) => move full,
+    }
+    let offset = match request.position {
+        .First => 0u64,
+        .Full(i) => i,
+        .Window { .. } => fail tallyho.Error.Uncertain,
+    }
+    read_budget(deadline)?
     if source.messages.is_empty() { fail .Missing }
-    let chunks = tallyho.split_passages(source.messages,
-        tallyho.PassageOptions { max_bytes: 8192, max_messages: 1 })?
+    let chunks = read_fragments(source.messages)?
     let out = Reading { library: item.name.clone(), source: id.clone() }
     let bytes: u64 = 0
     let limit = chunks.len()
@@ -177,21 +256,16 @@ priv fn reading(item: Collection, id: str, message: str, mode: ReadMode, cursor:
             if out.messages.is_empty() { continue }
             break
         }
-        if out.messages.len() == 16 || bytes + chunk.text.len() > 8192 {
+        if !append_fragment(mut out, mut bytes, chunk, times.lookup(part.message_id)) {
             out.next = .Some("$key:$i")
             break
         }
-        bytes += chunk.text.len()
-        out.messages.push(Fragment {
-            id: part.message_id.clone(), role: part.role.clone(), text: chunk.text.clone(),
-            start: part.start, end: part.end, created_ms: times.lookup(part.message_id)
-        })
     }
     if out.messages.is_empty() && !(mode is .After) { fail .Missing }
     move out
 }
 
-priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2) -> Reading
+priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2, deadline: u64 = std.u64.MAX) -> Reading
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { tallyho.Error, SnapshotBusy } {
     let message = ""
     let mode: ReadMode = .Source
@@ -214,7 +288,7 @@ priv fn read_from(lib: Library, args: Vec<str>, start: u64 = 2) -> Reading
         i += 2
     }
     for item in lib.sources {
-        if item.name == args[start] { return reading(item, args[start + 1], message, mode, cursor)? }
+        if item.name == args[start] { return reading(item, args[start + 1], message, mode, cursor, deadline)? }
     }
     fail .Missing
 }

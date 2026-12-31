@@ -94,6 +94,17 @@ priv fn adapter_rows(mut db: bsqlite.Database, config: lua.Value, key: str, id: 
     db.query_params(sql, params.view_of()) catch { _ => fail tallyho.Error.Invalid }
 }
 
+priv fn parse_created_ms(stamp: str) -> u64 fails { tallyho.Error } {
+    let ms = std.text.parse_u64(stamp) catch { _ => fail tallyho.Error.Invalid }
+    if ms > 253402300799999 { fail .Invalid }
+    ms
+}
+
+priv fn message_created(row: lua.Value) -> Option<u64> fails { tallyho.Error } {
+    if row.get_view("created_ms").is_none() { return .None }
+    .Some(parse_created_ms(field(row, "created_ms")?)?)
+}
+
 // Time is evidence about one message, never a proxy based on the last
 // edit of its source. Unknown dates stay absent, including on file adapters.
 priv fn message_times(mut db: bsqlite.Database, config: lua.Value, id: str) -> Map<str, u64>
@@ -107,9 +118,8 @@ priv fn message_times(mut db: bsqlite.Database, config: lua.Value, id: str) -> M
         if value is .Null { continue }
         let .Some(name) = key.as_str() else { fail .Invalid }
         let .Some(stamp) = value.as_str() else { fail .Invalid }
-        let ms = std.text.parse_u64(stamp) catch { _ => fail tallyho.Error.Invalid }
-        if name.is_empty() || times.contains(name) || ms > 253402300799999 { fail .Invalid }
-        times.insert(name.clone(), ms)
+        if name.is_empty() || times.contains(name) { fail .Invalid }
+        times.insert(name.clone(), parse_created_ms(stamp)?)
     }
     move times
 }
@@ -127,9 +137,10 @@ priv fn metadata(row: lua.Value, mut mark: Mark) fails { tallyho.Error } {
 }
 
 priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mut next: State,
-                 id: str = "", checkpoint: str = "")
+                 id: str = "", checkpoint: str = "", window: bool = false) -> Option<Vec<lua.Entry>>
     needs { std.sys.Fs } fails { tallyho.Error } {
     let key = if !checkpoint.is_empty() { "prefix_sql" }
+              else if window { "window_sql" }
               else if !id.is_empty() { "verify_sql" } else { "inventory_sql" }
     let rows = adapter_rows(mut db, config, key, id, checkpoint)?
     let records = transform(mut vm, "discover", table(rows)?)?
@@ -145,6 +156,12 @@ priv fn discover(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, mu
         metadata(record.value, mut mark)?
         next.sources.push(move mark)
     }
+    // A single-source check may also identify independently readable
+    // messages. This order belongs to the transaction, never to saved state.
+    if !window { return .None }
+    if id.is_empty() { fail .Invalid }
+    let .Some(items) = records[0].value.get_view("candidates") else { fail .Invalid }
+    .Some(ordered_rows(items)?)
 }
 
 // A query may select either representation or both nullable columns. Each

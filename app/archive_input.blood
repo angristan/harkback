@@ -31,13 +31,7 @@ priv fn project_record(mut vm: lua.Vm, name: str, raw: [u8], mut next: State, mu
     let mark = Mark { id: field(output, "id")?, revision: "" }
     metadata(output, mut mark)?
     let times: Vec<Option<u64>> = []
-    for row in rows {
-        if row.value.get_view("created_ms").is_some() {
-            let time = std.text.parse_u64(field(row.value, "created_ms")?) catch { _ => fail tallyho.Error.Invalid }
-            if time > 253402300799999 { fail .Invalid }
-            times.push(.Some(time))
-        } else { times.push(.None) }
-    }
+    for row in rows { times.push(message_created(row.value)?) }
     let record = ArchiveRecord { source: messages(mark.id, rows, false)?, times: move times,
                                  title: mark.title.clone(), updated: mark.updated }
     let text = std.json.encode(record)

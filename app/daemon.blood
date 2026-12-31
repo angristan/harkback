@@ -111,7 +111,7 @@ priv fn answer(lib: Library, mut readers: Vec<Reader>, args: Vec<str>, encoder: 
         }
     }
     if (args.len() == 3 || args.len() == 5 || args.len() == 7) && args[0] == "read" {
-        return std.json.encode(read_from(lib, args, 1)?)
+        return std.json.encode(read_from(lib, args, 1, context.deadline)?)
     }
     fail tallyho.Error.Invalid
 }

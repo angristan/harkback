@@ -112,12 +112,12 @@ priv fn collect_hits(state: State, item: Collection, move hits: Vec<UpdateHit>,
     let dated = config.get_view("times_sql").is_some()
     let SqliteSnapshot { db, .. } = sqlite_snapshot(state.database)?
     defer bsqlite.Database.close(move db)
-    if !targeted { discover(mut db, mut vm, config, mut now)? }
+    if !targeted { let _ = discover(mut db, mut vm, config, mut now)? }
     for hit in move hits {
         if deadline != std.u64.MAX && std.perf.now_ns() >= deadline { fail .Limit }
         if targeted {
             now.sources.clear()
-            discover(mut db, mut vm, config, mut now, hit.source) catch {
+            let _ = discover(mut db, mut vm, config, mut now, hit.source) catch {
                 tallyho.Error.Uncertain => { out.truncated = true; continue },
                 e => fail e,
             }

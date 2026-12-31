@@ -1,0 +1,67 @@
+namespace harkback
+
+// The adapter can rule out empty messages during verification, but only
+// read() can confirm visibility. Verify the anchor and user boundaries
+// again on each page. Skip replies before the cursor or beyond lookahead.
+priv fn read_window(mut db: bsqlite.Database, mut vm: lua.Vm, config: lua.Value, library: str,
+                    id: str, order: Vec<lua.Entry>, request: ReadRequest, prefix: bool) -> Reading
+    needs { std.sys.Fs, std.sys.Process } fails { tallyho.Error } {
+    let first = order.len()
+    let seen = Set.new<str>()
+    for i in 0..order.len() {
+        read_budget(request.deadline)?
+        let name = field(order[i].value, "id")?
+        let role = field(order[i].value, "role")?
+        if role != "user" && role != "assistant" { fail .Invalid }
+        if name == request.message { first = i }
+        if !seen.insert(move name) { fail .Invalid }
+    }
+    if first == order.len() { fail .Missing }
+    if request.mode is .Turn && field(order[first].value, "role")? != "user" { fail .Missing }
+    let (start, offset) = match request.position {
+        .First => (first, 0u64),
+        .Window { index, fragment } => (index, fragment),
+        .Full(_) => fail tallyho.Error.Uncertain,
+    }
+    if start < first || start >= order.len() { fail .Missing }
+    let out = Reading { library: library.clone(), source: id.clone() }
+    let bytes: u64 = 0
+    let closed = false
+    for i in first..order.len() {
+        if i > first && request.mode is .Message { break }
+        if out.next.is_some() && !prefix && (request.mode is .Turn || out.followup.is_some()) { break }
+        let row = order[i].value
+        let role = field(row, "role")?
+        if i != first && role == "assistant" && (i < start || out.next.is_some()) { continue }
+        read_budget(request.deadline)?
+        let name = field(row, "id")?
+        let one = extract(mut db, mut vm, config, id, "message_sql", name)?
+        read_budget(request.deadline)?
+        if one.messages.is_empty() {
+            if i == first || i == start { fail .Missing }
+            continue
+        }
+        if one.messages.len() != 1 || one.messages[0].id != name || one.messages[0].role != role { fail .Invalid }
+        if i > first && role == "user" {
+            if request.mode is .Turn || out.followup.is_some() {
+                closed = true
+                break
+            }
+            out.followup = .Some(name.clone())
+        }
+        if i < start || out.next.is_some() { continue }
+        let created_ms = message_created(row)?
+        let chunks = read_fragments(one.messages)?
+        let skip = if i == start { offset } else { 0 }
+        if skip >= chunks.len() { fail .Missing }
+        for j in skip..chunks.len() {
+            if !append_fragment(mut out, mut bytes, chunks[j], created_ms) {
+                out.next = .Some("${request.key}:$i:$j")
+                break
+            }
+        }
+    }
+    if prefix && !closed && !(request.mode is .Message) { fail .Uncertain }
+    if out.messages.is_empty() { fail .Missing }
+    move out
+}

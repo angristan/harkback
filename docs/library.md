@@ -150,6 +150,11 @@ and indexed messages still pass the revision check. For `--turn` and
 ends the range. Whole-chat reads, `--after`, new messages and edits to
 the indexed history must wait for the next sync.
 
+OpenCode checks the whole conversation's revision on each page. For
+`--message`, `--turn` and `--context`, it uses the [verified message
+order](adapters.md#opencode) to skip unrelated replies. Each selected
+message is still decoded in full, even if it spans several pages.
+
 ## Check for later decisions
 
 If “What about pedestrians?” follows a discussion of ferry queues, include

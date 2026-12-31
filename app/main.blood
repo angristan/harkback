@@ -115,7 +115,7 @@ priv fn scan_db(path: str, mut vm: lua.Vm, config: lua.Value, old: State, mut ne
     let SqliteSnapshot { db, retries } = sqlite_snapshot(path, true)?
     defer bsqlite.Database.close(move db)
     if retries > 0 { report.sqlite_retries = .Some(retries) }
-    discover(mut db, mut vm, config, mut next)?
+    let _ = discover(mut db, mut vm, config, mut next)?
     let batch = tallyho.PassageBatch { scope: "local" }
     let changed = changes(old, next, mut batch, mut report)?
     for i in changed {
