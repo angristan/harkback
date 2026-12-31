@@ -898,22 +898,25 @@ test("plugin metrics count filtered results and the first nonempty read of a sug
     await tools.memory_search.execute({ query: text, mode: "semantic" }, ctx)
     await tools.memory_explore.execute({ query: text, mode: "semantic" }, ctx)
     const read = tools.memory_read.execute
-    await expect(read({ ...ref, source: sessionID }, ctx)).rejects.toThrow("Stale reference")
+    await expect(read({ ...ref, source: sessionID, context: "u" }, ctx)).rejects.toThrow("Stale reference")
     await read({ ...ref, after: "u" }, ctx)
-    await read(ref, ctx)
-    await read(ref, ctx)
+    await read({ ...ref, message: "u" }, ctx)
+    await read({ ...ref, turn: "u", cursor: "private" }, ctx)
+    await read({ ...ref, cursor: "private" }, ctx)
     await metrics(join(dirname(socket), "done"))({ kind: "auto", outcome: "empty", ms: 1 })
     const rows = (await readFile(join(metricsDir, new Date().toISOString().slice(0, 10) + ".jsonl"), "utf8"))
       .trim().split("\n").map(line => JSON.parse(line))
     expect(rows.map(({ ms, ...fields }) => fields)).toEqual([
-      { kind: "auto", outcome: "ok", count: 1 },
+      { kind: "auto", outcome: "ok", count: 1, rootMs: expect.any(Number), prepareMs: expect.any(Number),
+        lookupMs: expect.any(Number), selectMs: expect.any(Number) },
       { kind: "search", mode: "lexical", outcome: "empty", count: 0 },
       { kind: "search", mode: "semantic", outcome: "empty", count: 0 },
       { kind: "explore", mode: "semantic", outcome: "empty", count: 0 },
-      { kind: "read", self: true, outcome: "failed", reason: "stale" },
-      { kind: "read", self: false, outcome: "empty", count: 0, opened: false },
-      { kind: "read", self: false, outcome: "ok", count: 1, opened: true },
-      { kind: "read", self: false, outcome: "ok", count: 1, opened: false },
+      { kind: "read", filter: "context", self: true, outcome: "failed", reason: "stale" },
+      { kind: "read", filter: "after", self: false, outcome: "empty", count: 0, opened: false },
+      { kind: "read", filter: "message", self: false, outcome: "ok", count: 1, opened: true },
+      { kind: "read", filter: "turn", self: false, outcome: "ok", count: 1, opened: false },
+      { kind: "read", filter: "source", self: false, outcome: "ok", count: 1, opened: false },
     ])
   })
 })

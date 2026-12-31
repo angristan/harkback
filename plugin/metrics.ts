@@ -2,7 +2,21 @@ import { constants, lstat, mkdir, open } from "node:fs/promises"
 import { isAbsolute, join, parse, resolve, sep } from "node:path"
 import { isFailureCode, type LookupError } from "./lookup"
 
-export type Metric = {
+const filters = ["source", "message", "turn", "context", "after"] as const
+
+export function readFilter(flag?: string) {
+  return filters.find(filter => `--${filter}` === flag) ?? "source"
+}
+
+export type RecallStage = "rootMs" | "prepareMs" | "lookupMs" | "fallbackMs" | "selectMs"
+
+export type RecallTiming = Partial<Record<RecallStage, number>> & {
+  fallbackReason?: LookupError["code"]
+  timerMs?: number
+  timerLateMs?: number
+}
+
+export type Metric = RecallTiming & {
   kind: "auto" | "search" | "explore" | "updates" | "read"
   outcome: "ok" | "failed" | "empty"
   reason?: LookupError["code"]
@@ -10,19 +24,31 @@ export type Metric = {
   count?: number
   opened?: boolean
   self?: boolean
+  filter?: typeof filters[number]
   mode?: "lexical" | "hybrid" | "semantic"
 }
 
 // Snapshot only validated primitives. Never serialize the caller's object.
-function encode({ kind, outcome, ms, count, opened, self, mode, reason }: Metric) {
+function encode({ kind, outcome, ms, count, opened, self, filter, mode, reason,
+  rootMs, prepareMs, lookupMs, fallbackMs, selectMs, fallbackReason, timerMs, timerLateMs }: Metric) {
   if (!["auto", "search", "explore", "updates", "read"].includes(kind)) return
   if (!["ok", "failed", "empty"].includes(outcome) || !Number.isFinite(ms) || ms < 0) return
   if (count !== undefined && (!Number.isSafeInteger(count) || count < 0)) return
   if (opened !== undefined && typeof opened !== "boolean") return
   if (self !== undefined && typeof self !== "boolean") return
+  if (filter !== undefined && (kind !== "read" || !filters.includes(filter))) return
   if (mode !== undefined && !["lexical", "hybrid", "semantic"].includes(mode)) return
   if (reason !== undefined && (outcome !== "failed" || !isFailureCode(reason))) return
-  return JSON.stringify({ kind, outcome, ms, count, opened, self, mode, reason }) + "\n"
+  for (const duration of [rootMs, prepareMs, lookupMs, fallbackMs, selectMs, timerMs, timerLateMs]) {
+    if (duration !== undefined && (kind !== "auto" || !Number.isSafeInteger(duration) || duration < 0 || duration > ms)) return
+  }
+  if ((fallbackReason === undefined) !== (fallbackMs === undefined)) return
+  if (fallbackReason !== undefined && !isFailureCode(fallbackReason)) return
+  if (timerMs !== undefined || timerLateMs !== undefined) {
+    if (reason !== "timeout" || timerMs === undefined || timerLateMs === undefined || timerLateMs > timerMs) return
+  }
+  return JSON.stringify({ kind, outcome, ms, count, opened, self, filter, mode, reason,
+    rootMs, prepareMs, lookupMs, fallbackMs, selectMs, fallbackReason, timerMs, timerLateMs }) + "\n"
 }
 
 async function append(dir: string, day: string, line: string) {

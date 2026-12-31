@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
 import { activity } from "./activity"
 import { createLookup, encoderArgument, LookupError, readArgs, type ManualCommand } from "./lookup"
-import { metrics, type Metric } from "./metrics"
+import { metrics, readFilter, type Metric } from "./metrics"
 import { recallPolicy } from "./policy"
 import { recall, type Hit } from "./recall"
 
@@ -112,7 +112,7 @@ export default Plugin.define({
         history.suggested,
         hybrid,
         followupRecall,
-        record,
+        ctx.options.metricsDir === undefined ? undefined : record,
         recallTimeoutMs,
         policy,
       )
@@ -125,7 +125,8 @@ export default Plugin.define({
       const elapsed = () => Math.round(performance.now() - start)
       const kind = command === "read" || command === "updates" ? command
         : command.startsWith("explore") ? "explore" : "search"
-      const details: Pick<Metric, "self" | "mode"> = kind === "read" ? { self: args[1] === sessionID }
+      const details: Pick<Metric, "self" | "filter" | "mode"> = kind === "read"
+        ? { self: args[1] === sessionID, filter: readFilter(args[2]) }
         : kind === "updates" ? {} : {
           mode: command.endsWith("-hybrid") || args[1] === "--hybrid" ? "hybrid"
             : command.endsWith("-semantic") || args[1] === "--semantic" ? "semantic" : "lexical",

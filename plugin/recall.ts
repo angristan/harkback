@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/promise/session"
-import type { Metric } from "./metrics"
+import type { Metric, RecallStage, RecallTiming } from "./metrics"
 import type { Reference, Suggestion } from "./activity"
 import type { RecallPolicy } from "./policy"
 import { aliases, continuousSubject, identifier, keywords, letters, numbered, subject, topic, words,
@@ -616,7 +616,8 @@ async function refine(ranked: Pointer[], recent: Set<string>, present: Present |
 // Timers can run late on a busy event loop, so check elapsed time too.
 async function timedRecall(
   budgetMs: number,
-  run: (signal: AbortSignal, check: () => void, elapsed: () => number, abortAt: number) => Promise<string>,
+  run: (signal: AbortSignal, check: () => void, elapsed: () => number, abortAt: number,
+    enter: (stage: RecallStage, fallbackReason?: LookupError["code"]) => void) => Promise<{ text: string; event: Metric } | undefined>,
   record?: (event: Metric) => void,
 ) {
   const start = performance.now()
@@ -627,21 +628,43 @@ async function timedRecall(
   const check = () => {
     if (controller.signal.aborted || elapsed() >= budgetMs - 5) throw timeout
   }
+  // Round boundaries once so the stages add up to the reported total.
+  let stage: RecallStage = "rootMs"
+  let since = 0
+  const timing: RecallTiming = {}
+  const enter = (next: RecallStage, fallbackReason?: LookupError["code"]) => {
+    if (!record) return
+    const ms = Math.round(elapsed())
+    timing[stage] = ms - since
+    since = ms
+    stage = next
+    if (fallbackReason) timing.fallbackReason = fallbackReason
+  }
   let timer: ReturnType<typeof setTimeout>
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      if (record) {
+        timing.timerMs = Math.round(elapsed())
+        timing.timerLateMs = Math.max(0, timing.timerMs - abortAfterMs)
+      }
       reject(timeout)
       controller.abort()
     }, abortAfterMs)
   })
+  let event: Metric | undefined
   try {
-    return await Promise.race([run(controller.signal, check, elapsed, start + abortAfterMs), expired])
+    const result = await Promise.race([run(controller.signal, check, elapsed, start + abortAfterMs, enter), expired])
+    event = result?.event
+    return result?.text ?? ""
   } catch (error) {
-    record?.({ kind: "auto", outcome: "failed", ms: Math.round(elapsed()),
-      reason: error instanceof LookupError ? error.code : undefined })
+    if (record) {
+      event = { kind: "auto", outcome: "failed", ms: Math.round(elapsed()),
+        reason: error instanceof LookupError ? error.code : undefined }
+    }
     return ""
   } finally {
     clearTimeout(timer!)
+    if (event) record?.({ ...event, ...timing, [stage]: event.ms - since })
   }
 }
 
@@ -742,14 +765,15 @@ export function recall(
       }
       // Tool continuations and retries rebuild the request. Reuse exactly the
       // same result for this turn without running the lookup twice.
-      turn.result ??= timedRecall(budgetMs, async (signal, check, elapsed, abortAt) => {
-        if (!(await isRoot(sessionID))) return ""
+      turn.result ??= timedRecall(budgetMs, async (signal, check, elapsed, abortAt, enter) => {
+        if (!(await isRoot(sessionID))) return
         check()
+        enter("prepareMs")
         const query = context ? context + "\n" + current.trim() : current
-        if (followupRecall && credential.test(query)) return ""
+        if (followupRecall && credential.test(query)) return
         const extra = hybrid ? [] : expand(context ?? current)
         const terms = experimental ? words(query) : topic(query)
-        if (!terms) return ""
+        if (!terms) return
         const literal = [keywords(query), ...extra.map(a => a.query)].join("\n")
         check()
         const remaining = abortAt - performance.now()
@@ -759,6 +783,7 @@ export function recall(
         const reserve = hybridReferences ? Math.min(100, remaining / 4) : 0
         let useHybrid = !!hybrid
         let response: readonly Hit[] | Results
+        enter("lookupMs")
         try {
           response = await lookup(hybrid ? query.trim() : literal, signal, abortAt - reserve, useHybrid)
         } catch (error) {
@@ -766,10 +791,12 @@ export function recall(
               !["encoder", "unavailable", "busy", "queue_timeout", "timeout", "disconnected"].includes(error.code)) throw error
           check()
           if (abortAt - performance.now() < 1) throw new LookupError("timeout")
+          enter("fallbackMs", error.code)
           useHybrid = false
           response = await lookup(literal, signal, abortAt, false)
         }
         check()
+        enter("selectMs")
         const { hits, corpus } = "hits" in response ? response : { hits: response, corpus: undefined }
         const querySubject = useHybrid && policy.continuous && terms.length > 1
           ? continuousSubject(terms, corpus)
@@ -810,8 +837,7 @@ export function recall(
         if (count) suggested?.(sessionID, prompt, result.suggestions, ms)
         const event: Metric = { kind: "auto", outcome: count ? "ok" : "empty", count, ms }
         if (hybridReferences) event.mode = useHybrid ? "hybrid" : "lexical"
-        record?.(event)
-        return result.text
+        return { text: result.text, event }
       }, record).catch(() => "")
       const text = await turn.result
       if (!text || message.content.some(p => p?.type === "text" && p.text === text)) return

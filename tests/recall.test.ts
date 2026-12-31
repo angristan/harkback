@@ -1128,7 +1128,8 @@ test.each([[undefined, 195], [80, 75], [1000, 995]] as const)("selection reserve
     await hooks.context({ sessionID: "s", messages, tools: { memory_read: {} } } as any)
     expect(messages[0].content).toHaveLength(1)
     expect(suggestions).toEqual([])
-    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: cutoff }])
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: cutoff,
+      rootMs: 0, prepareMs: 0, lookupMs: 0, selectMs: cutoff }])
   } finally {
     clock.mockRestore()
   }
@@ -1158,7 +1159,49 @@ test("an expired session check or lookup cannot suggest anything on a later retr
     expect(request?.aborted).toBe(slow === "lookup" ? true : undefined)
     expect(messages[0].content).toHaveLength(1)
     expect(suggestions).toEqual([])
-    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: expect.any(Number) }])
+    const duration = expect.any(Number)
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: duration,
+      rootMs: duration, timerMs: duration, timerLateMs: duration,
+      ...(slow === "lookup" ? { prepareMs: duration, lookupMs: duration } : {}) }])
+  }
+})
+
+test("a delayed timer snapshots the pending fallback before abort cleanup", async () => {
+  let now = 100
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    const events: unknown[] = []
+    const hooks = recall(async (_, signal, _deadline, hybrid) => {
+      if (hybrid) {
+        now += 4
+        throw new LookupError("busy")
+      }
+      now += 17
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => { now += 3; resolve() }))
+      return []
+    }, async () => { now += 2; return true }, [], false, undefined, "hybrid-references", false, e => events.push(e), 25)
+    hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
+    await hooks.context({ sessionID: "s", tools: { memory_read: {} },
+      messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
+    expect(events).toEqual([{ kind: "auto", outcome: "failed", reason: "timeout", ms: 26,
+      rootMs: 2, prepareMs: 0, lookupMs: 4, fallbackReason: "busy", fallbackMs: 20,
+      timerMs: 23, timerLateMs: 13 }])
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test("root errors record only the session check; child sessions stay silent", async () => {
+  for (const fail of [true, false]) {
+    const events: unknown[] = []
+    const hooks = recall(async () => [], async () => {
+      if (fail) throw Error("private diagnostic")
+      return false
+    }, [], false, undefined, false, false, e => events.push(e))
+    hooks.prompt({ sessionID: "s", messageID: "m", prompt: { text: question } } as any)
+    await hooks.context({ sessionID: "s", tools: { memory_read: {} },
+      messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
+    expect(events).toEqual(fail ? [{ kind: "auto", outcome: "failed", ms: expect.any(Number), rootMs: expect.any(Number) }] : [])
   }
 })
 
@@ -1178,7 +1221,12 @@ test("one metric per automatic lookup, including abstentions and failures", asyn
       messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
     await Promise.all([context(), context()])
     expect(events).toHaveLength(1)
-    expect(events[0]).toEqual({ kind: "auto", ...expected, ms: expect.any(Number) })
+    const duration = expect.any(Number)
+    expect(events[0]).toEqual({ kind: "auto", ...expected, ms: duration,
+      rootMs: duration, prepareMs: duration, lookupMs: duration,
+      ...(expected.outcome === "failed" ? {} : { selectMs: duration }) })
+    const { ms, rootMs, prepareMs, lookupMs, selectMs = 0 } = events[0]
+    expect(rootMs + prepareMs + lookupMs + selectMs).toBe(ms)
   }
 })
 
@@ -1208,9 +1256,11 @@ test("hybrid references report the selected mode and never start a late fallback
       await hooks.context({ sessionID: "s", tools: { memory_read: {} },
         messages: [{ role: "user", id: "m", content: [{ type: "text", text: question }] }] } as any)
       expect(calls).toEqual(delay === 400 ? [true, false] : [true])
+      const base = { kind: "auto", ms: delay, rootMs: 0, prepareMs: 0, lookupMs: delay }
       expect(events).toEqual([delay === 485
-        ? { kind: "auto", outcome: "failed", reason: "timeout", ms: delay }
-        : { kind: "auto", outcome: "ok", count: 1, mode: delay ? "lexical" : "hybrid", ms: delay }])
+        ? { ...base, outcome: "failed", reason: "timeout" }
+        : { ...base, outcome: "ok", count: 1, mode: delay ? "lexical" : "hybrid", selectMs: 0,
+          ...(delay ? { fallbackMs: 0, fallbackReason: "timeout" } : {}) }])
     }
   } finally {
     clock.mockRestore()

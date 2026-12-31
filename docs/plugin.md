@@ -51,20 +51,37 @@ with mode 0700 and files with mode 0600. It appends across plugin reloads.
 Remove old files when you no longer need them.
 
 Each lookup records its kind, outcome, duration in milliseconds and result
-count when available. Search and exploration include the mode. Reads mark
-the current chat with `self`. The first nonempty read of each source
+count when available. Search and exploration include the mode. Reads record
+the filter (`source`, `message`, `turn`, `context` or `after`) and mark the
+current chat with `self`. The first nonempty read of each source
 suggested in the same turn sets `opened` to true. A read may target a
 different message or result from a separate search. An open cannot prove
 that a suggestion influenced the answer.
 
 Automatic lookups record `ok` for suggestions, `empty` for abstentions and
-`failed` for errors or timeouts. Their duration includes the session check
-and result selection. With `hybrid-references`, a completed lookup records
-`mode: "hybrid"` or `mode: "lexical"` for a keyword fallback. Both attempts
-share one row. Skipped prompts and cached retries add no rows.
-Failures can include a fixed `reason` code such as `stale`, `missing` or
-`timeout`.
-The files omit prompts, queries, source names, identifiers and error text.
+`failed` for errors or timeouts. Skipped prompts and cached retries add no
+rows. Failures can include a fixed `reason` code such as `stale` or `timeout`.
+
+For automatic recall, `ms` runs from the start of the root session check
+through selection or failure. Rounded stage durations add up to `ms`:
+`rootMs` covers the session check, `prepareMs` query preparation, `lookupMs`
+the first lookup including decoding, `fallbackMs` a keyword retry and
+`selectMs` selection including any reranking. Only stages reached appear;
+zero means the stage ran within one rounding interval. A failure includes
+time spent in the unfinished stage, even if work continues after timeout.
+
+With `hybrid-references`, both attempts share one row. `fallbackReason`
+identifies the hybrid error that triggered a retry. Completed lookups record
+`mode: "hybrid"` or `mode: "lexical"` for a keyword fallback. Only when the
+plugin's abort timer fires does the row include elapsed `timerMs` and its
+lateness `timerLateMs` relative to the budget minus 15 ms. These overlap
+the stage durations. A reader timeout or elapsed-time check can finish
+before the callback runs. A late timer shows that the plugin couldn't run
+its callback on time. `lookupMs` includes queueing, inference and transport;
+it can't tell you which of those was slow.
+
+The files omit timestamps within the day, prompts, queries, source names,
+identifiers and error text.
 Recording is best effort: the plugin drops writes on I/O errors, unsafe
 permissions or a full queue. Reloading can lose in-flight activity.
 

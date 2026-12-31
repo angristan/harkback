@@ -54,10 +54,28 @@ test("malformed fields never reach disk", () => fixture(async root => {
   for (const invalid of [
     { outcome: "failed", reason: "private" }, { reason: "stale" }, { kind: "private" }, { outcome: "private" }, { mode: "private" }, { ms: NaN }, { ms: -1 },
     { count: 0.1 }, { count: -1 }, { opened: "private" }, { self: { toJSON: () => "private" } },
+    { filter: "context" }, { kind: "read", filter: "private" }, { kind: "read", filter: { toJSON: () => "private" } },
   ]) log({ ...event, ...invalid } as Metric)
   log(event)
   await drain(root)
   expect(await readFile(join(root, today()), "utf8")).toBe(JSON.stringify(event) + "\n")
+}))
+
+test("only validated automatic timings and fixed fallback codes reach disk", () => fixture(async root => {
+  const log = metrics(root)
+  const timed: Metric = { kind: "auto", outcome: "failed", reason: "timeout", ms: 27,
+    rootMs: 3, prepareMs: 1, lookupMs: 13, fallbackMs: 10, fallbackReason: "busy", timerMs: 25, timerLateMs: 2 }
+  const privateValue = { toJSON: () => "private" }
+  for (const invalid of [
+    { kind: "search" }, { rootMs: privateValue }, { prepareMs: -1 }, { lookupMs: 1.5 },
+    { selectMs: Infinity }, { fallbackMs: undefined }, { fallbackReason: undefined }, { fallbackReason: "private" },
+    { fallbackReason: privateValue }, { timerMs: 28 }, { timerLateMs: 26 }, { reason: "busy" },
+  ]) log({ ...timed, ...invalid } as Metric)
+  const input = { ...timed, prompt: "private", toJSON: () => "private" }
+  log(input)
+  input.rootMs = 999
+  await drain(root)
+  expect((await readFile(join(root, today()), "utf8")).trim().split("\n").map(line => JSON.parse(line))).toEqual([timed])
 }))
 
 test("unsafe paths and I/O errors leave existing files alone and do not stop later writes", () => fixture(async root => {
