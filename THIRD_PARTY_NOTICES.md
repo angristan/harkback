@@ -4,10 +4,10 @@ Harkback uses [Tallyho 0.10](https://github.com/angristan/tallyho/tree/24b1dac0b
 under the [same MIT license](LICENSE) as Harkback. The following notices
 cover its stopword lists, stemming algorithms and Tantivy contributions.
 
-The CLI also includes code from [Blood 0.0.28](https://github.com/anomalyco/blood/tree/v0.0.28).
-The Nix build installs Blood's [MIT license](https://github.com/anomalyco/blood/blob/v0.0.28/LICENSE),
-[third-party notices](https://github.com/anomalyco/blood/blob/v0.0.28/THIRD-PARTY-NOTICES.md)
-and [Unicode license](https://github.com/anomalyco/blood/blob/v0.0.28/UNICODE-LICENSE.txt)
+The CLI also includes code from [Blood 0.0.29](https://github.com/anomalyco/blood/tree/v0.0.29).
+The Nix build installs Blood's [MIT license](https://github.com/anomalyco/blood/blob/v0.0.29/LICENSE),
+[third-party notices](https://github.com/anomalyco/blood/blob/v0.0.29/THIRD-PARTY-NOTICES.md)
+and [Unicode license](https://github.com/anomalyco/blood/blob/v0.0.29/UNICODE-LICENSE.txt)
 under `share/doc/harkback/blood/`.
 
 ## Stopword lists

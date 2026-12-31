@@ -3,7 +3,7 @@
 ## Build the CLI
 
 You'll need [Nix](https://nixos.org/download/) on Linux with an
-[x86-64-v3 CPU](https://github.com/grisetio/blood-nix/blob/f4be4e1a9e4cd33d650528ee950029fcf42f47b3/README.md#L83).
+[x86-64-v3 CPU](https://github.com/grisetio/blood-nix/blob/9550eaab9bba81d212b49204b93ff855282ce9a8/README.md#L83).
 
 ```sh
 git clone https://github.com/angristan/harkback.git
@@ -12,7 +12,7 @@ out=$(nix-build --no-out-link)
 h="$out/bin/harkback"
 ```
 
-Nix fetches [Blood 0.0.28](../nix/blood.nix) and
+Nix fetches [Blood 0.0.29](../nix/blood.nix) and
 [Tallyho 0.10](https://github.com/angristan/tallyho/tree/24b1dac0b150db1a98844a642a8bd817570979b2)
 at pinned revisions. It verifies the Tallyho library's content hash before
 applying a [compatibility patch](../nix/tallyho-0.10-blood-0.0.24.patch) for

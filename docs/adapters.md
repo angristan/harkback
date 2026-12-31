@@ -162,6 +162,10 @@ ZIP's file metadata, read the requested record by byte range and verify
 its digest. A changed ZIP requires sync before citation reads resume.
 Keep the cache together and use `rescan` to rebuild damaged records.
 
+Blood checks all member names before selection. Use relative paths with
+forward slashes. Parent segments (`..`), drive prefixes and Unix symlink
+entries cause sync to fail.
+
 Limits: 1 GiB ZIP, 2 GiB total declared uncompressed size, 16,384 members,
 64 MiB per member (including unselected members), 100,000 sources, 16 MiB
 per encoded record and 256 MiB of records per cache. The JSON decoding

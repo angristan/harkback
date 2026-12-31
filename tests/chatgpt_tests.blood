@@ -125,7 +125,8 @@ test "ZIP member selection and projection belong to the runtime adapter" {
             return {input="zip",format="json-array"}
         """
         write(f.adapter, script)?
-        export_zip(f, "[{\"key\":\"one\",\"body\":\"benches\"}]", "", "notes.json")?
+        let notes = "[{\"key\":\"one\",\"body\":\"benches\"}]"
+        export_zip(f, notes, "", "notes.json")?
         assert sync(f)?.extracted == 1 && hits(f, "benches")?[0].source == "one"
         write(f.adapter, script.replace("file.data.body", "\"gardens\""))?
         assert sync(f)?.extracted == 1 && hits(f, "gardens")?.len() == 1
@@ -135,6 +136,12 @@ test "ZIP member selection and projection belong to the runtime adapter" {
         reject_sync(f)?
         write(f.adapter, script)?
         export_zip(f, "[{\"key\":\"one\",\"body\":\"a\",\"body\":\"b\"}]", "", "notes.json")?
+        reject_sync(f)?
+        // Blood checks all member paths before the adapter selects notes.
+        let archive = zip.Archive.new()
+        archive.put("notes.json", notes, .Stored)?
+        archive.put(r"attachments\photo.jpg", "unused", .Stored)?
+        std.sys.Fs.write(f.source, zip.Archive.to_bytes(archive))?
         reject_sync(f)?
     }
 }
