@@ -16,8 +16,8 @@ priv struct UserTime { id: str, ms: u64 }
 
 priv struct Inventory {
     files: Map<str, u64>
+    // Insert only: entry order is the adapter's discovery order.
     chosen: Set<str>
-    selected: Vec<str> = []
 }
 
 priv fn strings(value: lua.Value) -> Vec<str> fails { tallyho.Error } {
@@ -55,8 +55,7 @@ priv fn inventory(snapshot: Vec<FileStamp>, mut vm: lua.Vm, config: lua.Value)
     }
     for entry in transform(mut vm, "discover", .Table(move rows))? {
         let id = field(entry.value, "id")?
-        if !result.files.contains(id) || !result.chosen.insert_str_view(id) { fail .Invalid }
-        result.selected.push(move id)
+        if !result.files.contains(id) || !result.chosen.insert(move id) { fail .Invalid }
     }
     move result
 }
@@ -239,7 +238,7 @@ priv fn scan_sessions(root: str, mut vm: lua.Vm, config: lua.Value, old: State, 
         }
     }
     let batch = tallyho.PassageBatch { scope: "local" }
-    for id in inv.selected {
+    for id in inv.chosen.items_view() {
         if previous.lookup(id) is .Some(i) {
             let prior = old.groups[i]
             if prior.revision == group_revision(before, inv, prior.files) {

@@ -1,5 +1,34 @@
 namespace integration
 
+test "session discovery keeps adapter order and rejects duplicate files atomically" {
+    provide { std.sys.Host } {
+        let f = rollouts("session-order", "codex")?
+        let script = """
+            function discover(rows) return {complete=true, items={{id="z.jsonl"},{id="a.jsonl"}}} end
+            local source
+            function begin(id) source = id end
+            function consume(file) end
+            function finish()
+                local message = {id="m", role="user", text=source}
+                return {complete=true, items={{id=source, items={message}}}}
+            end
+            return {input="sessions", suffixes={".jsonl"}}
+        """
+        write(f.adapter, script)?
+        write("${f.source}/a.jsonl", "{}\n")?
+        write("${f.source}/z.jsonl", "{}\n")?
+        assert sync(f)?.extracted == 2
+        let saved = read(f.state)?
+        let groups = std.json.Cursor.new(saved).field("groups")?
+        assert groups.index(0)?.field("files")?.index(0)?.as_str()? == "z.jsonl"
+        assert groups.index(1)?.field("files")?.index(0)?.as_str()? == "a.jsonl"
+        assert sync(f)?.extracted == 0
+        write(f.adapter, script.replace("a.jsonl", "z.jsonl"))?
+        reject_sync(f)?
+        assert read(f.state)? == saved
+    }
+}
+
 test "Pi legacy logs count all records across batches and ignore agent files" {
     provide { std.sys.Host } {
         let f = rollouts("pi-legacy", "pi")?
