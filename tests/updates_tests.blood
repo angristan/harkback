@@ -141,15 +141,18 @@ test "updates report a bounded result and keep equal source ids in separate coll
         let path = "${one.root}/lib"
         write(path, std.json.encode(Catalog { sources: [link(one, "east")?, link(two, "west")?] }))?
         for i in 1..13 {
+            let text = if i > 2 { "Prochaine séance" } else { "Ancienne séance" }
             let _ = db.exec("""
                 INSERT INTO session_v2 VALUES ('s$i',NULL,NULL);
-                INSERT INTO session_message VALUES ('u$i','s$i','user',1,1,'{"text":"Prochaine séance"}',$i);
+                INSERT INTO session_message VALUES ('u$i','s$i','user',1,1,'{"text":"$text"}',$i);
             """)?
         }
         let _ = invoke(["sync-all", path.clone()], 0)?
         let page = std.json.decode<Updates>(invoke(["updates", path.clone(), "séance"], 0)?)?
         assert page.truncated && page.hits.len() == 10
         assert page.hits[0].source == "s12" && page.hits[9].source == "s3"
+        let exact = std.json.decode<Updates>(invoke(["updates", path.clone(), "prochaine séance"], 0)?)?
+        assert !exact.truncated && std.json.encode(exact.hits) == std.json.encode(page.hits)
         let both = std.json.decode<Updates>(invoke(["updates", path.clone(), "café"], 0)?)?
         assert both.hits.len() == 2 && !both.truncated
         assert both.hits[0].library == "east" && both.hits[1].library == "west"

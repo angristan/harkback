@@ -185,7 +185,7 @@ priv fn updates(lib: Library, text: str, mut readers: Vec<Reader>, reuse: bool, 
     }
     if out.hits.len() > 10 {
         out.truncated = true
-        out.hits = out.hits.slice(0, 10)
+        out.hits.truncate(10)
     }
     move out
 }
