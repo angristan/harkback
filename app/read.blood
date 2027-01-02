@@ -120,7 +120,7 @@ priv fn original_source(item: Collection, state: State, prior: Mark, request: Re
         if mode is .Message && config.get_view("message_sql").is_some() {
             // The exact query uses message-relative fragment offsets. Keep
             // them relative to that same message after an append.
-            earlier_source.messages = earlier_source.messages.filter { m => m.id == message }
+            earlier_source.messages.retain { m => m.id == message }
         }
         return .Source(move earlier_source)
     }

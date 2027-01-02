@@ -524,6 +524,36 @@ test "ordered reads reject duplicate candidates and mismatched exact messages" {
     }
 }
 
+test "an exact message cursor survives an append without window queries" {
+    provide { std.sys.Host } {
+        let f = opencode("prefix-cursor")?
+        let db = seed(f)?
+        defer bsqlite.Database.close(move db)
+        let config = "${f.root}/library.json"
+        write(config, std.json.encode(Catalog { sources: [link(f, "chat")?] }))?
+        let adapter = read(f.adapter)?
+        write(f.adapter, std.text.replace(adapter, "window_sql =", "unused_sql ="))?
+        let text = std.text.repeat("été", 2000)
+        let _ = db.exec("""
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data)
+            VALUES ('long','a','user',4,1,'{"text":"$text"}');
+        """)?
+        let _ = sync(f)?
+        let args: Vec<str> = ["read", config.clone(), "chat", "a", "--message", "long"]
+        let first = std.json.decode<Reading>(invoke(args, 0)?)?
+        let .Some(cursor) = first.next else { assert false; return }
+        assert cursor.split(":").len() == 2
+        args.append_move(["--cursor", move cursor])
+        let rest = invoke(args, 0)?
+        let _ = db.exec("""
+            INSERT INTO session_message(id,session_id,type,seq,time_updated,data)
+            VALUES ('tail','a','user',5,2,'{"text":"Unindexed."}');
+        """)?
+        assert invoke(args, 0)? == rest
+        reject(["read", config.clone(), "chat", "a", "--message", "tail"])?
+    }
+}
+
 test "an unrelated edit in a cited conversation blocks reads only until the next sync" {
     provide { std.sys.Host } {
         let f = opencode("busy-source")?
